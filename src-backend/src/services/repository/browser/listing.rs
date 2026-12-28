@@ -1,13 +1,13 @@
 //! 目录缓存快照、网易云目录分页与文件浏览、仓库目录树的读取。
 
-use super::ordering::{sort_directory_entries, sort_page_by_path, DirectorySort, MetadataValues};
+use super::ordering::{sort_by_path, sort_directory_entries, DirectorySort, MetadataValues};
 use super::*;
 
-pub(super) const NETEASE_DIRECTORY_CACHE_TTL_SECS: i64 = 24 * 60 * 60;
+pub(in super::super) const NETEASE_DIRECTORY_CACHE_TTL_SECS: i64 = 24 * 60 * 60;
 
 pub(super) fn local_repository_cache_snapshot(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     refreshing: bool,
 ) -> Result<RepositoryStructureCacheSnapshot, String> {
     let has_cache = has_directory_cache(connection, repo_id).map_err(db_error)?;
@@ -57,9 +57,21 @@ pub(super) fn build_tree_from_directory_records(
     build_nodes("", &mut grouped, direct_file_counts)
 }
 
+/// 从目录缓存拼出文件夹树，当成一件的文件夹不在里面。
+fn cached_tree(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+    whole: &WholeFolders,
+) -> Result<Vec<FileTreeNode>, rusqlite::Error> {
+    let mut file_counts = load_direct_file_counts_by_parent(connection, repo_id)?;
+    let mut records = load_directory_records(connection, repo_id)?;
+    whole.trim_tree(&mut records, &mut file_counts);
+    Ok(build_tree_from_directory_records(records, &file_counts))
+}
+
 pub(super) fn load_cached_directory_entries(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     current_path: &str,
 ) -> Result<Vec<FileSystemEntry>, String> {
     let directory_entries = load_directory_records_for_parent(connection, repo_id, current_path)
@@ -84,6 +96,7 @@ pub(super) fn load_cached_directory_entries(
         })
         .collect::<Vec<_>>();
 
+    let (from, to) = folders::below(current_path);
     let mut stmt = connection
         .prepare(
             r#"
@@ -103,14 +116,14 @@ pub(super) fn load_cached_directory_entries(
           AND status != 'deleted'
           AND (
             (?2 = '' AND INSTR(path, '/') = 0)
-            OR (?2 != '' AND path LIKE (?2 || '/%') AND SUBSTR(path, LENGTH(?2) + 2) NOT LIKE '%/%')
+            OR (?2 != '' AND path >= ?3 AND path < ?4 AND INSTR(SUBSTR(path, LENGTH(?3) + 1), '/') = 0)
           )
         ORDER BY filename COLLATE NOCASE
         "#,
         )
         .map_err(db_error)?;
     let file_entries = stmt
-        .query_map(params![repo_id, current_path], |row| {
+        .query_map([repo_id.as_str(), current_path, &from, &to], |row| {
             Ok(FileSystemEntry {
                 path: row.get(0)?,
                 name: row.get(1)?,
@@ -174,11 +187,11 @@ pub(super) fn netease_cache_fresh(record: &NeteaseDirectoryCacheRecord) -> bool 
 /// 将分页返回的网易云歌曲水合为资产，并仅补齐 Parser 默认元数据。
 pub(in super::super) fn mirror_netease_entries_to_assets(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     entries: &[FileSystemEntry],
     synced_at: &str,
     source_metadata_keys: &[String],
-    plugin_defaults_by_path: &BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+    plugin_defaults_by_path: &BTreeMap<String, FileDefaults>,
 ) -> Result<(), rusqlite::Error> {
     for entry in entries {
         if !matches!(entry.kind, FileSystemEntryKind::File) {
@@ -193,44 +206,27 @@ pub(in super::super) fn mirror_netease_entries_to_assets(
             .modified_at
             .clone()
             .unwrap_or_else(|| synced_at.to_string());
-        tx.execute(
-            r#"
-            INSERT INTO assets (
-              asset_id, repo_id, path, filename, extension, size_bytes,
-              created_at, modified_at, hash, status, version, updated_at, thumbnail_path,
-              is_virtual, provider_id, provider_item_id, source_payload_json, local_absolute_path
-            )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 'synced', 1, ?9, NULL, ?10, ?11, ?12, ?13, ?14)
-            ON CONFLICT(repo_id, path)
-            DO UPDATE SET
-              filename = excluded.filename,
-              extension = excluded.extension,
-              size_bytes = excluded.size_bytes,
-              modified_at = excluded.modified_at,
-              status = 'synced',
-              updated_at = excluded.updated_at,
-              is_virtual = excluded.is_virtual,
-              provider_id = excluded.provider_id,
-              provider_item_id = excluded.provider_item_id,
-              source_payload_json = excluded.source_payload_json,
-              local_absolute_path = excluded.local_absolute_path
-            "#,
-            params![
-                asset_id,
+        // 以前记过的条目可能不是按路径算出来的编号，后面都用查到的那个。
+        let asset_id = asset_store::upsert_listed_asset(
+            tx,
+            &asset_store::AssetRow {
+                asset_id: &asset_id,
                 repo_id,
-                entry.path,
-                entry.name,
-                extension,
-                entry.size_bytes.unwrap_or(0),
-                synced_at,
-                modified_at,
-                synced_at,
-                if entry.is_virtual { 1 } else { 0 },
-                entry.provider_id,
-                entry.provider_item_id,
-                entry.source_payload.as_ref().map(|value| value.to_string()),
-                entry.local_absolute_path
-            ],
+                path: &entry.path,
+                filename: &entry.name,
+                extension: &extension,
+                size_bytes: entry.size_bytes.unwrap_or(0),
+                modified_at: &modified_at,
+                hash: None,
+                status: "synced",
+                thumbnail_path: None,
+                is_virtual: entry.is_virtual,
+                provider_id: entry.provider_id.as_deref(),
+                provider_item_id: entry.provider_item_id.as_deref(),
+                source_payload: entry.source_payload.as_ref(),
+                local_absolute_path: entry.local_absolute_path.as_deref(),
+            },
+            synced_at,
         )?;
         ensure_default_metadata(
             tx,
@@ -247,6 +243,7 @@ pub(in super::super) fn mirror_netease_entries_to_assets(
         sync_mirrored_source_metadata(
             tx,
             &asset_id,
+            NETEASE_CLOUD_MUSIC_PLUGIN_ID,
             entry.source_payload.as_ref(),
             source_metadata_keys,
         )?;
@@ -263,12 +260,11 @@ pub(super) fn load_netease_directory_page(
     offset: usize,
     limit: usize,
 ) -> Result<DirectoryPageResult, String> {
-    let cache_record =
-        load_netease_directory_cache(connection, &repo.summary.repo_id, directory_path)
-            .map_err(db_error)?;
+    let cache_record = load_netease_directory_cache(connection, &repo.library, directory_path)
+        .map_err(db_error)?;
     let cache_entries = load_netease_directory_entries_page(
         connection,
-        &repo.summary.repo_id,
+        &repo.library,
         directory_path,
         offset,
         limit,
@@ -294,7 +290,7 @@ pub(super) fn load_netease_directory_page(
         let tx = connection.transaction().map_err(db_error)?;
         mirror_netease_entries_to_assets(
             &tx,
-            &repo.summary.repo_id,
+            &repo.library,
             &cached_entries,
             &now_rfc3339(),
             &source_metadata_keys,
@@ -309,12 +305,8 @@ pub(super) fn load_netease_directory_page(
     }
 
     if !cache_fresh {
-        clear_netease_directory_cache_for_directory(
-            connection,
-            &repo.summary.repo_id,
-            directory_path,
-        )
-        .map_err(db_error)?;
+        clear_netease_directory_cache_for_directory(connection, &repo.library, directory_path)
+            .map_err(db_error)?;
     }
 
     let page = list_backend_directory_entries_page(
@@ -331,16 +323,16 @@ pub(super) fn load_netease_directory_page(
         .entries
         .iter()
         .filter(|entry| matches!(entry.kind, FileSystemEntryKind::File))
-        .map(|entry| asset_id_for_path(&repo.summary.repo_id, &entry.path))
+        .map(|entry| asset_id_for_path(&repo.library, &entry.path))
         .collect::<Vec<_>>();
     let existing_metadata_by_asset_id =
-        load_metadata_maps_for_assets(connection, &page_asset_ids).map_err(db_error)?;
+        load_known_metadata(connection, &page_asset_ids).map_err(db_error)?;
     let existing_metadata_by_path = page
         .entries
         .iter()
         .filter_map(|entry| {
             existing_metadata_by_asset_id
-                .get(&asset_id_for_path(&repo.summary.repo_id, &entry.path))
+                .get(&asset_id_for_path(&repo.library, &entry.path))
                 .cloned()
                 .map(|metadata| (entry.path.clone(), metadata))
         })
@@ -355,7 +347,7 @@ pub(super) fn load_netease_directory_page(
     let tx = connection.transaction().map_err(db_error)?;
     replace_netease_directory_cache_page(
         &tx,
-        &repo.summary.repo_id,
+        &repo.library,
         directory_path,
         offset,
         &page.entries,
@@ -365,7 +357,7 @@ pub(super) fn load_netease_directory_page(
     .map_err(db_error)?;
     mirror_netease_entries_to_assets(
         &tx,
-        &repo.summary.repo_id,
+        &repo.library,
         &page.entries,
         &refreshed_at,
         &source_metadata_keys,
@@ -384,17 +376,13 @@ pub(in super::super) fn load_file_browser(
 
     let repo = state.load_repository_record(&request.repo_id)?;
     let repo_root = PathBuf::from(&repo.summary.path);
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let mut connection = state.open_repository_connection(&repo)?;
     let thumbnail_root = state.repository_thumbnail_root(&repo)?;
     let special_location = normalize_special_location(request.special_location.as_deref())?;
     let source_trash_supported = if special_location.as_deref() == Some("trash")
         && !repository_supports_local_root_access(&repo)
     {
-        repository_has_source_trash_entries(&connection, &request.repo_id).map_err(db_error)?
+        repository_has_source_trash_entries(&connection, &repo.library).map_err(db_error)?
     } else {
         false
     };
@@ -412,7 +400,7 @@ pub(in super::super) fn load_file_browser(
     let cache_snapshot = if repository_supports_local_root_access(&repo) {
         let snapshot = local_repository_cache_snapshot(
             &connection,
-            &request.repo_id,
+            &repo.library,
             state.repository_structure_refresh_in_progress(&request.repo_id),
         )?;
         if matches!(snapshot.cache_state, RepositoryStructureCacheState::Warming) {
@@ -425,19 +413,15 @@ pub(in super::super) fn load_file_browser(
             indexed_at: None,
         }
     };
+    let kinds = AssetKinds::load(state);
+    let whole = WholeFolders::load(&connection, &repo.library, &kinds).map_err(db_error)?;
     let tree = if special_location.is_some() {
         None
     } else if request.include_tree.unwrap_or(true) {
         Some(if repository_supports_local_root_access(&repo) {
-            let direct_file_counts =
-                load_direct_file_counts_by_parent(&connection, &request.repo_id)
-                    .map_err(db_error)?;
-            build_tree_from_directory_records(
-                load_directory_records(&connection, &request.repo_id).map_err(db_error)?,
-                &direct_file_counts,
-            )
+            cached_tree(&connection, &repo.library, &whole).map_err(db_error)?
         } else {
-            list_backend_tree(&state.root, &repo, &repo_root)?
+            list_backend_tree_now(&state.root, &repo, &repo_root)?
         })
     } else {
         None
@@ -448,7 +432,7 @@ pub(in super::super) fn load_file_browser(
         .map(DirectorySort::parse)
         .transpose()?;
     let sort_values = match &sort {
-        Some(sort) => sort.load_values(&connection, &request.repo_id)?,
+        Some(sort) => sort.load_values(&connection, &repo.library, None)?,
         None => MetadataValues::default(),
     };
     let mut applied_sort = request.sort.clone();
@@ -462,19 +446,26 @@ pub(in super::super) fn load_file_browser(
             &connection,
             &repo,
             &thumbnail_root,
-            load_asset_path_map(&connection, &request.repo_id).map_err(db_error)?,
+            load_asset_path_map(&connection, &repo.library).map_err(db_error)?,
         )?;
         let thumbnail_map = normalize_entry_thumbnail_map(
             &connection,
             &repo,
             &thumbnail_root,
-            load_entry_thumbnail_map(&connection, &request.repo_id).map_err(db_error)?,
+            load_entry_thumbnail_map(&connection, &repo.library).map_err(db_error)?,
         )?;
         let entries = if repository_supports_local_root_access(&repo) {
-            list_trash_directory_entries(&repo_root, &current_path, &asset_map, &thumbnail_map)?
+            list_trash_directory_entries(
+                &connection,
+                &repo.library,
+                &repo_root,
+                &current_path,
+                &asset_map,
+                &thumbnail_map,
+            )?
         } else {
             let source_entries =
-                load_source_trash_entries(&connection, &request.repo_id).map_err(db_error)?;
+                load_source_trash_entries(&connection, &repo.library).map_err(db_error)?;
             list_source_trash_directory_entries(
                 &current_path,
                 &source_entries,
@@ -491,8 +482,15 @@ pub(in super::super) fn load_file_browser(
         let (mut listed_entries, total_entries, loaded_count, next_offset, has_more) =
             if repository_supports_local_root_access(&repo) {
                 let mut entries =
-                    load_cached_directory_entries(&connection, &request.repo_id, &current_path)?;
-                sort_directory_entries(&mut entries, sort.as_ref(), &sort_values);
+                    load_cached_directory_entries(&connection, &repo.library, &current_path)?;
+                whole
+                    .fold_directories(&connection, &repo.library, &mut entries)
+                    .map_err(db_error)?;
+                match &sort {
+                    Some(_) => sort_directory_entries(&mut entries, sort.as_ref(), &sort_values),
+                    // 先排整个目录再分页，各页才接得上。
+                    None => sort_by_path(&mut entries),
+                }
                 paginate_listed_entries(entries, offset, limit)
             } else if repo.backend_record.plugin_id == NETEASE_CLOUD_MUSIC_PLUGIN_ID
                 && limit.is_some()
@@ -530,11 +528,15 @@ pub(in super::super) fn load_file_browser(
                     &current_path,
                     &repo.backend_record.config,
                 )?;
-                sort_directory_entries(&mut entries, sort.as_ref(), &sort_values);
+                match &sort {
+                    Some(_) => sort_directory_entries(&mut entries, sort.as_ref(), &sort_values),
+                    // 先排整个目录再分页，各页才接得上。
+                    None => sort_by_path(&mut entries),
+                }
                 paginate_listed_entries(entries, offset, limit)
             };
         if applied_sort.is_none() {
-            sort_page_by_path(&mut listed_entries);
+            sort_by_path(&mut listed_entries);
         }
         let entry_paths = listed_entries
             .iter()
@@ -559,22 +561,18 @@ pub(in super::super) fn load_file_browser(
             &connection,
             &repo,
             &thumbnail_root,
-            load_asset_path_map_for_paths(&connection, &request.repo_id, &entry_paths)
+            load_asset_path_map_for_paths(&connection, &repo.library, &entry_paths)
                 .map_err(db_error)?,
         )?;
         let thumbnail_map = normalize_entry_thumbnail_map(
             &connection,
             &repo,
             &thumbnail_root,
-            load_entry_thumbnail_map_for_paths(
-                &connection,
-                &request.repo_id,
-                &entry_thumbnail_keys,
-            )
-            .map_err(db_error)?,
+            load_entry_thumbnail_map_for_paths(&connection, &repo.library, &entry_thumbnail_keys)
+                .map_err(db_error)?,
         )?;
         let folder_metadata =
-            load_folder_metadata_map_for_paths(&connection, &request.repo_id, &directory_paths)
+            load_folder_metadata_map_for_paths(&connection, &repo.library, &directory_paths)
                 .map_err(db_error)?;
         (
             map_file_browser_entries(listed_entries, &asset_map, &thumbnail_map, &folder_metadata),
@@ -584,21 +582,29 @@ pub(in super::super) fn load_file_browser(
             has_more,
         )
     };
-    let mut entries = attach_browser_entry_metadata(&connection, &request.repo_id, raw_entries)
-        .map_err(db_error)?;
+    let mut entries =
+        attach_browser_entry_metadata(&connection, &repo.library, raw_entries).map_err(db_error)?;
     attach_thumbnail_sizes(&mut entries);
-    let kinds = AssetKinds::load(state);
     kinds.attach(&mut entries);
     if special_location.is_none() {
+        whole
+            .mark_entries(&connection, &repo.library, &current_path, &mut entries)
+            .map_err(db_error)?;
         if offset == 0 && !has_more {
             kinds.attach_groups(&mut entries);
         } else {
             kinds
-                .attach_directory_groups(&connection, &request.repo_id, &current_path, &mut entries)
+                .attach_directory_groups(
+                    &connection,
+                    &repo.library,
+                    &current_path,
+                    &whole,
+                    &mut entries,
+                )
                 .map_err(db_error)?;
         }
         kinds
-            .attach_library_gaps(&connection, &request.repo_id, &mut entries)
+            .attach_library_gaps(&connection, &repo.library, &mut entries)
             .map_err(db_error)?;
     }
 
@@ -629,15 +635,11 @@ pub(in super::super) fn load_repository_tree(
 
     let repo = state.load_repository_record(repo_id)?;
     let repo_root = PathBuf::from(&repo.summary.path);
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let cache_snapshot = if repository_supports_local_root_access(&repo) {
         let snapshot = local_repository_cache_snapshot(
             &connection,
-            repo_id,
+            &repo.library,
             state.repository_structure_refresh_in_progress(repo_id),
         )?;
         if matches!(snapshot.cache_state, RepositoryStructureCacheState::Warming) {
@@ -651,14 +653,11 @@ pub(in super::super) fn load_repository_tree(
         }
     };
     let tree = if repository_supports_local_root_access(&repo) {
-        let direct_file_counts =
-            load_direct_file_counts_by_parent(&connection, repo_id).map_err(db_error)?;
-        build_tree_from_directory_records(
-            load_directory_records(&connection, repo_id).map_err(db_error)?,
-            &direct_file_counts,
-        )
+        let whole = WholeFolders::load(&connection, &repo.library, &AssetKinds::load(state))
+            .map_err(db_error)?;
+        cached_tree(&connection, &repo.library, &whole).map_err(db_error)?
     } else {
-        list_backend_tree(&state.root, &repo, &repo_root)?
+        list_backend_tree_now(&state.root, &repo, &repo_root)?
     };
 
     Ok(RepositoryTreeSnapshot {

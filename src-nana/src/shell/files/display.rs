@@ -126,7 +126,7 @@ impl FilesState {
             }
         }
         let body = serde_json::json!({
-            "detailHidden": self.detail_hidden,
+            "detailClosed": self.detail_hidden,
             "mode": self.display_mode.storage_value(),
             "views": self.views,
             "thumbnailScale": self.thumbnail_scale.get(),
@@ -150,7 +150,8 @@ type Preferences = (
     BTreeMap<String, String>,
 );
 
-/// 旧文件只有 `mode`，别的缺了用默认，不算损坏。
+/// 旧文件只有 `mode`，别的缺了用默认，不算损坏。以前的 `detailHidden` 不再读：那时页头有开关，现在详情
+/// 只在选中时出现，沿用旧值的话选中什么都没有反应。
 fn preferences_from_file(raw: &str) -> Preferences {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
         eprintln!("Nana 展示方式文件不是 JSON");
@@ -168,7 +169,7 @@ fn preferences_from_file(raw: &str) -> Preferences {
         FileSort::parse(text("field"), text("direction"))
     });
     let detail_hidden = value
-        .get("detailHidden")
+        .get("detailClosed")
         .and_then(|item| item.as_bool())
         .unwrap_or(false);
     let scale = value

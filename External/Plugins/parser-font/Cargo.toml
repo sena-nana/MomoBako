@@ -2,11 +2,24 @@
 name = "momobako_parser_font"
 version = "0.1.0"
 edition = "2021"
+build = "build.rs"
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "momobako_parser_font_runner"
+path = "src/main.rs"
 
 [dependencies]
+encoding_rs = "0.8"
+memmap2 = "0.9"
 momobako_mutsuki_plugin_sdk = { path = "../_sdk/mutsuki-rust" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ttf-parser = "0.25"
+tiny-skia = "0.12"
+ttf-parser = { version = "0.25", features = ["gvar-alloc"] }
+wuff = "0.2.10"
+
+[dev-dependencies]
+fontdb = "0.24"

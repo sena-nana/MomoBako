@@ -3,18 +3,30 @@
 use std::cell::RefCell;
 
 use super::*;
-use crate::backend::services::repository::FacetValue;
-use crate::shell::{InspectMessage, ShellMessage, acceptance_gap_models};
+use crate::backend::services::repository::{Condition, FacetValue, SearchRequest, SearchSort};
+use crate::shell::conditions::items_of;
+use crate::shell::{InspectMessage, ShellMessage, acceptance_scene};
 
-fn scene(name: &str) -> ShellViewModel {
-    acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .map(|(_, model)| model)
-        .expect("场景")
+fn words(text: &str) -> Condition {
+    Condition::field(fields::TEXT, "contains", text)
 }
 
-/// 走完启动、开着筛选栏、停在「音乐」文件夹的模型。
+fn tag(name: &str) -> Condition {
+    Condition::field(fields::TAGS, "is", vec![name])
+}
+
+/// 范围限在哪个文件夹。
+fn folder_of(condition: &Condition) -> Option<String> {
+    let items = items_of(condition.clone());
+    let leaf = crate::shell::conditions::top_leaf(&items, fields::FOLDER)?;
+    leaf.value.as_str().map(str::to_string)
+}
+
+fn scene(name: &str) -> ShellViewModel {
+    acceptance_scene(name)
+}
+
+/// 走完启动、开着更多条件、停在「音乐」文件夹的模型。
 fn music() -> ShellViewModel {
     scene("filter-facets-loading")
 }
@@ -26,15 +38,15 @@ fn send(model: &mut ShellViewModel, message: InspectMessage) {
 fn pick(model: &mut ShellViewModel, key: &str, value: &str) {
     send(
         model,
-        InspectMessage::ToggleFacet {
-            key: key.into(),
+        InspectMessage::ToggleValue {
+            field: key.into(),
             value: value.into(),
         },
     );
 }
 
 /// 排下的统计和搜索请求。
-fn queued(model: &mut ShellViewModel) -> (Option<(u64, FacetJob)>, Option<SearchRequestDraft>) {
+fn queued(model: &mut ShellViewModel) -> (Option<(u64, FacetJob)>, Option<SearchRequest>) {
     let mut found = (None, None);
     for effect in model.inspect.take_effects() {
         match effect {
@@ -65,7 +77,7 @@ fn facet(key: &str, values: &[(&str, usize)]) -> Facet {
 fn answer(job: FacetJob, asked: &RefCell<Vec<Vec<String>>>) -> FacetBoard {
     load(job, |ask| {
         asked.borrow_mut().push(ask.fields.clone());
-        assert_eq!(ask.request.path_prefix.as_deref(), Some("音乐"));
+        assert_eq!(folder_of(&ask.scope.condition).as_deref(), Some("音乐"));
         Ok(FacetResponse {
             repo_id: "repo".into(),
             total: 3,
@@ -73,7 +85,7 @@ fn answer(job: FacetJob, asked: &RefCell<Vec<Vec<String>>>) -> FacetBoard {
                 .fields
                 .iter()
                 .map(|field| match field.as_str() {
-                    "extension" => facet(field, &[("flac", 3)]),
+                    fields::EXTENSION => facet(field, &[("flac", 3)]),
                     "artist" => facet(field, &[("林间", 2), ("北纬", 1)]),
                     _ => facet(field, &[]),
                 })
@@ -88,7 +100,10 @@ fn answer(job: FacetJob, asked: &RefCell<Vec<Vec<String>>>) -> FacetBoard {
 fn facets_follow_the_library_kind_and_reload_after_a_toggle() {
     let mut model = music();
     model.inspect.search_ui.filter.retry();
-    send(&mut model, InspectMessage::ToggleMoreFilters);
+    send(
+        &mut model,
+        InspectMessage::ToggleFacetValues("artist".into()),
+    );
     let (Some((generation, job)), None) = queued(&mut model) else {
         panic!("应只有统计请求");
     };
@@ -97,8 +112,15 @@ fn facets_follow_the_library_kind_and_reload_after_a_toggle() {
     assert_eq!(
         asked.take(),
         [
-            vec!["libraryKind", "extension"],
-            vec!["artist", "album", "genre", "year", "codec", "extension"]
+            vec!["libraryKind", fields::EXTENSION],
+            vec![
+                "artist",
+                "album",
+                "genre",
+                "year",
+                "codec",
+                fields::EXTENSION
+            ]
         ]
     );
     send(
@@ -112,23 +134,30 @@ fn facets_follow_the_library_kind_and_reload_after_a_toggle() {
     assert!(queued(&mut model).0.is_none(), "条件没变不重复统计");
 
     pick(&mut model, "artist", "林间");
-    let (Some((_, job)), Some(search)) = queued(&mut model) else {
-        panic!("点芯片以后应重新统计并搜索");
+    let (Some((_, job)), None) = queued(&mut model) else {
+        panic!("点芯片以后应重新统计，结果由网格自己查");
     };
-    assert_eq!(search.path_prefix.as_deref(), Some("音乐"));
-    assert_eq!(search.facet_filters[0].values, ["林间"]);
+    let search = &model.sidebar.filter_view().expect("看着结果").request;
+    assert_eq!(folder_of(&search.query.condition).as_deref(), Some("音乐"));
+    assert!(format!("{search:?}").contains("林间"));
     answer(job, &asked);
     assert_eq!(asked.take().len(), 1, "类型已经认过");
     let board = model.inspect.search_ui.filter.board.as_ref().expect("统计");
     assert_eq!(board.folder.extensions, ["flac"], "类型候选按整个文件夹列");
     pick(&mut model, "artist", "北纬");
-    assert_eq!(model.inspect.filters.facets[0].values, ["林间", "北纬"]);
+    assert_eq!(model.inspect.criteria.chosen("artist"), ["林间", "北纬"]);
     pick(&mut model, "artist", "林间");
     pick(&mut model, "artist", "北纬");
-    assert!(model.inspect.filters.facets.is_empty(), "不留空条件");
+    assert!(
+        model.inspect.criteria.chosen("artist").is_empty(),
+        "不留空条件"
+    );
     pick(&mut model, "artist", "Mori");
     pick(&mut model, "artist", "MORI");
-    assert!(model.inspect.filters.facets.is_empty(), "取消时不分大小写");
+    assert!(
+        model.inspect.criteria.chosen("artist").is_empty(),
+        "取消时不分大小写"
+    );
 }
 
 /// 过期的结果丢掉；失败写明原因、能重试，上一份结果还在。
@@ -156,29 +185,28 @@ fn stale_results_are_dropped_and_failures_can_be_retried() {
     assert!(model.inspect.search_ui.filter.error.is_empty());
 }
 
-/// 换文件夹清掉取值条件、留下查询和其余条件，按新文件夹重搜；进出回收站不算。
+/// 看着结果换范围：取值是上一个文件夹里的，清掉；查询和其余条件留着，按新文件夹重看。
+/// 已经离开结果的，条件全都不留；进出回收站不算换文件夹。
 #[test]
-fn changing_folder_clears_facets_and_keeps_the_query() {
+fn changing_folder_clears_facets_and_follows_the_results() {
     let mut model = music();
-    model.inspect.query = "雾".into();
-    model.inspect.filters.tags = vec!["收藏".into()];
+    model.inspect.criteria.items = vec![words("雾"), tag("收藏")];
     pick(&mut model, "artist", "林间");
-    model.inspect.take_effects();
-    model.workspace.panel = WorkspacePanel::Trash;
-    settle(&mut model);
-    assert_eq!(model.inspect.filters.facets.len(), 1);
-
-    model.workspace.panel = WorkspacePanel::Files;
+    assert_eq!(model.workspace.panel, WorkspacePanel::SmartFolder);
     model.files.current_path = "图片".into();
     settle(&mut model);
-    assert!(model.inspect.filters.facets.is_empty());
-    assert_eq!(model.inspect.query, "雾");
-    assert_eq!(model.inspect.filters.tags, ["收藏"]);
-    let (Some(_), Some(search)) = queued(&mut model) else {
-        panic!("应按新文件夹重新统计和搜索");
-    };
-    assert_eq!(search.path_prefix.as_deref(), Some("图片"));
-    assert_eq!(model.workspace.panel, WorkspacePanel::Files, "不切面板");
+    assert!(model.inspect.criteria.chosen("artist").is_empty());
+    assert_eq!(model.inspect.criteria.items, [words("雾"), tag("收藏")]);
+    let view = model.sidebar.filter_view().expect("还在看结果");
+    assert_eq!(
+        folder_of(&view.request.query.condition).as_deref(),
+        Some("图片")
+    );
+    assert!(queued(&mut model).0.is_some(), "按新文件夹重新统计");
+
+    model.workspace.panel = WorkspacePanel::Files;
+    settle(&mut model);
+    assert!(model.inspect.criteria.is_empty());
 }
 
 /// 打开命中换到它所在的文件夹时，条件和范围都留着，回到搜索接着用。
@@ -190,19 +218,27 @@ fn opening_a_hit_keeps_the_scope() {
     model.inspect.search_ui.filter.hit_folder = Some("音乐/林间".into());
     model.files.current_path = "音乐/林间".into();
     settle(&mut model);
-    assert_eq!(model.inspect.filters.facets.len(), 1);
+    assert_eq!(model.inspect.criteria.items.len(), 1);
     assert_eq!(model.inspect.search_ui.filter.scope.path, "音乐");
     assert!(queued(&mut model).0.is_none());
 }
 
-/// 只有查询时搜全部资源库，不带文件夹。
+/// 只有查询时也在当前文件夹里找；明说在全部资源库里找才不带范围，存下来也没有路径。
 #[test]
-fn a_plain_query_is_not_limited_to_the_folder() {
+fn a_plain_query_stays_in_the_folder_unless_everywhere() {
     let mut model = music();
-    model.inspect.query = "雾".into();
+    model.inspect.criteria.items = vec![words("雾")];
+    let repo = model.workspace.active_repo_id.clone();
+    let here = model.inspect.search_request(repo.as_deref());
+    assert_eq!(here.repo_id, repo);
+    assert_eq!(folder_of(&here.query.condition).as_deref(), Some("音乐"));
+    model.inspect.search_ui.everywhere = true;
     send(&mut model, InspectMessage::RunSearch);
     let search = queued(&mut model).1.expect("搜索请求");
-    assert_eq!((search.repo_id, search.path_prefix), (None, None));
+    assert_eq!(
+        (search.repo_id, folder_of(&search.query.condition)),
+        (None, None)
+    );
 }
 
 /// 存为智能文件夹：条件都填好，名字留给用户；保存出来的条件和搜索的一致。
@@ -211,36 +247,32 @@ fn saving_prefills_every_condition() {
     let mut model = music();
     send(&mut model, InspectMessage::SaveAsSmartFolder);
     assert!(!model.sidebar.smart_draft.open, "没有条件时不打开");
-    model.inspect.query = " 雾 ".into();
-    model.inspect.filters.tags = vec!["收藏".into(), "夜里".into()];
-    model.inspect.filters.colors = vec!["红色".into()];
-    model.inspect.filters.asset_kinds = vec!["audio".into()];
-    model.inspect.filters.min_rating = Some(4.0);
-    model.inspect.filters.number_filters = "durationMs=1000..".into();
-    model.inspect.filters.exclude_path_prefixes = "音乐/旧".into();
-    model.inspect.filters.limit = Some(50);
+    model.inspect.criteria.items = vec![
+        words("雾"),
+        Condition::any([tag("收藏"), tag("夜里")]),
+        Condition::none([Condition::field(fields::FOLDER, "within", "音乐/旧")]),
+    ];
     pick(&mut model, "artist", "林间");
-    let search = queued(&mut model).1.expect("搜索请求");
+    let sort = SearchSort {
+        field: "rating".into(),
+        direction: "desc".into(),
+    };
+    send(&mut model, InspectMessage::SetSort(vec![sort]));
+    let search = model.sidebar.filter_view().expect("看着结果");
+    let query = search.request.query.clone();
     send(&mut model, InspectMessage::SaveAsSmartFolder);
     let draft = &model.sidebar.smart_draft;
     assert!(draft.open && draft.name.is_empty());
-    let filter = model.sidebar.smart_create_request("repo").filter;
-    assert_eq!(filter.query.as_deref(), Some("雾"));
-    assert_eq!(filter.path_prefix.as_deref(), Some("音乐"));
-    assert_eq!(filter.tags.as_deref(), Some(&search.tags[..]));
-    assert_eq!(filter.colors, Some(vec!["红色".into()]));
-    assert_eq!(filter.asset_kinds, Some(vec!["audio".into()]));
-    assert_eq!(filter.min_rating, Some(4.0));
-    assert_eq!(filter.number_filters.map(|items| items.len()), Some(1));
-    assert_eq!(filter.exclude_path_prefixes, Some(vec!["音乐/旧".into()]));
-    assert_eq!(filter.limit, Some(50));
-    assert_eq!(filter.facet_filters, Some(search.facet_filters));
+    assert_eq!(draft.query, query, "和眼前结果用的是同一份");
+    assert_eq!(folder_of(&query.condition).as_deref(), Some("音乐"));
+    assert_eq!(items_of(query.condition).len(), 5);
+    assert_eq!(query.sort.len(), 1);
 }
 
 /// 结果行的封面报给文件表面去解码；没有纹理之前不画。
 #[test]
 fn covers_of_the_results_are_queued_for_decoding() {
-    let mut model = scene("filter-facets");
+    let mut model = scene("search-results");
     let cover = "/缓存/夜航.webp".to_string();
     model.inspect.results[0].thumbnail_path = Some(cover.clone());
     settle(&mut model);

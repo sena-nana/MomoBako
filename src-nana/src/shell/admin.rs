@@ -52,7 +52,7 @@ pub(crate) use plugins_state::{PluginPanelSignals, PluginPanelView};
 pub(crate) use plugins_view::delete_dialog as plugin_delete_dialog;
 pub(crate) use reduce::{
     clear_logs, config_loaded, follow_repository, logs_loaded, open_panel, open_settings_page,
-    reduce, set_theme, settings_loaded, settings_saved, settle_directory_open,
+    reduce, set_theme, settings_changed, settings_loaded, settings_saved, settle_directory_open,
 };
 pub(crate) use reduce::{save_settings_draft, settings_values};
 pub(crate) use settings_state::{SettingsSignals, SettingsView, human_bytes};
@@ -77,6 +77,8 @@ mod tests;
 /// 插件配置、安装、日志筛选、任务弹层、来源登录和仓库动作消息。
 #[derive(Clone, Debug)]
 pub enum AdminMessage {
+    /// 文字没写进系统剪贴板。
+    CopyFailed(String),
     SetKeyword(String),
     SetEnabled {
         plugin_id: String,
@@ -139,13 +141,6 @@ pub enum AdminMessage {
     },
     SetCornerStyle(String),
     SetCornerRadius(String),
-    CopyExternal {
-        label: String,
-        value: String,
-    },
-    ExportExternal,
-    CompleteExport(Option<String>),
-    WriteFinished(Result<(), String>),
     SetAudioPlayer(Option<String>),
     ToggleLogLevel(String),
     ToggleLogKind(String),
@@ -393,13 +388,6 @@ pub enum AdminEffect {
     SaveSettings,
     CopyText(String),
     RequestOpenDialog,
-    RequestSaveDialog {
-        content: String,
-    },
-    WriteFile {
-        path: String,
-        bytes: Vec<u8>,
-    },
     /// 调用插件方法。来源登录可带仓库；文件动作带上当前仓库。
     CallPlugin {
         plugin_id: String,
@@ -543,8 +531,6 @@ pub struct AdminState {
     pub corner_style: String,
     pub corner_radius: f64,
     pub external: Option<ExternalApiConnectionStatus>,
-    pub external_message: String,
-    pub external_error: String,
     pub cache: Option<CacheSnapshot>,
     pub api_design: Option<ApiDesignSnapshot>,
     pub backends: Vec<support::BackendCount>,
@@ -611,8 +597,6 @@ impl Default for AdminState {
             corner_style: support::default_corner_style().into(),
             corner_radius: support::DEFAULT_CORNER_RADIUS,
             external: None,
-            external_message: String::new(),
-            external_error: String::new(),
             cache: None,
             api_design: None,
             backends: Vec::new(),
@@ -819,14 +803,11 @@ impl ShellViewModel {
             && !self.admin.log_paused
     }
 
-    /// 首页的日志、拓展和动作面板在显示：启动完成、不在设置页，主区有仓库或者还没有资源库（这几个面板
+    /// 首页的日志、拓展和动作面板在显示：启动完成、不在设置和快捷键页，主区有仓库或者还没有资源库（这几个面板
     /// 不要求仓库；资源库丢失时主区是缺失页）。和主区路由（`RouteKey::of`）同一口径。
     pub(super) fn admin_workspace_visible(&self, panel: WorkspacePanel) -> bool {
         self.workspace.startup.status == super::StartupStatus::Ready
-            && !matches!(
-                self.page,
-                super::ShellPage::Settings | super::ShellPage::SettingsError
-            )
+            && !self.page.covers_workspace()
             && matches!(
                 self.workspace.main_region(),
                 super::MainRegion::HasRepository | super::MainRegion::EmptyRepository

@@ -1,188 +1,326 @@
-//! External asset import flows shared by the loopback API and repository state facade.
+//! 外部程序和浏览器扩展收东西：核对请求，写成收集口的 [`Job`]，结果写成外部接口的样子。
+//!
+//! 下载、起名、查重、来历和别的入口一样，都在 [`gather`]。
 
+use super::gather::{
+    clean_origin, common_site, AskedFrom, Collector, Job, Sentence, Source, Wanted, PAGE_URL,
+};
 use super::*;
+use std::time::Instant;
 
-fn log_external_assets(action: &str, message: &str, context: serde_json::Value) {
-    crate::app_log!(
-        "warn",
-        "repository.externalAssets",
-        action,
-        message,
-        context
-    );
+/// 一次最多收几件。
+pub(super) const MAX_EXTERNAL_ITEMS: usize = 100;
+/// 旧版本下载在服务目录的这个文件夹里。
+const OLD_STAGING_DIR: &str = "external-imports";
+/// 下载途中隔多久问一次还要不要。问一次要读名单，不能每块都问。
+const ASK_EVERY: Duration = Duration::from_secs(1);
+
+/// 是谁收的，由 `gate` 说。按核对过的钥匙说，请求里自己报的不算。
+#[derive(Clone, Debug)]
+pub(crate) struct ExternalCollector {
+    /// 配对时报的程序名，记操作和来历时写它。
+    pub(crate) app: String,
+    pub(crate) browser_extension: bool,
 }
 
-pub(super) fn add_external_assets(
+/// 整批或一件做不了的原因。
+#[derive(Clone, Debug)]
+pub(crate) struct ExternalRequestError {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
+    pub(crate) retryable: bool,
+}
+
+/// 收不收由来请求的那一头说了算。
+pub(crate) trait ExternalGate: Sync {
+    /// 入库的凭据，留到入库结束。
+    type Permit;
+    fn collector(&self) -> ExternalCollector;
+    /// 下载途中问的：还要不要接着下。
+    fn wanted(&self) -> Result<(), ExternalRequestError>;
+    /// 下载完问一次：拿到写锁、确认还能收才放行。
+    fn admit(&self) -> Result<Self::Permit, ExternalRequestError>;
+}
+
+/// 把 `gate` 的话说成取消：它一说不要，下载就停，原因留着写进结果。
+struct Asking<'g, Gate> {
+    gate: &'g Gate,
+    asked: Mutex<Asked>,
+}
+
+#[derive(Default)]
+struct Asked {
+    at: Option<Instant>,
+    refused: Option<ExternalRequestError>,
+}
+
+impl<'g, Gate: ExternalGate> Asking<'g, Gate> {
+    fn new(gate: &'g Gate) -> Self {
+        Self {
+            gate,
+            asked: Mutex::default(),
+        }
+    }
+
+    fn asked(&self) -> std::sync::MutexGuard<'_, Asked> {
+        self.asked.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// 拿着凭据放进库里，放完才还。
+    fn locked(&self, work: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+        let _permit = self.gate.admit().map_err(|error| {
+            let message = error.message.clone();
+            self.asked().refused = Some(error);
+            message
+        })?;
+        work()
+    }
+}
+
+impl<Gate: ExternalGate> CancellationCheck for Asking<'_, Gate> {
+    fn is_cancelled(&self) -> bool {
+        let mut asked = self.asked();
+        if asked.refused.is_none() && asked.at.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
+            asked.refused = self.gate.wanted().err();
+            asked.at = Some(Instant::now());
+        }
+        asked.refused.is_some()
+    }
+}
+
+/// 清掉旧版本留下的下载：程序在下载途中被结束时没有机会删。
+pub(super) fn clear_external_staging(root: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(root.join(OLD_STAGING_DIR)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// 收一批网址，一件不成不影响别的；整批做不了时每一件都写着为什么。
+///
+/// 下载可能很久，写锁由 `gate` 在下载完以后才拿；它不放行时下载好的全部作废。
+pub(super) fn add_external_assets<Gate: ExternalGate>(
     state: &RepositoryState,
     request_id: String,
     request: ExternalAddAssetRequest,
+    gate: &Gate,
 ) -> ExternalAddAssetResponse {
     let total = request.items.len();
-    let mut imported = Vec::new();
     let mut failed = Vec::new();
-
-    if request.items.is_empty() {
-        failed.push(external_failure(
-            0,
-            "invalidInput",
-            "items cannot be empty".to_string(),
-            false,
-            None,
-        ));
-        log_external_assets(
-            "importRejected",
-            "外部资源导入请求被拒绝。",
-            serde_json::json!({
-                "requestId": request_id.as_str(),
-                "repoId": request.repo_id.as_str(),
-                "code": "invalidInput",
-                "message": "items cannot be empty",
-            }),
-        );
-        return external_add_asset_response(request_id, imported, failed, total);
-    }
-
-    let context = match external_asset_import_context(state, &request_id, &request) {
-        Ok(context) => context,
-        Err(error) => {
-            log_external_assets(
-                "contextCreateFailed",
-                "外部资源导入上下文创建失败。",
-                serde_json::json!({
-                    "requestId": request_id.as_str(),
-                    "repoId": request.repo_id.as_str(),
-                    "code": error.code,
-                    "message": error.message.as_str(),
-                    "retryable": error.retryable,
-                    "total": total,
-                }),
-            );
-            failed.extend((0..total).map(|item_index| {
-                external_failure(
-                    item_index,
-                    error.code,
-                    error.message.clone(),
-                    error.retryable,
-                    None,
-                )
-            }));
-            return external_add_asset_response(request_id, imported, failed, total);
+    let collected = collect(state, &request, gate, &mut failed);
+    let response = collected.unwrap_or_else(|error| {
+        // 一件都没有的请求也要说出原因。
+        for index in 0..total.max(1) {
+            if !failed.iter().any(|one| one.item_index == index) {
+                failed.push(failure(&request, index, error.clone()));
+            }
         }
+        GatherResponse::default()
+    });
+    failed.extend(
+        response
+            .failed
+            .into_iter()
+            .map(|one| ExternalAddAssetFailure {
+                item_index: one.index,
+                code: one.code,
+                message: one.reason,
+                retryable: one.retryable,
+                details: details(&request, one.index),
+            }),
+    );
+    let new = response.collected.into_iter();
+    let new = new.map(|one| (one.index, one.asset_id, one.path, false));
+    let known = response.duplicates.into_iter();
+    let known = known.map(|one| (one.index, one.asset_id, one.path, true));
+    let mut imported = new
+        .chain(known)
+        .map(
+            |(item_index, asset_id, path, duplicate)| ExternalImportedAsset {
+                item_index,
+                asset_id,
+                path,
+                duplicate,
+            },
+        )
+        .collect::<Vec<_>>();
+    imported.sort_by_key(|one| one.item_index);
+    failed.sort_by_key(|one| one.item_index);
+    let status = match (imported.is_empty(), failed.is_empty()) {
+        (true, _) => "failed",
+        (false, true) => "success",
+        (false, false) => "partial",
     };
-
-    let mut staged_assets = Vec::<PlannedExternalAsset>::new();
-    let mut planned_targets = HashSet::<String>::new();
-
-    for (item_index, item) in request.items.iter().enumerate() {
-        match stage_external_asset_item(item_index, item, &context, &mut planned_targets) {
-            Ok(staged) => staged_assets.push(staged),
-            Err(failure) => failed.push(failure),
-        }
+    let codes = failed.iter().map(|one| one.code.as_str());
+    crate::app_log!(
+        if failed.is_empty() { "info" } else { "warn" },
+        "repository.externalAssets",
+        "importCompleted",
+        "外部程序的一次收集做完了。",
+        serde_json::json!({
+            "requestId": request_id,
+            "repoId": request.repo_id,
+            "status": status,
+            "total": total,
+            "imported": imported.len(),
+            "failed": codes.collect::<Vec<_>>(),
+        })
+    );
+    ExternalAddAssetResponse {
+        request_id,
+        status: status.to_string(),
+        summary: ExternalAddAssetSummary {
+            total,
+            imported: imported.len(),
+            failed: failed.len(),
+        },
+        imported,
+        failed,
     }
-
-    if !staged_assets.is_empty() {
-        let source_paths = staged_assets
-            .iter()
-            .map(|asset| asset.source_path.clone())
-            .collect::<Vec<_>>();
-        let metadata_by_target_path = staged_assets
-            .iter()
-            .filter_map(|asset| {
-                asset
-                    .metadata
-                    .as_ref()
-                    .map(|metadata| (asset.target_path.clone(), metadata.clone()))
-            })
-            .collect::<BTreeMap<_, _>>();
-        let import_result = state.import_entries(FileImportRequest {
-            repo_id: request.repo_id.clone(),
-            parent_path: Some(context.parent_path.clone()),
-            source_paths,
-            skip_existing: false,
-        });
-        match import_result {
-            Ok(_) => {
-                if let Err(error) = apply_external_asset_metadata(
-                    state,
-                    &request.repo_id,
-                    &metadata_by_target_path,
-                    request.client.as_ref(),
-                ) {
-                    failed.extend(staged_assets.iter().map(|asset| {
-                        external_failure(
-                            asset.item_index,
-                            "internalError",
-                            error.clone(),
-                            true,
-                            None,
-                        )
-                    }));
-                } else {
-                    for asset in staged_assets {
-                        imported.push(ExternalImportedAsset {
-                            item_index: asset.item_index,
-                            asset_id: Some(asset_id_for_path(&request.repo_id, &asset.target_path)),
-                            path: asset.target_path,
-                        });
-                    }
-                }
-            }
-            Err(error) => {
-                let code = external_import_error_code(&error);
-                failed.extend(staged_assets.iter().map(|asset| {
-                    external_failure(asset.item_index, code, error.clone(), false, None)
-                }));
-            }
-        }
-    }
-
-    if let Err(error) = fs::remove_dir_all(&context.staging_root) {
-        log_external_assets(
-            "stagingCleanupFailed",
-            "外部资源导入临时目录清理失败。",
-            serde_json::json!({
-                "requestId": request_id.as_str(),
-                "path": context.staging_root.to_string_lossy().to_string(),
-                "error": error.to_string(),
-            }),
-        );
-    }
-    let response = external_add_asset_response(request_id, imported, failed, total);
-    if response.status == "failed" || !response.failed.is_empty() {
-        log_external_assets(
-            "importCompletedWithFailures",
-            "外部资源导入存在失败项。",
-            serde_json::json!({
-                "requestId": response.request_id.as_str(),
-                "repoId": request.repo_id.as_str(),
-                "status": response.status.as_str(),
-                "total": response.summary.total,
-                "imported": response.imported.len(),
-                "failed": response.failed.len(),
-            }),
-        );
-    } else {
-        crate::app_log!(
-            "info",
-            "repository.externalAssets",
-            "importCompleted",
-            "外部资源导入完成。",
-            serde_json::json!({
-                "requestId": response.request_id.as_str(),
-                "repoId": request.repo_id.as_str(),
-                "total": response.summary.total,
-                "imported": response.imported.len(),
-            })
-        );
-    }
-    response
 }
 
-fn external_asset_import_context(
+/// 核对整批，再把能收的几件交给收集口。写得不对的那几件记进 `failed`。
+fn collect<Gate: ExternalGate>(
     state: &RepositoryState,
-    request_id: &str,
     request: &ExternalAddAssetRequest,
-) -> Result<ExternalAssetImportContext, ExternalRequestError> {
+    gate: &Gate,
+    failed: &mut Vec<ExternalAddAssetFailure>,
+) -> Result<GatherResponse, ExternalRequestError> {
+    let total = request.items.len();
+    if total == 0 {
+        return Err(invalid("items cannot be empty"));
+    }
+    if total > MAX_EXTERNAL_ITEMS {
+        return Err(ExternalRequestError {
+            code: "tooManyItems",
+            ..invalid(format!("at most {MAX_EXTERNAL_ITEMS} items per request"))
+        });
+    }
+    let parent = check_target(state, request)?;
+    let who = gate.collector();
+    let mut wanted = Vec::with_capacity(total);
+    for (index, item) in request.items.iter().enumerate() {
+        match wanted_item(index, item, &parent, who.browser_extension) {
+            Ok(one) => wanted.push(one),
+            Err(error) => failed.push(failure(request, index, error)),
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(GatherResponse::default());
+    }
+    let addresses = request.items.iter().map(|item| item.url.as_deref());
+    let note = match wanted.len() == total {
+        true => common_site(wanted.iter().map(|one| &one.metadata).zip(addresses)),
+        false => None,
+    };
+    let (origin, code, name) = match who.browser_extension {
+        true => (Origin::extension(), "extension".to_string(), "浏览器扩展"),
+        false => (
+            Origin::app(&who.app),
+            format!("app:{}", who.app),
+            who.app.as_str(),
+        ),
+    };
+    let collector = Collector {
+        origin,
+        kind: OperationKind::Import,
+        code,
+        sentence: Sentence::counted(format!("{name}收进来")),
+        note,
+    };
+    let asking = Asking::new(gate);
+    let gather = Gather {
+        state,
+        cancellation: &asking,
+        report: &|_| {},
+        locked: &|work| asking.locked(work),
+    };
+    let done = gather.run_job(Job::new(&request.repo_id, &parent, wanted, collector));
+    done.map_err(|message| {
+        let refused = asking.asked().refused.take();
+        refused.unwrap_or(ExternalRequestError {
+            code: "internalError",
+            message,
+            retryable: true,
+        })
+    })
+}
+
+/// 请求里的一件写成收集口的说法。写明了的名字不合规就拒绝，没写的由收集口按网址起。
+fn wanted_item(
+    index: usize,
+    item: &ExternalAddAssetItem,
+    parent: &str,
+    browser: bool,
+) -> Result<Wanted, ExternalRequestError> {
+    if item.kind != "remoteUrl" {
+        return Err(invalid(format!("unsupported item kind: {}", item.kind)));
+    }
+    fn written(value: &Option<String>) -> Option<&str> {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+    let url = written(&item.url).ok_or_else(|| invalid("remoteUrl item requires url"))?;
+    let name = written(&item.filename).map(validate_listed_entry_name);
+    let mut metadata = item.metadata.clone().unwrap_or_default();
+    if let Some(page) = &item.page_url {
+        metadata
+            .entry(PAGE_URL.to_string())
+            .or_insert_with(|| serde_json::json!(page));
+    }
+    clean_origin(&mut metadata);
+    let source = Source::Url {
+        url: url.to_string(),
+        headers: item.headers.clone().unwrap_or_default(),
+        from: AskedFrom {
+            browser,
+            page: item.page_url.clone(),
+            frame: item.frame_url.clone(),
+        },
+        refuse_pages: false,
+    };
+    Ok(Wanted {
+        name: name.transpose().map_err(invalid)?,
+        metadata,
+        ..Wanted::new(index, source, parent)
+    })
+}
+
+fn invalid(message: impl Into<String>) -> ExternalRequestError {
+    ExternalRequestError {
+        code: "invalidInput",
+        message: message.into(),
+        retryable: false,
+    }
+}
+
+/// 失败的是哪个网址。
+fn details(request: &ExternalAddAssetRequest, index: usize) -> Option<serde_json::Value> {
+    let url = request.items.get(index)?.url.as_deref()?;
+    Some(serde_json::json!({ "url": url }))
+}
+
+fn failure(
+    request: &ExternalAddAssetRequest,
+    index: usize,
+    error: ExternalRequestError,
+) -> ExternalAddAssetFailure {
+    ExternalAddAssetFailure {
+        item_index: index,
+        code: error.code.to_string(),
+        message: error.message,
+        retryable: error.retryable,
+        details: details(request, index),
+    }
+}
+
+/// 资源库能不能收、文件夹在不在。交回整理过的文件夹路径。
+fn check_target(
+    state: &RepositoryState,
+    request: &ExternalAddAssetRequest,
+) -> Result<String, ExternalRequestError> {
     if let Err(error) = state.ensure_initialized() {
         return Err(ExternalRequestError {
             code: "notReady",
@@ -247,55 +385,13 @@ fn external_asset_import_context(
         }
     };
 
-    let staging_root = state
-        .root
-        .join("external-imports")
-        .join(sanitize_external_component(request_id));
-    fs::create_dir_all(&staging_root)
-        .map_err(io_error)
-        .map_err(|error| ExternalRequestError {
-            code: "internalError",
-            message: error,
-            retryable: true,
-        })?;
-
-    Ok(ExternalAssetImportContext {
-        parent_path,
-        target_dir,
-        staging_root,
-    })
-}
-
-fn apply_external_asset_metadata(
-    state: &RepositoryState,
-    repo_id: &str,
-    metadata_by_path: &BTreeMap<String, BTreeMap<String, serde_json::Value>>,
-    client: Option<&ExternalAddAssetClient>,
-) -> Result<(), String> {
-    if metadata_by_path.is_empty() {
-        return Ok(());
+    if reaches_internal_dir(&repo_root, &target_dir) {
+        return Err(ExternalRequestError {
+            code: "invalidTargetPath",
+            message: "internal repository directory is reserved".to_string(),
+            retryable: false,
+        });
     }
-    let repo = state.load_repository_record(repo_id)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
-    let tx = connection.transaction().map_err(db_error)?;
-    let source = external_metadata_source(client);
-    for (path, metadata) in metadata_by_path {
-        let asset_id = tx
-            .query_row(
-                "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'",
-                params![repo_id, path],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(db_error)?
-            .ok_or_else(|| format!("imported asset not found: {path}"))?;
-        update_metadata_for_asset_in_transaction(&tx, repo_id, &asset_id, metadata, &source)
-            .map_err(db_error)?;
-    }
-    tx.commit().map_err(db_error)?;
-    Ok(())
+
+    Ok(parent_path)
 }

@@ -215,22 +215,27 @@ impl ShellViewModel {
         // 选中的组又读到成员时一起选上，免得整张卡片显示选中、实际只处理一部分。
         self.files.complete_groups(&context);
         self.workspace.note_first_screen_finished(Ok(()));
-        if !matches!(self.page, ShellPage::Settings | ShellPage::SettingsError) {
+        if !self.page.covers_workspace() {
             self.page = if open_preview {
                 ShellPage::SelectedFile
             } else {
                 ShellPage::FileList
             };
         } else if open_preview {
-            eprintln!("Nana 还在设置页，搜索命中的预览先不开");
+            eprintln!("Nana 还在设置或快捷键页，搜索命中的预览先不开");
         }
         // 快照带着树才换侧栏，没有树时不动。过期快照在上面已经返回。
         if let Some(tree) = browser.tree.as_deref() {
             self.sidebar
                 .apply_tree(&browser.repo_id, Ok(super::SidebarTree::from_nodes(tree)));
         }
+        // 在压缩包里时，侧栏亮着包所在的文件夹。
+        let folder = match super::archive_page::is_inside(&browser.current_path) {
+            true => super::sidebar::parent_path(super::archive_page::outer(&browser.current_path)),
+            false => browser.current_path.clone(),
+        };
         self.sidebar.note_directory(
-            &browser.current_path,
+            &folder,
             browser.special_location.as_deref() == Some("trash"),
         );
         self.land_quick_file();
@@ -311,6 +316,7 @@ impl ShellViewModel {
     ) {
         if &self.workspace.active_repo_id != active_before {
             self.reset_repository_content();
+            self.take.forget_kept();
         }
         let startup = &self.workspace.startup;
         if startup_before == StartupStatus::Loading && startup.mode == StartupMode::Switch {
@@ -332,7 +338,10 @@ impl ShellViewModel {
         super::admin::forget_file_import(self);
         self.library.clear();
         self.continues.clear();
+        self.operations.clear();
+        self.gather.clear();
         self.inspect.clear();
+        self.detail_asks.void();
         self.inspect.reset_search();
         self.admin.cache = None;
         self.player.disarm_preview_audio();

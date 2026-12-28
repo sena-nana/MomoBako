@@ -28,7 +28,7 @@ pub(super) fn attach_thumbnail_sizes(entries: &mut [FileBrowserEntry]) {
 }
 
 /// 一张缩略图的宽高。文件路径不变、内容换了时按修改时间重读。
-fn thumbnail_size(path: &str) -> Option<(u32, u32)> {
+pub(super) fn thumbnail_size(path: &str) -> Option<(u32, u32)> {
     let modified = fs::metadata(path).and_then(|file| file.modified()).ok()?;
     let mut sizes = SIZES.lock().unwrap_or_else(|error| error.into_inner());
     if let Some((known, size)) = sizes.get(path) {

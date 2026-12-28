@@ -34,4 +34,4 @@ corepack yarn test:backend
 
 发布包是 `momobako-nana`，用 NanaUI 的 `nana-packager` 打：先 `yarn plugins:build`、`yarn plugins:package`，再 `yarn nana:build`、`yarn nana:package`，产出便携版和安装版布局两个 zip，见 `docs/nana-packaging.md`。
 
-`yarn verify` 会串行运行 Node 脚本类型检查、测试（工具链、打包、文档和插件清单）和 `momobako-backend`、`momobako-nana` 的编译检查。`yarn test:backend` 运行 `momobako-backend` 的单元测试（`cargo test -p momobako-backend --locked`），不在 `yarn verify` 里，CI 单独执行。原生界面的测试用 `cargo test -p momobako-nana`，见 `docs/nana-migration.md`。
+`yarn verify` 会串行运行 Node 脚本类型检查、测试（工具链、打包、文档和插件清单）和 `momobako-backend`、`momobako-nana` 的编译检查；`momobako-nana` 先按发布时的样子单独查一遍，因为查测试目标时会带上只给测试用的夹具。`yarn test:backend` 运行 `momobako-backend` 的单元测试（`cargo test -p momobako-backend --locked`），不在 `yarn verify` 里，CI 单独执行。原生界面的测试用 `cargo test -p momobako-nana`，见 `docs/nana-migration.md`。

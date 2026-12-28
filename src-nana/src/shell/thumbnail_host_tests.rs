@@ -184,6 +184,7 @@ impl Window {
 
 fn entry(path: &str) -> FileBrowserEntry {
     FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
@@ -245,11 +246,7 @@ fn listing(repo_id: &str, directory: &str, count: usize) -> FileBrowserSnapshot 
 
 /// 文件页场景换成 `count` 张图片的根目录，按列表展示（一行一张，行高至少 72）。
 fn files_model(count: usize) -> ShellViewModel {
-    let mut model = super::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files")
-        .expect("文件页场景")
-        .1;
+    let mut model = super::acceptance_scene("live-files");
     model.files.import_open = false;
     model.files.eagle_open = false;
     model.files.display_mode = DisplayMode::List;

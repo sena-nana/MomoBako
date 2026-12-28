@@ -4,6 +4,7 @@
 //! 新建文件夹、智能文件夹筛选表单、播放集播放和系统文件夹对话框不在这里完成。
 
 use super::workspace::{LibraryCategory, WorkspacePanel, WorkspaceState};
+use crate::backend::services::repository::{SmartFolderMutationRequest, SmartFolderUpdateRequest};
 
 mod collections;
 
@@ -39,6 +40,8 @@ impl ShortcutId {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ShortcutAsset {
     pub path: String,
+    /// 在一件整个文件夹的东西里面，不单独数；单独打开过的仍算最近使用。
+    pub within: bool,
     pub untagged: bool,
     pub accessed: bool,
     pub deleted: bool,
@@ -75,7 +78,12 @@ pub struct SidebarSmartFolder {
     pub id: String,
     pub parent_id: Option<String>,
     pub name: String,
-    pub filter: crate::backend::services::repository::SmartFolderFilter,
+    /// 自己的条件和顺序，不含父级的。
+    pub query: crate::backend::services::repository::EntryQuery,
+    /// 沿用父级的条件。
+    pub inherits: bool,
+    /// 升级时没能沿用父级，见 `docs/api-design.md`。
+    pub detached_by_upgrade: bool,
     pub children: Vec<SidebarSmartFolder>,
 }
 
@@ -101,9 +109,11 @@ pub enum PopoverMode {
 
 mod bind;
 mod filter_view;
+mod found_sort;
 pub(in crate::shell) use filter_view::reveal;
 mod gap;
 mod popover;
+mod requery;
 mod smart;
 mod smart_flow;
 
@@ -171,6 +181,17 @@ pub enum SidebarMessage {
         value: String,
     },
     SubmitSmartFolder,
+    /// 智能文件夹沿不沿用父级的条件。
+    SetSmartInherits {
+        id: String,
+        inherits: bool,
+    },
+    /// 改条件的结果，成功时是整棵树。
+    SmartQuerySaved {
+        repo_id: String,
+        smart_folder_id: String,
+        result: Result<Vec<SidebarSmartFolder>, String>,
+    },
     /// 新建、编辑或删除智能文件夹的结果：成功时是整棵树和这次改的是哪个。
     SmartFolderSaved {
         repo_id: String,
@@ -204,6 +225,7 @@ pub enum SidebarMessage {
     SidebarSmartFolderQueried {
         repo_id: String,
         smart_folder_id: String,
+        seq: u64,
         result: Result<SmartFolderResult, String>,
     },
     SidebarPlaylistsLoaded {
@@ -220,7 +242,7 @@ pub enum SidebarMessage {
 }
 
 /// 侧栏归约后交给宿主的服务请求。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SidebarEffect {
     LoadTree {
         repo_id: String,
@@ -231,15 +253,17 @@ pub enum SidebarEffect {
     QuerySmartFolder {
         repo_id: String,
         smart_folder_id: String,
+        seq: u64,
+        seed: Option<u64>,
     },
     /// 按没有保存的条件查网格，条件在 `SidebarState::filter_view` 里。
     QueryFilter {
         repo_id: String,
         view_id: String,
+        seq: u64,
+        seed: Option<u64>,
     },
-    CreateSmartFolder {
-        repo_id: String,
-    },
+    CreateSmartFolder(SmartFolderMutationRequest),
     LoadPlaylists {
         repo_id: String,
     },
@@ -258,9 +282,9 @@ pub enum SidebarEffect {
     AttachRepository {
         path: String,
     },
-    UpdateSmartFolder {
-        repo_id: String,
-    },
+    UpdateSmartFolder(SmartFolderUpdateRequest),
+    /// 那句话里改了条件或顺序，不经过对话框。
+    SaveSmartQuery(SmartFolderUpdateRequest),
     DeleteSmartFolder {
         repo_id: String,
         smart_folder_id: String,
@@ -310,8 +334,12 @@ pub struct SidebarState {
     pub(super) filter: Option<filter_view::FilterView>,
     filter_seq: u64,
     pub smart_loading: bool,
+    /// 最近一次发出的查询的号，见 `sidebar/requery.rs`。
+    query_seq: u64,
+    requery: requery::Requery,
     pub smart_error: String,
     pub smart_draft: SmartFolderDraft,
+    smart_saving: smart::ConditionSaving,
     /// 最近一次智能文件夹查询的结果摘要，文件页头的标题和摘要行读它。
     pub smart_result: Option<SmartResultSummary>,
     pub playlists: Vec<SidebarPlaylist>,
@@ -379,8 +407,11 @@ impl Default for SidebarState {
             filter: None,
             filter_seq: 0,
             smart_loading: false,
+            query_seq: 0,
+            requery: requery::Requery::default(),
             smart_error: String::new(),
             smart_draft: SmartFolderDraft::default(),
+            smart_saving: smart::ConditionSaving::default(),
             smart_result: None,
             playlists: Vec::new(),
             playlists_expanded: false,
@@ -831,7 +862,9 @@ impl SidebarSmartFolder {
             id: node.folder.smart_folder_id.clone(),
             parent_id: node.folder.parent_id.clone(),
             name: node.folder.name.clone(),
-            filter: node.folder.filter.clone(),
+            query: node.folder.query.clone(),
+            inherits: node.folder.inherits,
+            detached_by_upgrade: node.folder.detached_by_upgrade,
             children: node.children.iter().map(Self::from_tree_node).collect(),
         }
     }

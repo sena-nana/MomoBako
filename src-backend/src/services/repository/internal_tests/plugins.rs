@@ -190,6 +190,39 @@ fn shutdown_runtime_helpers_cleans_aria2_helper_state_files() {
     assert!(!helper_dir.join("session.txt").exists());
 }
 
+/// 声明了 `hostStarted` 的插件自己认、自己停，宿主先删了它的状态文件它就认不出来了。
+#[test]
+fn a_plugin_that_cleans_up_itself_keeps_its_helper_files() {
+    let workspace = TestWorkspace::new("own-helper-care");
+    let service_root = workspace.path("service");
+    seed_standard_test_plugins(&service_root);
+    let plugin = "momobako.preview.own-care";
+    write_test_plugin_archive_with_manifest(
+        &runtime_plugins_dir(&service_root).join("own-care.momoplug"),
+        test_plugin_manifest_json(
+            plugin,
+            "Own Care",
+            serde_json::json!({
+                "kind": "preview",
+                "category": "preview",
+                "sdk": "backend",
+                "runtime": "manifest-only",
+                "source": "builtin",
+                "contributes": { "hostStarted": { "method": "ownCare.hostStarted" } }
+            }),
+        ),
+    );
+    let state = RepositoryState::from_root(service_root.clone());
+    let helper_dir = plugin_data_dir(&service_root, plugin).join("helpers/old");
+    fs::create_dir_all(&helper_dir).expect("helper dir");
+    fs::write(helper_dir.join("pid.txt"), "invalid").expect("pid");
+    fs::write(helper_dir.join("port.txt"), "23119").expect("port");
+
+    state.shutdown_runtime_helpers().expect("left alone");
+
+    assert!(helper_dir.join("pid.txt").exists() && helper_dir.join("port.txt").exists());
+}
+
 #[test]
 fn plugin_config_api_persists_values_in_plugin_data_dir() {
     let workspace = TestWorkspace::new("plugin-config");
@@ -825,4 +858,114 @@ fn broken_plugin_archives_do_not_hide_other_runtime_plugins() {
     assert!(!broken.enabled);
     assert!(matches!(broken.status.as_str(), "error" | "disabled"));
     assert!(broken.description.contains("Failed to read plugin archive"));
+}
+
+/// 一个编号只认一个插件：用户装的不能用官方前缀，旧编号不能指着别的插件，也不能两个插件都要。
+#[test]
+fn an_id_belongs_to_one_plugin() {
+    let workspace = TestWorkspace::new("plugin-id-owner");
+    let service_root = workspace.path("service");
+    let state = RepositoryState::from_root(service_root.clone());
+    install_local_filesystem_test_plugin(&state);
+    let package = |name: &str, id: &str, aliases: &[&str]| {
+        let path = workspace.path(name).with_extension("momoplug");
+        let overrides = serde_json::json!({ "legacyPluginIds": aliases });
+        write_test_v2_plugin_archive_with(&path, id, overrides);
+        path
+    };
+    let install = |package: &Path| {
+        state.install_plugin_from_archive(PluginInstallRequest {
+            package_path: package.to_string_lossy().to_string(),
+        })
+    };
+    let refused = [
+        ("reserved", "momobako.mine", vec![]),
+        ("case", "Momobako.mine", vec![]),
+        ("builtin", "builtin.mine", vec![]),
+        ("alias", "user.a", vec!["momobako.gone.source"]),
+        ("old", "user.b", vec!["builtin.local-filesystem"]),
+    ];
+    for (name, id, aliases) in refused {
+        let error = install(&package(name, id, &aliases)).expect_err(name);
+        assert!(error.contains("留给官方插件"), "{error}");
+    }
+    install(&package("first", "user.first", &["old.first"])).unwrap();
+    for (name, id, aliases) in [
+        ("same-id", "old.first", vec![]),
+        ("same-alias", "user.c", vec!["old.first"]),
+        ("other-id", "user.d", vec!["user.first"]),
+    ] {
+        let error = install(&package(name, id, &aliases)).expect_err(name);
+        assert_eq!(
+            error.contains("先在插件管理里删掉"),
+            name == "other-id",
+            "{error}"
+        );
+    }
+    let normalized = |id: &str| plugin_catalog(&service_root).normalize_plugin_id(id);
+    assert_eq!(normalized("old.first"), "user.first");
+
+    // 不经安装直接放进来的：官方前缀的读不进来，抢旧编号的谁也不给，编号总是认它自己的插件。
+    let user = runtime_plugins_dir(&service_root).join("user");
+    for (name, id, aliases) in [
+        ("x", "user.x", vec!["old.first", "user.first"]),
+        ("y", LOCAL_FILESYSTEM_PLUGIN_ID, vec![]),
+    ] {
+        fs::copy(
+            package(name, id, &aliases),
+            user.join(name).with_extension("momoplug"),
+        )
+        .unwrap();
+    }
+    assert_eq!(normalized("old.first"), "old.first");
+    assert_eq!(normalized("user.first"), "user.first");
+    let catalog = plugin_catalog(&service_root);
+    let local = catalog.manifest(LEGACY_LOCAL_FILESYSTEM_PLUGIN_ID).unwrap();
+    assert_eq!(local.plugin_id, LOCAL_FILESYSTEM_PLUGIN_ID);
+    assert_ne!(local.provenance.as_deref(), Some("user-installed"));
+}
+
+/// 换了编号的新版本：照提示先删旧的，装上以后旧编号认到新插件。
+#[test]
+fn a_renamed_plugin_installs_after_the_old_one_is_deleted() {
+    let workspace = TestWorkspace::new("plugin-renamed");
+    let service_root = workspace.path("service");
+    let state = RepositoryState::from_root(service_root.clone());
+    let install = |name: &str, id: &str, aliases: &[&str]| {
+        let path = workspace.path(name).with_extension("momoplug");
+        let overrides = serde_json::json!({ "legacyPluginIds": aliases });
+        write_test_v2_plugin_archive_with(&path, id, overrides);
+        state.install_plugin_from_archive(PluginInstallRequest {
+            package_path: path.to_string_lossy().to_string(),
+        })
+    };
+    install("old", "user.old", &[]).unwrap();
+    assert!(install("new", "user.new", &["user.old"]).is_err());
+    state.delete_plugin("user.old".to_string()).unwrap();
+    install("new", "user.new", &["user.old"]).unwrap();
+    let normalized = plugin_catalog(&service_root).normalize_plugin_id("user.old");
+    assert_eq!(normalized, "user.new");
+}
+
+/// 直接放在插件目录里的包和文件夹不是随附的，用官方前缀的读不进来。
+#[test]
+fn a_loose_package_cannot_use_an_official_id() {
+    let workspace = TestWorkspace::new("plugin-loose-id");
+    let runtime = runtime_plugins_dir(&workspace.path("service"));
+    fs::create_dir_all(runtime.join("folder")).unwrap();
+    write_test_plugin_archive(&runtime.join("loose.momoplug"), "momobako.loose");
+    write_test_plugin_archive(&runtime.join("mine.momoplug"), "user.mine");
+    let manifest = serde_json::json!({ "pluginId": "Builtin.folder", "name": "f", "version": "1" });
+    fs::write(
+        runtime.join("folder").join("manifest.json"),
+        manifest.to_string(),
+    )
+    .unwrap();
+    super::super::test_plugin::check_loose_plugin_ids();
+    let mut ids = load_plugin_manifests_from_runtime(runtime)
+        .into_iter()
+        .map(|one| one.manifest.plugin_id)
+        .collect::<Vec<_>>();
+    ids.sort();
+    assert_eq!(ids, ["broken.folder", "broken.loose", "user.mine"]);
 }

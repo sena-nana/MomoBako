@@ -2,21 +2,27 @@
 //!
 //! 菜单本身、分组的展开、键盘和常驻都是共用的右键菜单（`context_menu.rs`），这里只给条目：
 //! 「加入播放列表」「缩略图」是分组，点了在下面展开子项；回收站里的「彻底删除」要点两次。
-//! 来源插件的条目动作不能用时禁用，紧跟着一行弱色小字写原因（原因不放进
+//! 命令表里有的动作，名字和按键都从表里取（`MenuEntry::command`）。来源插件的条目动作不能用时禁用，紧跟着一行弱色小字写原因（原因不放进
 //! 点两次才出现的确认文字：禁用的按钮点不了，那样原因永远显示不出来）。
 
 use nana_ui::icons_tabler::{
-    CLIPBOARD, EYE, FILES, FOLDER_OPEN, FOLDER_SYMLINK, PENCIL, PHOTO, PHOTO_OFF, PHOTO_PLUS,
-    REFRESH, ROTATE, TRASH,
+    APP_WINDOW, CIRCLES_RELATION, CLIPBOARD, COPY, DOWNLOAD, EYE, FILES, FOLDER, FOLDER_OPEN,
+    FOLDER_SYMLINK, PENCIL, PHOTO, PHOTO_OFF, PHOTO_PLUS, REFRESH, ROTATE, TRASH, UPLOAD,
 };
 use nana_ui::runtime::view::{AnyView, signal};
 
 use super::super::admin::AdminMessage;
-use super::super::admin::source_target::{self, RepositoryDownload};
+use super::super::admin::source_target::RepositoryDownload;
+use super::super::archive_page::{self, ArchiveMessage};
+use super::super::commands::Command;
 use super::super::context_menu::{MenuAction, MenuChrome, MenuEntry, MenuView, context_menu};
 use super::super::entry_actions::{self, FilePluginAction, FilePluginDispatch, SourceContext};
-use super::super::files::{FileContext, FileDialog, FileRow, FilesMessage, OrganizeMessage};
+use super::super::files::{
+    BatchMessage, FileContext, FileDialog, FileRow, FilesMessage, GroupOffer, OrganizeMessage,
+};
 use super::super::input::InputMessage;
+use super::super::library_views::LibraryViewMessage;
+use super::super::take::{self, ExportMessage, TakeMessage};
 use super::super::view_part_overlay::session::Projected;
 use super::super::workspace::WorkspacePanel;
 use super::super::{ShellMessage, ShellViewModel};
@@ -55,6 +61,10 @@ impl EntryMenuView {
     /// 目标条目已经不在列表里时为 `None`。
     pub(crate) fn project(model: &ShellViewModel) -> Option<MenuView> {
         let menu = model.files.entry_menu.as_ref()?;
+        if model.library_views.shows_groups() {
+            let there = model.library_views.is_chosen(&menu.path);
+            return there.then(|| MenuView::new(group_entries(model), None));
+        }
         let ctx = FileContext::from_model(model);
         let row = model
             .files
@@ -85,6 +95,25 @@ pub(super) fn entry_menu(model: &ShellViewModel) -> Option<AnyView> {
     Some(context_menu(view, menu.x, menu.y, CHROME))
 }
 
+/// 组卡片菜单里各项的编号和能不能点，测试用。
+#[cfg(test)]
+pub(crate) fn group_menu(model: &ShellViewModel) -> Vec<(String, bool)> {
+    let entries = group_entries(model).into_iter();
+    entries
+        .map(|entry| (entry.id.to_string(), entry.disabled))
+        .collect()
+}
+
+/// 右键菜单里各项的编号，测试用。
+#[cfg(test)]
+pub(crate) fn entry_ids(model: &ShellViewModel, path: &str) -> Vec<String> {
+    let ctx = FileContext::from_model(model);
+    let rows = model.files.listed_rows(&ctx);
+    let row = rows.into_iter().find(|row| row.path == path);
+    let entries = row.map(|row| menu_entries(model, row)).unwrap_or_default();
+    entries.iter().map(|entry| entry.id.to_string()).collect()
+}
+
 /// 右键菜单里「打开」和「定位」现在要交给系统的绝对路径。测试用来核对菜单和 `resolve_entry_absolute` 是同一条。
 #[cfg(test)]
 pub(crate) fn open_and_reveal_targets(
@@ -113,6 +142,92 @@ pub(crate) fn open_and_reveal_targets(
     Some((absolute("open")?, absolute("reveal")?))
 }
 
+/// 压缩包里的条目：能看、能交给别的程序、能取出来，改不了。
+fn packed_entries(
+    model: &ShellViewModel,
+    row: &FileRow,
+    preview: MenuAction,
+    open: MenuAction,
+    reveal: MenuAction,
+) -> Vec<MenuEntry> {
+    let multiple = model.files.selected.len() > 1;
+    let mut entries = if row.kind == "directory" {
+        vec![
+            MenuEntry::new("open", "进入", Some(EYE))
+                .disabled(multiple)
+                .message(files(FilesMessage::OpenPath(row.path.clone()))),
+        ]
+    } else {
+        vec![
+            MenuEntry::new("preview", "预览", Some(EYE))
+                .disabled(multiple)
+                .message(preview),
+            MenuEntry::new("open", "打开", Some(EYE))
+                .disabled(multiple)
+                .message(open),
+        ]
+    };
+    entries.extend(take_entries(model));
+    entries.push(
+        MenuEntry::new("take", "取出来", Some(UPLOAD))
+            .disabled(!archive_page::can_take(model))
+            .message(MenuAction::Archive(ArchiveMessage::Take)),
+    );
+    entries.push(MenuEntry::new("reveal", "定位", Some(FOLDER_OPEN)).message(reveal));
+    entries
+}
+
+/// 怎么拿出去：换个软件打开、复制和导出，对选中的全部生效。
+fn take_entries(model: &ShellViewModel) -> [MenuEntry; 4] {
+    let ready = take::can_take(model);
+    let entry = |id, command, icon, message| {
+        MenuEntry::command(id, command, model, icon)
+            .disabled(!ready)
+            .message(MenuAction::Take(message))
+    };
+    let mut open = entry(
+        "take-open",
+        Command::OpenUsual,
+        Some(APP_WINDOW),
+        TakeMessage::OpenUsual,
+    );
+    open.label = take::open_label(model);
+    let mut export = entry(
+        "take-export",
+        Command::Export,
+        Some(DOWNLOAD),
+        TakeMessage::Export(ExportMessage::OpenSelected),
+    );
+    export.label.push_str("...");
+    [
+        open,
+        entry("take-copy", Command::Copy, Some(COPY), TakeMessage::Copy),
+        entry(
+            "take-copy-paths",
+            Command::CopyPaths,
+            Some(CLIPBOARD),
+            TakeMessage::CopyPaths,
+        ),
+        export,
+    ]
+}
+
+/// 封面视图里组的菜单：进入这一组，或者把选着的整组拿出去。
+fn group_entries(model: &ShellViewModel) -> Vec<MenuEntry> {
+    let only = model.library_views.selected_group();
+    let mut open = MenuEntry::command("open", Command::OpenSelected, model, Some(EYE))
+        .disabled(only.is_none());
+    open.label = "打开".into();
+    if let Some(group) = only {
+        open = open.message(MenuAction::LibraryView(LibraryViewMessage::OpenGroup {
+            group_id: group.group_id.clone(),
+            select_all: false,
+        }));
+    }
+    let [_, take @ ..] = take_entries(model);
+    std::iter::once(open).chain(take).collect()
+}
+
 /// 文件右键菜单的条目、顺序和禁用规则。
 fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
     let repository = model.workspace.active_repository();
@@ -133,8 +248,18 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
     let reveal = input(InputMessage::RevealEntry {
         absolute_path: absolute.clone(),
     });
+    // 单个文件没有动作列表，从手动组里拿出来只在这里。
+    let ctx = FileContext::from_model(model);
+    let leave = (model.files.group_offer(&ctx) == Some(GroupOffer::Leave)).then(|| {
+        MenuEntry::new("group-leave", "从组里拿出来", Some(CIRCLES_RELATION))
+            .disabled(model.files.batch_busy())
+            .message(files(FilesMessage::Batch(BatchMessage::ToggleGroup)))
+    });
+    if archive_page::is_inside(&row.path) {
+        return packed_entries(model, row, preview(), open, reveal);
+    }
     if smart {
-        return vec![
+        let mut entries = vec![
             MenuEntry::new("preview", "预览", Some(EYE))
                 .disabled(!file)
                 .message(preview()),
@@ -143,11 +268,14 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
                 .message(open),
             MenuEntry::new("reveal", "定位", Some(FOLDER_OPEN)).message(reveal),
         ];
+        entries.extend(take_entries(model));
+        entries.extend(leave);
+        return entries;
     }
     let mut entries = Vec::new();
     if trash {
         entries.push(
-            MenuEntry::new("restore", "还原", Some(ROTATE))
+            MenuEntry::command("restore", Command::Restore, model, Some(ROTATE))
                 .disabled(mutating)
                 .message(files(FilesMessage::RestoreSelected)),
         );
@@ -169,11 +297,14 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
             .disabled(trash)
             .message(reveal),
     );
-    entries.push(
-        MenuEntry::new("copy-target", "复制到…", Some(FILES))
-            .disabled(trash || mutating)
-            .message(files(FilesMessage::OpenDialog(FileDialog::Copy))),
-    );
+    let [open_with, take @ ..] = take_entries(model);
+    if !trash {
+        entries.push(open_with);
+    }
+    entries.extend(leave);
+    if !trash && !multiple {
+        entries.extend(whole_folder_entries(model, row));
+    }
     if !trash && !multiple {
         let playlists = playlist_entries(model, row);
         if !playlists.is_empty() {
@@ -188,11 +319,7 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
         }
     }
     if !trash {
-        let context = SourceContext {
-            managed_cache_root: repository.and_then(|item| item.cache_path.clone()),
-            source_unavailable: repository.is_some_and(|item| item.source_unavailable()),
-            has_target_repository: source_target::has_target_repository(&model.workspace),
-        };
+        let context = SourceContext::of(model);
         let actions = entry_actions::actions_for(&model.admin.plugins, row, &context);
         entries.extend(
             actions
@@ -216,8 +343,17 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
     let mut thumbnail = MenuEntry::new("thumbnail", "缩略图", Some(PHOTO)).disabled(trash);
     thumbnail.children = thumbnail_entries(row, repo_id.clone());
     entries.push(thumbnail);
+    // 拿出去的几条排在分组后面：菜单贴着窗口底边时，子菜单往下展开也还在窗口里。
+    if !trash {
+        entries.extend(take);
+    }
     entries.push(
-        MenuEntry::new("rename", "重命名", Some(PENCIL))
+        MenuEntry::command("copy-target", Command::CopyTo, model, Some(FILES))
+            .disabled(trash || mutating)
+            .message(files(FilesMessage::OpenDialog(FileDialog::Copy))),
+    );
+    entries.push(
+        MenuEntry::command("rename", Command::Rename, model, Some(PENCIL))
             .disabled(trash || mutating)
             .message(files(FilesMessage::OpenDialog(FileDialog::Rename))),
     );
@@ -227,17 +363,36 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
                 .message(files(FilesMessage::Organize(OrganizeMessage::Open))),
         );
     }
-    let mut delete = MenuEntry::new(
-        "delete",
-        if trash { "彻底删除" } else { "删除" },
-        Some(TRASH),
-    )
-    .disabled(mutating)
-    .danger()
-    .message(files(FilesMessage::DeleteSelected));
+    let mut delete = MenuEntry::command("delete", Command::Delete, model, Some(TRASH))
+        .disabled(mutating)
+        .danger()
+        .message(files(FilesMessage::DeleteSelected));
     delete.confirm_label = trash.then_some("确认彻底删除？再点一次");
     entries.push(delete);
     entries
+}
+
+/// 代表整个文件夹的条目：进去看里面，改回普通文件夹。改回去的在它的主文件上能再改回来。
+fn whole_folder_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
+    let set = |id, label, whole| {
+        MenuEntry::new(id, label, Some(FOLDER))
+            .disabled(model.files.batch_busy())
+            .message(files(FilesMessage::Batch(BatchMessage::WholeFolder {
+                path: row.path.clone(),
+                whole,
+            })))
+    };
+    if let Some(folder) = &row.work_folder {
+        return vec![
+            MenuEntry::new("folder-inside", "打开文件夹看里面", Some(FOLDER_OPEN))
+                .message(files(FilesMessage::OpenPath(folder.path.clone()))),
+            set("folder-plain", "改回普通文件夹", false),
+        ];
+    }
+    if row.was_whole() {
+        return vec![set("folder-whole", "把整个文件夹当成一件", true)];
+    }
+    Vec::new()
 }
 
 /// 兼容的播放列表：名字前面打勾表示已经在里面。文件切换成员，目录和虚拟条目按路径加入。

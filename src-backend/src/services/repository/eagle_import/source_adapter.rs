@@ -3,10 +3,12 @@
 //! 该模块把 Eagle `.library` 解析为 source 插件可直接消费的只读快照，
 //! 复用现有 Eagle 导入阶段的字段映射与仓库对象转换逻辑。
 
-use super::planner::{
-    build_conversion_plan, flatten_folder_nodes, AssetPlan, FolderNode, RepositoryActionPlan,
+use super::plan::{
+    flatten_folder_nodes, AssetMembership, AssetPlan, FolderNode, RepositoryActionPlan,
     RepositoryShortcutPlan, SmartFolderPlan, TagGroupPlan,
 };
+use super::planner::build_conversion_plan;
+pub use super::planner::unread_eagle_smart_folders;
 use super::*;
 use std::collections::BTreeMap;
 
@@ -306,22 +308,8 @@ fn build_tag_groups(plans: &[TagGroupPlan]) -> Vec<RepositoryTagGroup> {
 fn build_smart_folders(plans: &[SmartFolderPlan], now: &str) -> Vec<SmartFolder> {
     plans
         .iter()
-        .map(|entry| SmartFolder {
-            smart_folder_id: entry.smart_folder_id.clone(),
-            repo_id: EAGLE_SOURCE_REPO_ID.to_string(),
-            parent_id: None,
-            name: entry.name.clone(),
-            filter: deserialize_smart_folder_filter(&entry.filter),
-            sort_order: entry.sort_order,
-            created_at: now.to_string(),
-            updated_at: now.to_string(),
-        })
+        .map(|entry| entry.record(EAGLE_SOURCE_REPO_ID, now))
         .collect()
-}
-
-/// 把 Eagle 智能文件夹过滤器转成宿主读模型。
-fn deserialize_smart_folder_filter(value: &serde_json::Value) -> SmartFolderFilter {
-    serde_json::from_value(value.clone()).unwrap_or_default()
 }
 
 fn build_repository_actions(plans: &[RepositoryActionPlan], now: &str) -> Vec<RepositoryAction> {
@@ -410,7 +398,7 @@ fn asset_modified_at(asset: &AssetPlan, metadata: &fs::Metadata) -> Result<Strin
 
 fn asset_source_payload(
     asset: &AssetPlan,
-    membership: &super::planner::AssetMembership,
+    membership: &AssetMembership,
     thumbnail_path: Option<&str>,
 ) -> serde_json::Value {
     serde_json::json!({

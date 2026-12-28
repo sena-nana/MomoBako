@@ -34,7 +34,8 @@ fn preview_stats_follow_the_list_entry_before_the_detail() {
         "4 KB",
         WHEN,
         "linked",
-    ))];
+    ))]
+    .into();
     model.reduce(ShellMessage::Files(FilesMessage::OpenRow(
         "voice/a.mp3".into(),
     )));
@@ -79,7 +80,8 @@ fn preview_stats_stay_on_the_entry_after_the_detail() {
     listed.page = ShellPage::SelectedFile;
     listed.files.rows = vec![FileRow::from_entry(&file_entry(
         path, "mp3", "4 KB", WHEN, "linked",
-    ))];
+    ))]
+    .into();
     listed.reduce(ShellMessage::Files(FilesMessage::OpenRow(path.into())));
     listed.reduce(ShellMessage::AssetDetailLoaded(Ok(asset_detail(
         path,
@@ -139,7 +141,7 @@ fn preview_editor_draft_follows_the_list_entry_not_the_asset_detail() {
     metadata.insert("tagGroups".into(), json!(["列表"]));
     let mut listed = ShellViewModel::default();
     listed.page = ShellPage::SelectedFile;
-    listed.files.rows = vec![FileRow::from_entry(&entry_with(path, metadata))];
+    listed.files.rows = vec![FileRow::from_entry(&entry_with(path, metadata))].into();
     listed.reduce(ShellMessage::Files(FilesMessage::OpenRow(path.into())));
     assert_eq!(
         listed.inspect.draft_comment(),
@@ -196,7 +198,7 @@ fn preview_editor_draft_follows_the_list_entry_not_the_asset_detail() {
     let mut clicked = ShellViewModel::default();
     let mut meta = BTreeMap::new();
     meta.insert("note".into(), json!("列表备注"));
-    clicked.files.rows = vec![FileRow::from_entry(&entry_with(path, meta))];
+    clicked.files.rows = vec![FileRow::from_entry(&entry_with(path, meta))].into();
     clicked.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     clicked.reduce(ShellMessage::AssetDetailLoaded(Ok(editor_detail(
         path,
@@ -235,7 +237,8 @@ fn recorded_rows_follow_the_detail_overlay_and_the_preview_list() {
     clicked.files.rows = vec![FileRow::from_entry(&entry_with(
         path,
         list_recorded_metadata(),
-    ))];
+    ))]
+    .into();
     clicked.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     assert!(
         !super::super::super::files_view::previewing(&clicked),
@@ -251,7 +254,8 @@ fn recorded_rows_follow_the_detail_overlay_and_the_preview_list() {
     mismatched.files.rows = vec![FileRow::from_entry(&entry_with(
         path,
         list_recorded_metadata(),
-    ))];
+    ))]
+    .into();
     mismatched.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     mismatched.reduce(ShellMessage::AssetDetailLoaded(Ok(recorded_detail(
         path,
@@ -271,7 +275,8 @@ fn recorded_rows_follow_the_detail_overlay_and_the_preview_list() {
     matched_model.files.rows = vec![FileRow::from_entry(&entry_with(
         path,
         list_recorded_metadata(),
-    ))];
+    ))]
+    .into();
     matched_model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     matched_model.reduce(ShellMessage::AssetDetailLoaded(Ok(recorded_detail(
         path, "asset",
@@ -287,9 +292,7 @@ fn recorded_rows_follow_the_detail_overlay_and_the_preview_list() {
         matched.file_modified, detail_modified,
         "详情里的文件修改时间盖住条目修改时间"
     );
-    assert_eq!(matched.dimensions, "1920 × 1080");
     assert_eq!(matched.original, "2.0 KB");
-    assert_eq!(matched.palette, ["#AABBCC"]);
     assert_eq!(matched.source_url, "https://detail.example/a");
     assert_eq!(matched.origin_title, "详情标题");
 
@@ -298,7 +301,8 @@ fn recorded_rows_follow_the_detail_overlay_and_the_preview_list() {
     preview.files.rows = vec![FileRow::from_entry(&entry_with(
         path,
         list_recorded_metadata(),
-    ))];
+    ))]
+    .into();
     preview.reduce(ShellMessage::Files(FilesMessage::OpenRow(path.into())));
     preview.reduce(ShellMessage::AssetDetailLoaded(Ok(recorded_detail(
         path, "asset",
@@ -335,7 +339,6 @@ fn recorded_rows_follow_the_detail_overlay_and_the_preview_list() {
         from_item.file_modified, "未记录",
         "播放集条目没有修改时间，详情不补"
     );
-    assert_eq!(from_item.dimensions, "未记录");
     assert_eq!(from_item.original, "未记录");
     assert!(from_item.origin_title.is_empty());
 }
@@ -560,9 +563,7 @@ fn assert_list_recorded(
         rows.file_modified, modified,
         "没有文件修改时间时用这一条自己的修改时间"
     );
-    assert_eq!(rows.dimensions, "100 × 50");
     assert_eq!(rows.original, "未记录");
-    assert_eq!(rows.palette, ["#112233"]);
     assert_eq!(rows.source_url, "https://list.example/a");
     assert!(rows.origin_title.is_empty());
 }
@@ -626,6 +627,8 @@ fn asset_detail(
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: "asset".into(),
             repo_id: "repo".into(),
@@ -664,6 +667,7 @@ fn file_entry(
     hardlink: &str,
 ) -> FileBrowserEntry {
     FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
@@ -732,7 +736,8 @@ fn page(path: &str, filename: &str, extension: &str) -> PlaylistDetail {
 /// 单击选中一条 ASMR 文件，插件用验收底子里的资源库扩展。详情还没回来。
 fn asmr_card(path: &str, metadata: BTreeMap<String, serde_json::Value>) -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
-    model.files.rows = vec![FileRow::from_entry(&entry_with(path, metadata))];
+    model.workspace.active_repo_id = Some("repo".into());
+    model.files.rows = vec![FileRow::from_entry(&entry_with(path, metadata))].into();
     model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     model
 }

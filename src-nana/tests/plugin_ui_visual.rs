@@ -107,6 +107,7 @@ fn directory() -> PathBuf {
 fn model(mode: DisplayMode, uis: &PluginUis, selected: &str) -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.present_repository(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "我的资源库".into(),
         path: "D:/Libraries".into(),
@@ -117,6 +118,7 @@ fn model(mode: DisplayMode, uis: &PluginUis, selected: &str) -> ShellViewModel {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model.reduce(ShellMessage::Admin(AdminMessage::PluginUisLoaded {

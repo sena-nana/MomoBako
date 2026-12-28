@@ -51,23 +51,34 @@ fn custom_rows_skip_reserved_and_seeded_keys() {
     assert_eq!(shown(&["workTitle"]), ["artist"]);
 }
 
+/// 动图放一遍多久在文件信息里说过了，不再列「时长」；音频和视频照列。
+#[test]
+fn a_moving_picture_has_no_length_row() {
+    let mut metadata = BTreeMap::from([("durationMs".to_string(), Value::from(2_880))]);
+    let keys = |metadata: &BTreeMap<String, Value>| {
+        let rows = custom_fields(metadata, &BTreeSet::new());
+        rows.into_iter().map(|(key, _)| key).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&metadata), ["durationMs"]);
+    metadata.insert("frameCount".into(), Value::from(36));
+    metadata.insert("framesUncounted".into(), Value::from(true));
+    assert!(keys(&metadata).is_empty());
+}
+
 /// F7：标签菜单先列仓库的标签分组（去掉草稿里已有的，空了的分组不列，不按输入过滤），再列整个资源库用过的标签：
 /// 仓库摘要里每项素材的标签，不只是当前目录读到的那几行，按 zh-CN 排序、按输入过滤。菜单收着时不算候选。
 #[test]
 fn tag_menu_offers_repository_groups_and_library_wide_tags() {
     use crate::backend::services::repository::RepositoryTagGroup;
     use crate::shell::{FilesMessage, ShellMessage};
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "files-selected-metadata")
-        .map(|(_, model)| model)
-        .expect("files-selected-metadata 场景");
+    let mut model = crate::shell::acceptance_scene("files-selected-metadata");
     assert_eq!(model.inspect.draft_tags(), ["封面", "参考"]);
     model
         .inspect
         .search_ui
         .facets
         .push(super::super::inspect::AssetFacet {
+            path: String::new(),
             tags: vec!["远处的标签".into(), "动画".into()],
         });
     let group = |id: &str, name: &str, tags: &[&str]| RepositoryTagGroup {
@@ -110,11 +121,7 @@ fn tag_menu_offers_repository_groups_and_library_wide_tags() {
 /// 后端种下的标题、类型、收藏和主色也不出现，真正的自定义字段照常列出。
 #[test]
 fn selected_metadata_lists_each_reserved_field_once() {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "files-selected-metadata")
-        .map(|(_, model)| model)
-        .expect("files-selected-metadata 场景");
+    let mut model = crate::shell::acceptance_scene("files-selected-metadata");
     let row = model
         .files
         .rows
@@ -130,11 +137,9 @@ fn selected_metadata_lists_each_reserved_field_once() {
         row.metadata.insert(key.into(), Value::String(value.into()));
     }
     row.metadata.insert("favorite".into(), Value::Bool(false));
-    let document = crate::acceptance_document_for_model(model).expect("生产文档");
-    let nodes = document
-        .context()
-        .world()
-        .project_accessibility_in_viewport(document.document());
+    let mut harness = ShellHarness::mount_at(model, 1200.0, 2000.0);
+    open_more(&mut harness);
+    let nodes = harness.nodes();
     let labelled = |label: &str| {
         nodes
             .iter()
@@ -157,8 +162,6 @@ fn selected_metadata_lists_each_reserved_field_once() {
     ] {
         assert_eq!(labelled(key), 0, "保留字段 {key} 不该按原始键名再列一行");
     }
-    assert_eq!(labelled("尺寸"), 1);
-    assert_eq!(labelled("1920 × 1080"), 1);
     assert_eq!(labelled("艺术家"), 1, "真正的自定义字段用中文名列出");
     assert_eq!(labelled("Momo"), 1);
 }
@@ -167,11 +170,7 @@ fn selected_metadata_lists_each_reserved_field_once() {
 /// 位置要从查询结果这一行读。
 #[test]
 fn alias_locations_follow_the_list_entry_not_the_latest_directory_page() {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "files-selected-metadata")
-        .map(|(_, model)| model)
-        .expect("files-selected-metadata 场景");
+    let mut model = crate::shell::acceptance_scene("files-selected-metadata");
     let mut entry = model
         .files
         .rows
@@ -186,7 +185,7 @@ fn alias_locations_follow_the_list_entry_not_the_latest_directory_page() {
     ];
     model.inspect.target_path = Some("cover.png".into());
     model.files.rows.clear();
-    model.files.virtual_rows = vec![entry];
+    model.files.virtual_rows = vec![entry].into();
     model.workspace.panel = super::super::workspace::WorkspacePanel::SmartFolder;
 
     let row = super::target_row(&model);
@@ -201,8 +200,9 @@ fn alias_locations_follow_the_list_entry_not_the_latest_directory_page() {
 fn source_link_buttons_show_titles_and_open_or_copy() {
     let https = source_link_model("https://example.com/cover");
     let mut harness = ShellHarness::mount_at(https, 1200.0, 2000.0);
-    let open = harness.node("打开链接");
-    let copy = harness.node("复制链接");
+    open_more(&mut harness);
+    let open = harness.keyed("inspect-source-open").expect("打开链接");
+    let copy = harness.keyed("inspect-source-copy").expect("复制链接");
     assert_eq!(tooltip(&harness, open).as_deref(), Some("打开链接"));
     assert_eq!(tooltip(&harness, copy).as_deref(), Some("复制链接"));
     assert!(
@@ -234,7 +234,8 @@ fn source_link_buttons_show_titles_and_open_or_copy() {
 
     let mut blocked =
         ShellHarness::mount_at(source_link_model("javascript:alert(1)"), 1200.0, 2000.0);
-    let open = blocked.node("打开链接");
+    open_more(&mut blocked);
+    let open = blocked.keyed("inspect-source-open").expect("打开链接");
     assert!(disabled(&blocked, open), "javascript: 不能打开");
     assert_eq!(tooltip(&blocked, open).as_deref(), Some("打开链接"));
     let (x, y) = blocked.center(open);
@@ -247,7 +248,7 @@ fn source_link_buttons_show_titles_and_open_or_copy() {
         "停用的打开链接不应发出打开，实际 {} 条消息",
         messages.len()
     );
-    let copy = blocked.node("复制链接");
+    let copy = blocked.keyed("inspect-source-copy").expect("复制链接");
     assert!(!disabled(&blocked, copy), "复制不受协议限制");
     let (x, y) = blocked.center(copy);
     let messages = blocked.click_messages(x, y);
@@ -261,12 +262,16 @@ fn source_link_buttons_show_titles_and_open_or_copy() {
     );
 }
 
+/// 展开「更多信息」。
+fn open_more(harness: &mut ShellHarness) {
+    let id = harness.keyed("inspect-more-toggle").expect("更多信息");
+    let (x, y) = harness.center(id);
+    harness.click_messages(x, y);
+    harness.flush();
+}
+
 fn source_link_model(url: &str) -> crate::shell::ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "files-selected-metadata")
-        .map(|(_, model)| model)
-        .expect("files-selected-metadata 场景");
+    let mut model = crate::shell::acceptance_scene("files-selected-metadata");
     let row = model
         .files
         .rows

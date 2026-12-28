@@ -88,26 +88,6 @@ fn close_confirmation_and_file_dialogs_do_not_pretend_the_host_finished() {
     acceptance.input.notice = "确认关闭 MomoBako？".into();
     assert!(close_prompt(&acceptance).is_some());
 
-    model.admin.external_message = "正在选择导出位置…".into();
-    send(
-        &mut model,
-        InputMessage::FileDialogCompleted {
-            request_id: DIALOG_EXPORT_ID,
-            paths: Vec::new(),
-            failed: None,
-        },
-    );
-    assert!(model.admin.external_message.is_empty());
-    assert!(model.admin.take_effects().is_empty());
-    send(
-        &mut model,
-        InputMessage::FileDialogCompleted {
-            request_id: DIALOG_EXPORT_ID,
-            paths: Vec::new(),
-            failed: Some("Busy".into()),
-        },
-    );
-    assert_eq!(model.admin.external_error, "导出失败：Busy");
     send(
         &mut model,
         InputMessage::FileDialogCompleted {
@@ -116,25 +96,13 @@ fn close_confirmation_and_file_dialogs_do_not_pretend_the_host_finished() {
             failed: None,
         },
     );
-    model.input.queue_save_dialog();
     model.input.queue_plugin_dialog();
     let commands = model
         .input
         .take_platform_commands(nana_ui_platform::WindowId(1), false);
-    assert_eq!(commands.len(), 2);
+    assert_eq!(commands.len(), 1);
     assert!(matches!(
         &commands[0],
-        nana_ui_platform::host::WindowCommand::OpenFileDialog { request, .. }
-            if request.id == DIALOG_EXPORT_ID
-                && request.title.as_deref() == Some("导出外部 API 连接 JSON")
-                && request.file_name.as_deref() == Some("external-api.json")
-                && request.filters.len() == 1
-                && request.filters[0].name.as_ref() == "JSON"
-                && request.filters[0].extensions.len() == 1
-                && request.filters[0].extensions[0].as_ref() == "json"
-    ));
-    assert!(matches!(
-        &commands[1],
         nana_ui_platform::host::WindowCommand::OpenFileDialog { request, .. }
             if request.id == DIALOG_PLUGIN_ID
                 && request.title.as_deref() == Some("选择 .momoplug 插件包")
@@ -507,9 +475,12 @@ fn download_folder_calls_plugin_only_after_a_directory_is_chosen() {
 #[test]
 fn custom_thumbnail_dialog_is_id_six_and_writes_or_clears() {
     assert_eq!(DIALOG_THUMBNAIL_ID, 6);
-    assert_ne!(DIALOG_REPOSITORY_EXPORT_ID, DIALOG_EXPORT_ID);
-    assert_ne!(DIALOG_REPOSITORY_EXPORT_ID, DIALOG_THUMBNAIL_ID);
-    assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_EXPORT_ID);
+    let take = [
+        DIALOG_TAKE_FOLDER_ID,
+        DIALOG_TAKE_ARCHIVE_ID,
+        DIALOG_TAKE_PROGRAM_ID,
+    ];
+    assert!(!take.contains(&DIALOG_THUMBNAIL_ID));
     assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_PLUGIN_ID);
     assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_RELOCATE_ID);
     assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_ATTACH_ID);
@@ -566,7 +537,7 @@ fn custom_thumbnail_dialog_is_id_six_and_writes_or_clears() {
             if action == "save" && source_path.as_deref() == Some("C:\\cover.png") && image_bytes.is_none() && path == "a.png"
     ));
 
-    crate::host_bridge::copy_text("C:\\clip.jpg");
+    crate::host_bridge::put_text("C:\\clip.jpg");
     send(
         &mut model,
         InputMessage::PasteThumbnail {
@@ -580,7 +551,7 @@ fn custom_thumbnail_dialog_is_id_six_and_writes_or_clears() {
         [FilesEffect::MutateThumbnail { action, source_path, .. }] if action == "save" && source_path.as_deref() == Some("C:\\clip.jpg")
     ));
 
-    crate::host_bridge::copy_text("data:image/png;base64,AQID");
+    crate::host_bridge::put_text("data:image/png;base64,AQID");
     send(
         &mut model,
         InputMessage::PasteThumbnail {
@@ -595,7 +566,7 @@ fn custom_thumbnail_dialog_is_id_six_and_writes_or_clears() {
             if action == "save" && source_path.is_none() && image_bytes.as_deref() == Some(&[1, 2, 3][..])
     ));
 
-    crate::host_bridge::copy_text("notes.txt");
+    crate::host_bridge::put_text("notes.txt");
     send(
         &mut model,
         InputMessage::PasteThumbnail {
@@ -631,6 +602,7 @@ fn live_import_picker_submits_only_a_chosen_path() {
     let mut model = ShellViewModel::default();
     model.workspace.active_repo_id = Some("repo".into());
     model.workspace.repositories = vec![WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "资料库".into(),
         path: "C:/repo".into(),
@@ -641,6 +613,7 @@ fn live_import_picker_submits_only_a_chosen_path() {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     }];
     model.reduce(ShellMessage::Files(FilesMessage::OpenDialog(
@@ -660,30 +633,27 @@ fn live_import_picker_submits_only_a_chosen_path() {
         paths: Vec::new(),
         failed: None,
     }));
-    assert!(model.files.take_effects().is_empty(), "取消不导入");
+    assert!(model.gather.effects().is_empty(), "取消不导入");
     model.reduce(ShellMessage::Input(InputMessage::FileDialogCompleted {
         request_id: DIALOG_IMPORT_FOLDER_ID,
         paths: vec!["  ".into()],
         failed: None,
     }));
-    assert!(model.files.take_effects().is_empty(), "空白不导入");
+    assert!(model.gather.effects().is_empty(), "空白不导入");
     model.reduce(ShellMessage::Input(InputMessage::FileDialogCompleted {
         request_id: DIALOG_IMPORT_FOLDER_ID,
         paths: vec!["D:/素材".into()],
         failed: Some("Busy".into()),
     }));
-    assert!(model.files.take_effects().is_empty(), "对话框失败不导入");
+    assert!(model.gather.effects().is_empty(), "对话框失败不导入");
     model.reduce(ShellMessage::Input(InputMessage::FileDialogCompleted {
         request_id: DIALOG_IMPORT_FOLDER_ID,
         paths: vec![" D:/素材 ".into()],
         failed: None,
     }));
-    assert!(matches!(
-        model.files.take_effects().as_slice(),
-        [FilesEffect::Import { sources, .. }] if sources == &["D:/素材".to_string()]
-    ));
+    let picked = |path: &str| Some((None, vec![path.to_string()]));
+    assert_eq!(model.gather.take_paths(), picked("D:/素材"));
 
-    model.files.mutating = false;
     model.reduce(ShellMessage::Files(FilesMessage::OpenDialog(
         FileDialog::ImportArchive,
     )));
@@ -699,8 +669,5 @@ fn live_import_picker_submits_only_a_chosen_path() {
         paths: vec!["D:/归档.zip".into()],
         failed: None,
     }));
-    assert!(matches!(
-        model.files.take_effects().as_slice(),
-        [FilesEffect::ImportArchive { archive_path, .. }] if archive_path == "D:/归档.zip"
-    ));
+    assert_eq!(model.gather.take_paths(), picked("D:/归档.zip"));
 }

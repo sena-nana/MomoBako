@@ -2,17 +2,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-function externalRuntimeRoutes() {
-  const source = readFileSync(resolve("src-backend/src/services/runtime/external_api.rs"), "utf-8");
-  return [...source.matchAll(/\(&Method::([A-Za-z]+),\s*"([^"]+)"\)\s*=>/g)]
-    .map((match) => `${match[1].toUpperCase()} ${match[2]}`)
-    .filter((route) => route.includes(" /external/v1/"));
-}
-
-function externalDefinitionRoutes() {
-  const source = readFileSync(resolve("src-backend/src/services/repository/api_design.rs"), "utf-8");
-  return [...source.matchAll(/external_api_definition\(\s*"([^"]+)",\s*"([^"]+)"/g)]
-    .map((match) => `${match[1].toUpperCase()} ${match[2]}`);
+function externalRoutes() {
+  const source = readFileSync(resolve("src-backend/src/services/runtime/external_api/routes.rs"), "utf-8");
+  return [...source.matchAll(/^\s+path: "([^"]+)"/gm)].map((match) => match[1]);
 }
 
 function pluginDirs() {
@@ -42,6 +34,7 @@ function manifestApiMethods(pluginDir: string) {
       apiTests?: Array<{ method?: string }>;
       provider?: { action?: string; lookup?: { action?: string } };
       metadataDefaults?: { action?: string };
+      hostStarted?: { method?: string };
     };
   };
   const contributes = manifest.contributes;
@@ -50,6 +43,7 @@ function manifestApiMethods(pluginDir: string) {
     contributes?.provider?.action,
     contributes?.provider?.lookup?.action,
     contributes?.metadataDefaults?.action,
+    contributes?.hostStarted?.method,
   ].filter((method): method is string => Boolean(method?.trim()));
 }
 
@@ -69,11 +63,11 @@ describe("API design snapshot contract", () => {
     expect(source).not.toMatch(/tauri/i);
   });
 
-  it("keeps all external HTTP routes represented in the API snapshot definitions", () => {
-    const expected = externalRuntimeRoutes();
-    const covered = new Set(externalDefinitionRoutes());
+  it("documents every route of the external API table", () => {
+    const contract = readFileSync(resolve("docs/api-design.md"), "utf-8");
 
-    expect(expected.filter((route) => !covered.has(route))).toEqual([]);
+    expect(externalRoutes()).not.toEqual([]);
+    expect(externalRoutes().filter((path) => !contract.includes(`\`POST ${path}\``))).toEqual([]);
   });
 
   it("keeps every backend manifest API declaration represented by its dispatch table", () => {
@@ -93,16 +87,20 @@ describe("API design snapshot contract", () => {
       .map((pluginDir) => JSON.parse(readFileSync(resolve("External/Plugins", pluginDir, "manifest.json"), "utf-8")))
       .filter((manifest) => manifest.contributes?.provider?.action);
 
-    expect(providers.map((manifest) => manifest.pluginId)).toEqual(["momobako.service.provider.musicbrainz"]);
+    expect(providers.map((manifest) => manifest.pluginId)).toEqual([
+      "momobako.service.provider.bangumi",
+      "momobako.service.provider.musicbrainz",
+      "momobako.service.provider.tmdb",
+    ]);
     for (const { permissions, runtime, contributes } of providers) {
       const { libraryKinds, queryFields, requiredFields = [], matchFields = [], requestsPerSecond } = contributes.provider;
       expect(permissions).toContain("network");
       expect(runtime).toBe("process");
       expect(libraryKinds.length).toBeGreaterThan(0);
       expect(queryFields).toEqual(expect.arrayContaining(requiredFields));
-      expect(queryFields).toEqual(["title", "artist", "album"]);
-      expect(matchFields.filter((key: string) => key !== "durationMs")).toEqual([]);
-      expect(requestsPerSecond).toBe(1);
+      expect(matchFields.filter((key: string) => !["durationMs", "episodeNumber"].includes(key))).toEqual([]);
+      expect(requestsPerSecond).toBeGreaterThan(0);
+      expect(requestsPerSecond).toBeLessThanOrEqual(2);
     }
   });
 
@@ -118,8 +116,8 @@ describe("API design snapshot contract", () => {
     }
   });
 
-  it("sends MusicBrainz the project homepage as contact, never a person", () => {
-    const source = readFileSync(resolve("External/Plugins/service-provider-musicbrainz/src/request.rs"), "utf-8");
+  it.each(["bangumi", "musicbrainz", "tmdb"])("sends %s the project homepage as contact, never a person", (service) => {
+    const source = readFileSync(resolve(`External/Plugins/service-provider-${service}/src/request.rs`), "utf-8");
     const agent = source.match(/const USER_AGENT: &str = concat!\(([\s\S]*?)\);/)?.[1] ?? "";
 
     expect(agent).toContain("MomoBako/");

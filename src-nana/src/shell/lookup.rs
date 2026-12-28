@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::ShellViewModel;
+use super::asset_key::AssetKey;
 use super::completion::{self, grouping};
 use super::files::{BatchMessage, FileContext, FilesMessage, NotePlace};
 use super::workspace::WorkspaceEffect;
@@ -80,8 +81,8 @@ struct Settled {
     error: String,
 }
 
-/// 一个结果：素材编号、源的插件编号和序号。
-type ResultKey = (String, String, usize);
+/// 一个结果：素材、源的插件编号和序号。
+type ResultKey = (AssetKey, String, usize);
 
 /// 联网查信息的界面状态。候选存在素材的元数据里，这里只留这次运行里各素材的结局。
 #[derive(Clone, Debug, Default)]
@@ -93,11 +94,11 @@ pub struct LookupState {
     /// 上一次查的素材，多选时的小结只在选择没变时显示。
     last_batch: Vec<String>,
     /// 展开了另外几个结果的素材。
-    expanded: Option<String>,
+    expanded: Option<AssetKey>,
     /// 分组字段只写正在看的文件的结果。重查或采纳以后从头来。
     alone: BTreeSet<ResultKey>,
     /// 上一次没采纳成的素材和原因。
-    refused: Option<(String, String)>,
+    refused: Option<(AssetKey, String)>,
     effects: Vec<LookupEffect>,
 }
 
@@ -120,43 +121,22 @@ fn targets(model: &ShellViewModel, provider: &LookupProvider) -> Vec<String> {
     if ctx.trash {
         return Vec::new();
     }
-    let manifests = &model.admin.plugins;
-    let kind = |metadata: &BTreeMap<String, Value>| {
-        metadata
-            .get("libraryKind")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
     if model.files.selected.len() > 1 {
         return model
             .files
             .batch_rows(&ctx)
             .into_iter()
-            .filter(|row| {
-                let extension = row.extension.as_deref().unwrap_or_default();
-                lookup_provider_serves(
-                    provider,
-                    manifests,
-                    kind(&row.metadata).as_deref(),
-                    extension,
-                )
-            })
+            .filter(|row| lookup_provider_serves(provider, row.asset_kind.as_deref()))
             .filter_map(|row| row.asset_id.clone())
             .collect();
     }
     let Some(asset_id) = model.inspect.current_asset_id() else {
         return Vec::new();
     };
-    let metadata = super::inspect_metadata_view::current_card_metadata(model);
-    lookup_provider_serves(
-        provider,
-        manifests,
-        kind(&metadata).as_deref(),
-        &model.inspect.facts.extension,
-    )
-    .then(|| asset_id.to_string())
-    .into_iter()
-    .collect()
+    lookup_provider_serves(provider, completion::current_kind(model).as_deref())
+        .then(|| asset_id.to_string())
+        .into_iter()
+        .collect()
 }
 
 /// 这个来源的候选是不是由详情卡上的「联网查信息」显示。预览页没有这一块，候选照旧列在补全候选里。
@@ -179,7 +159,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: LookupMessage) {
         },
         LookupMessage::Finished { repo_id, result } => finish(model, repo_id, result),
         LookupMessage::ToggleOthers => {
-            let current = model.inspect.current_asset_id().map(str::to_string);
+            let current = model.inspect.current_asset();
             let open = model.lookup.expanded.is_some() && model.lookup.expanded == current;
             model.lookup.expanded = current.filter(|_| !open);
         }
@@ -199,11 +179,11 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: LookupMessage) {
             index,
             on,
         } => {
-            let Some(asset_id) = model.inspect.current_asset_id().map(str::to_string) else {
+            let Some(asset) = model.inspect.current_asset() else {
                 eprintln!("Nana 没有正在看的素材，不记写进整组的选择");
                 return;
             };
-            let key = (asset_id, plugin_id, index);
+            let key = (asset, plugin_id, index);
             if on {
                 model.lookup.alone.remove(&key);
             } else {
@@ -330,10 +310,11 @@ fn finish(
 /// 采纳一个结果。会动到分组字段时照用户的选择写进整组或只写这个文件。写的就是卡片上列着的字段；这个结果再没有新东西时，同一来源的几个候选一起拿掉：
 /// 它们说的是同一首歌的不同版本，用了一个，其余的就没有用了。
 fn adopt(model: &mut ShellViewModel, plugin_id: &str, index: usize, key: Option<String>) {
-    let Some(asset_id) = model.inspect.current_asset_id().map(str::to_string) else {
+    let Some(asset) = model.inspect.current_asset() else {
         eprintln!("Nana 没有正在看的素材，不能采纳");
         return;
     };
+    let asset_id = &asset.asset_id;
     if view_model::locked(model) {
         eprintln!("Nana 当前文件不能采纳联网查到的信息：{asset_id}");
         return;
@@ -380,12 +361,12 @@ fn adopt(model: &mut ShellViewModel, plugin_id: &str, index: usize, key: Option<
             .collect::<Vec<_>>();
         patch.insert(CANDIDATES_KEY.to_string(), kept.into());
     }
-    let result_key = (asset_id.clone(), plugin_id.to_string(), index);
+    let result_key = (asset.clone(), plugin_id.to_string(), index);
     let whole = !model.lookup.alone.contains(&result_key);
     let grouping = grouping::Grouping::new(model, &metadata);
     let moves = !grouping.moving(&patch).is_empty();
     let plan = grouping.plan(patch, whole);
-    match grouping::write(model, &asset_id, plan, NotePlace::Lookup) {
+    match grouping::write(model, asset_id, plan, NotePlace::Lookup) {
         Ok(()) => {
             model.lookup.refused = None;
             // 选择用过了才从头来；采纳别的字段不动它。
@@ -393,11 +374,11 @@ fn adopt(model: &mut ShellViewModel, plugin_id: &str, index: usize, key: Option<
                 model.lookup.alone.remove(&result_key);
             }
             if used_up {
-                model.lookup.settled.remove(&asset_id);
+                model.lookup.settled.remove(asset_id);
                 model.lookup.expanded = None;
             }
         }
-        Err(error) => model.lookup.refused = Some((asset_id, error)),
+        Err(error) => model.lookup.refused = Some((asset, error)),
     }
 }
 

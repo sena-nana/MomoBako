@@ -13,6 +13,7 @@ use crate::shell::files::{FileDialog, FilesEffect, FilesMessage};
 use crate::shell::host_events::HostMessage;
 use crate::shell::input::InputMessage;
 use crate::shell::player::PlayerMessage;
+use crate::shell::take::{ExportMessage, TakeMessage};
 use crate::shell::view_harness::ShellHarness;
 use crate::shell::{
     AdminMessage, GapMessage, InspectMessage, ShellMessage, ShellPage, ShellViewModel,
@@ -20,11 +21,7 @@ use crate::shell::{
 };
 
 pub(super) fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 和对话框无关的后台消息：日志广播、缩略图、任务进度、播放音量和标题栏搜索。
@@ -67,7 +64,7 @@ fn background_messages() -> Vec<ShellMessage> {
             updated_at: "now".into(),
         }]),
         ShellMessage::Player(PlayerMessage::SetVolume(0.5)),
-        ShellMessage::Inspect(InspectMessage::SetQuery("封面".into())),
+        ShellMessage::Inspect(InspectMessage::ToggleFacetValues("封面".into())),
     ]
 }
 
@@ -215,8 +212,14 @@ pub(super) fn cases() -> Vec<Case> {
             name: "export-dialog",
             model: || scene("export-dialog"),
             key: OverlayKey::ExportDialog,
-            closes: |message| matches!(message, ShellMessage::Files(FilesMessage::CloseExport)),
-            busy: Some(|model| model.files.export.busy = true),
+            closes: |message| {
+                matches!(
+                    message,
+                    ShellMessage::Take(TakeMessage::Export(ExportMessage::Close))
+                )
+            },
+            // 导着也能关，关了接着导。
+            busy: None,
             close_button: true,
         },
         Case {
@@ -442,28 +445,25 @@ fn dialog_state_changes_patch_the_bound_fields_in_place() {
     assert_eq!(subtree(&harness, root), before, "出错不该换节点");
     harness.assert_same_as_fresh_mount();
 
-    // 导出：切到 Git 显示远端、分支和提交信息，压缩包字段藏起；导出中主按钮写「处理中」。
+    // 导出：换了格式、开始导，都改在原来的节点上。
     let mut harness = ShellHarness::mount(scene("export-dialog"));
     let root = harness.content_roots().0.expect("对话框");
     let before = subtree(&harness, root);
-    assert!(harness.find("远端").is_none());
-    harness.apply(ShellMessage::Files(FilesMessage::SetExportField {
-        field: "target".into(),
-        value: "git".into(),
+    assert!(harness.find("85").is_some(), "JPEG 问画质");
+    let export = |message| ShellMessage::Take(TakeMessage::Export(message));
+    harness.apply(export(ExportMessage::Format {
+        format: Some("png".into()),
+        plugin_id: None,
     }));
     harness.flush();
-    assert!(harness.find("远端").is_some(), "切到 Git 后应该有远端");
-    assert!(
-        harness.find("格式").is_none(),
-        "切到 Git 后压缩包字段应该藏起"
-    );
-    harness.model.files.export.busy = true;
-    changed(&mut harness);
-    assert!(harness.find("处理中").is_some(), "导出中主按钮应该写处理中");
+    assert!(harness.find("85").is_none(), "PNG 不问画质");
+    harness.apply(export(ExportMessage::Run));
+    harness.flush();
+    assert!(harness.find("正在导出").is_some());
     assert_eq!(
         subtree(&harness, root),
         before,
-        "切换分段和导出中都不该换节点"
+        "换格式和导出中都不该换节点"
     );
     harness.assert_same_as_fresh_mount();
 
@@ -648,8 +648,8 @@ fn node_disabled(harness: &ShellHarness, id: StableNodeId) -> bool {
         .any(|node| node.id == id && node.disabled)
 }
 
-/// 重命名文件夹的「保存」已经发出、文件服务还没回来时，名称输入框仍可改。
-/// 「保存」和「取消」禁用；再按回车或再点「保存」不另发一次重命名，改过的名字留在输入框里。
+/// 重命名文件夹的「改名」已经发出、文件服务还没回来时，名称输入框仍可改。
+/// 「改名」和「取消」禁用；再按回车或再点「改名」不另发一次重命名，改过的名字留在输入框里。
 #[test]
 fn folder_rename_name_stays_editable_while_the_save_is_in_flight() {
     let mut model = scene("folder-rename-dialog");
@@ -675,9 +675,9 @@ fn folder_rename_name_stays_editable_while_the_save_is_in_flight() {
         !node_disabled(&harness, field),
         "变更中文件夹名称输入框仍可改"
     );
-    let save = within_dialog(&harness, "保存");
+    let save = within_dialog(&harness, "改名");
     let cancel = within_dialog(&harness, "取消");
-    assert!(node_disabled(&harness, save), "变更中「保存」应禁用");
+    assert!(node_disabled(&harness, save), "变更中「改名」应禁用");
     assert!(node_disabled(&harness, cancel), "变更中「取消」应禁用");
 
     harness.focus(field);
@@ -709,12 +709,12 @@ fn folder_rename_name_stays_editable_while_the_save_is_in_flight() {
         "没提交成，名字留着"
     );
 
-    let (x, y) = harness.center(within_dialog(&harness, "保存"));
+    let (x, y) = harness.center(within_dialog(&harness, "改名"));
     let clicks = harness.click_messages(x, y);
     harness.settle(clicks);
     assert!(
         harness.model.files.take_effects().is_empty(),
-        "变更中再点「保存」不应另发重命名"
+        "变更中再点「改名」不应另发重命名"
     );
     assert_eq!(harness.value(field), edited);
     assert!(harness.model.files.mutating && harness.model.sidebar.folder_dialog.submitting);

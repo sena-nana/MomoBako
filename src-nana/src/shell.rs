@@ -13,6 +13,7 @@ use crate::settings::ApplicationSettings;
 #[cfg(any(test, feature = "acceptance"))]
 mod acceptance;
 mod files;
+pub(crate) mod page_track;
 mod system_media;
 mod workspace_dialogs;
 pub(crate) use system_media::{poll as poll_media_keys, sync as sync_media_session};
@@ -33,14 +34,18 @@ pub(crate) use pointer_gesture::{note_routed_input, tick_external_folder_hover};
 pub use sidebar_resize::note_sidebar_resize;
 mod files_selection_box;
 mod files_view;
+mod finder_view;
 mod thumbs;
 pub(crate) use context_menu::{
     dismiss_context_menus_on_scroll, focus_loss_messages, window_resize_messages,
 };
 pub(crate) use files_view::load_more_if_sentinel_near;
 pub(crate) use input::pointer_leave_message;
+mod asset_key;
 pub(crate) mod completion;
+mod detail_asks;
 pub(crate) mod group_list;
+pub(crate) mod image_view;
 mod inspect;
 mod inspect_library;
 pub(crate) use completion::CompletionMessage;
@@ -49,58 +54,84 @@ pub(crate) mod audio_decode;
 mod inspect_metadata_view;
 mod inspect_search_view;
 mod inspect_view;
+pub(crate) mod media_formats;
 pub(crate) mod player;
 pub(crate) mod search_collate;
+#[cfg(test)]
+pub(crate) use acceptance::scene as acceptance_scene;
 #[cfg(any(test, feature = "acceptance"))]
-pub use acceptance::gap_models as acceptance_gap_models;
+pub use acceptance::{
+    answer_books as acceptance_answer_books, gap_models as acceptance_gap_models,
+};
 pub use admin::{AdminMessage, SourceStep, ToolPageEntry};
-pub use plugin_ui::{PluginUiMessage, PluginUis};
+pub use plugin_ui::PluginUiMessage;
+#[cfg(any(test, feature = "acceptance"))]
+pub use plugin_ui::PluginUis;
 pub mod host_events;
 pub(crate) mod input;
+pub(crate) mod launch_page;
 pub(crate) mod library;
 mod library_kind;
 pub(crate) mod library_views;
+pub(crate) mod media_page;
 mod playback_prep;
 mod player_view;
 pub(crate) mod plugin_ui;
 mod sidebar;
 mod sidebar_view;
 pub use playback_prep::SourcePrep;
-pub(crate) mod inspect_lyrics;
-mod playback_progress;
-pub(crate) use inspect::support::is_video_extension;
+pub(crate) mod archive_page;
+mod beside;
+pub(crate) mod clients;
 mod context_menu;
 pub(crate) mod continue_list;
+pub(crate) mod design_page;
 mod focus_return;
+pub(crate) mod font_page;
+pub(crate) mod gather;
+pub(crate) mod inspect_lyrics;
 mod menu_focus;
+pub(crate) mod model_page;
+pub(crate) mod motion;
+pub(crate) mod operations;
+mod playback_progress;
+pub(crate) mod read_page;
 pub(crate) mod repo_operation;
+mod scroll_anchor;
 pub(crate) mod tree_sync;
 mod view_requests;
+pub(crate) mod watch;
+pub(crate) mod watch_page;
+pub(crate) mod waveform;
+pub(crate) mod work_page;
 mod workspace;
 pub(crate) mod workspace_refresh;
+pub(crate) use commands::{Command, KeyCombo, global_keys_wanted, note_global_keys, run_command};
+pub use conditions::editor::EditorMessage;
 pub(crate) use files::ProtocolFolderTree;
+pub(crate) use files::local_time::clock;
 pub use files::{
-    BatchChange, BatchMessage, BatchOutcome, DisplayMode, EnsuredThumbnail, FileRow, FilesEffect,
-    FilesMessage, HardlinkPrompt, OrganizeEffect, OrganizeMessage, RenameMessage, RenameOutcome,
-    VirtualQuery, display_mode_path,
+    BatchChange, BatchMessage, BatchOutcome, ContentPage, DisplayMode, EnsuredThumbnail, FileRow,
+    FilesEffect, FilesMessage, HardlinkPrompt, OrganizeEffect, OrganizeMessage, RenameMessage,
+    RenameOutcome, VirtualQuery, display_mode_path,
 };
 pub(crate) use inspect::NativeLoad;
-pub(crate) use inspect::archive_entry_loaded;
 pub(crate) use inspect::awaiting_stream_frame;
 pub(crate) use inspect::native_preview::load as load_native_preview;
-pub(crate) use inspect::native_preview::preview_archive_entry;
 pub(crate) use inspect::poll_timers;
+pub(crate) use inspect::rgba_png_data_url;
 pub use inspect::search::FacetJob;
-pub(crate) use inspect::search::{FacetAsk, load_facets};
+pub use inspect::search::finder::FinderMessage;
+pub(crate) use inspect::search::load_facets;
 #[cfg(test)]
 pub(crate) use inspect::support::preview_media_session;
 pub(crate) use inspect::support::{MediaParts, preview_media_parts};
 pub use inspect::{
-    DateBound, HistoryStep, InspectEffect, InspectMessage, NumberBound, SearchRequestDraft,
-    SearchRow, prepare_text,
+    HistoryStep, InspectEffect, InspectMessage, SearchPage, SearchRow, prepare_text,
 };
 pub(crate) use inspect_view::wants_preview_texture;
 pub use player::PreviewPcm;
+pub(crate) use pointer_gesture::mounted_entries;
 pub(crate) use sidebar::escape_layer;
 pub use sidebar::{
     FolderMutation, GapMessage, ShortcutId, SidebarEffect, SidebarFolder, SidebarMessage,
@@ -108,7 +139,8 @@ pub use sidebar::{
     SmartFolderResult,
 };
 pub(crate) use thumbs::{
-    ThumbnailFrame, decode_preview_pixels, decode_thumbnail_file, thumbnail_slot,
+    PREVIEW_MAX_EDGE, ThumbnailFrame, decode_preview_pixels, decode_thumbnail_file, fit_texture,
+    plugin_preview_pixels, rasterize_svg_for_thumbnail, thumbnail_slot,
 };
 pub use workspace::{
     DeleteMode, LibraryCategory, MainRegion, StartupStatus, SyncCounts, WorkspaceEffect,
@@ -142,6 +174,16 @@ pub enum ShellMessage {
         asset_id: Option<String>,
     },
     OpenDirectory(String),
+    /// 派发层读回第 `ask` 次要的素材详情；后来又要过别的，这一份就不用了。
+    AssetDetailRead {
+        ask: u64,
+        result: Result<AssetDetail, String>,
+    },
+    /// 第 `ask` 次的读取没能派出去；写进文件列，不换成错误页。
+    AssetDetailUnsent {
+        ask: u64,
+        error: String,
+    },
     AssetDetailLoaded(Result<AssetDetail, String>),
     /// 同一个仓库刷新以后重读的素材详情。失败只记日志，不改页面。
     RefreshAssetLoaded(Result<AssetDetail, String>),
@@ -191,6 +233,11 @@ pub enum ShellMessage {
         generation: u64,
         result: Result<workspace::SyncCounts, String>,
     },
+    /// 打开以后的后台同步做完了，成功时带内容有没有变。
+    QuietSynced {
+        token: u64,
+        result: Result<bool, String>,
+    },
     ToggleSidebar,
     StartupRetry,
     MissingRefresh,
@@ -216,13 +263,45 @@ pub enum ShellMessage {
     Inspect(inspect::InspectMessage),
     /// 命令面板的开合，和命令要视图做的事，见 `commands.rs`。
     Command(commands::CommandMessage),
+    /// 标题栏的搜索框，见 `inspect/search/finder.rs`。
+    Finder(inspect::search::finder::FinderMessage),
+    /// 改一条条件，搜索框和智能文件夹共用。
+    Conditions(conditions::editor::EditorMessage),
     /// 补全候选和封面。具体分支在 `completion` 里归约。
     Completion(completion::CompletionMessage),
     /// 预览页的同组列表，见 `group_list.rs`。
     Group(group_list::GroupMessage),
+    /// 正在放的那一轨的波形，见 `waveform.rs`。
+    Waveform(waveform::WaveMessage),
+    /// 预览页里看图的缩放、切换和全屏，见 `image_view.rs`。
+    ImageView(image_view::ImageViewMessage),
+    /// 动图的播放，见 `motion.rs`。
+    Motion(motion::MotionMessage),
+    /// 书的预览页：列页、取页、翻页，见 `read_page.rs`。
+    Read(read_page::ReadMessage),
+    /// 字体的预览页：打开字体、样张和字表，见 `font_page.rs`。
+    Font(font_page::FontMessage),
+    /// 3D 模型的预览页：打开、转动和放大，见 `model_page.rs`。
+    Model(model_page::ModelMessage),
+    /// 设计稿的图层、画板、字体和前几稿，见 `design_page.rs`。
+    Design(design_page::DesignMessage),
+    /// 游戏、软件和项目的那一页，见 `launch_page.rs`。
+    Launch(launch_page::LaunchMessage),
+    /// 打开压缩包看里面、输密码、取出来，见 `archive_page.rs`。
+    Archive(archive_page::ArchiveMessage),
     /// 「继续」列表和播放进度，见 `continue_list.rs`。
     Continue(continue_list::ContinueMessage),
+    /// 连着的程序，见 `clients.rs`。
+    Clients(clients::ClientsMessage),
+    /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
+    Operation(operations::OperationMessage),
+    /// 把东西收进资源库，见 `gather.rs`。
+    Gather(gather::GatherMessage),
+    /// 文件夹自己会做的事，见 `watch.rs`。
+    Watch(watch::WatchMessage),
     Lookup(lookup::LookupMessage),
+    /// 复制、拖出、用什么打开和导出，见 `take.rs`。
+    Take(take::TakeMessage),
     /// 播放列表成员、下载、回退、会话和播放条。具体分支在 `player::reduce` 里归约。
     Player(player::PlayerMessage),
     /// 设置、插件、日志、任务和仓库动作。具体分支在 `admin::reduce` 里归约。
@@ -251,6 +330,15 @@ pub struct PreviewPixels {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// 原图的宽高：缩小过的大图和放大重画的 SVG 才和像素不一样，这时记在这里。
+    pub natural: Option<(u32, u32)>,
+}
+
+impl PreviewPixels {
+    /// 原图的宽高。
+    pub fn natural_size(&self) -> (u32, u32) {
+        self.natural.unwrap_or((self.width, self.height))
+    }
 }
 
 /// 宿主无关的窗口生命周期动作。
@@ -293,8 +381,17 @@ pub enum ShellPage {
     Settings,
     /// 设置校验失败，保留用户输入并阻止写入。
     SettingsError,
+    /// 快捷键页，从设置页或命令面板进。
+    Keys,
     /// 系统日志页。
     Logs,
+}
+
+impl ShellPage {
+    /// 主区被设置或快捷键页占着：不看工作区面板。
+    pub(crate) fn covers_workspace(&self) -> bool {
+        matches!(self, Self::Settings | Self::SettingsError | Self::Keys)
+    }
 }
 
 /// 壳层所需的宿主无关页面状态。
@@ -323,15 +420,51 @@ pub struct ShellViewModel {
     pub library: library::LibraryAssets,
     /// 没看完、没听完、没读完的条目，见 `continue_list.rs`。
     pub continues: continue_list::ContinueState,
+    /// 连着的外部程序和配对码。
+    pub clients: clients::ClientsState,
+    /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
+    pub operations: operations::OperationsState,
+    /// 收进来的，见 `gather.rs`。
+    pub gather: gather::GatherState,
+    /// 正看着的文件夹自己会做的事，见 `watch.rs`。
+    pub watch: watch::WatchState,
     pub files: files::FilesState,
     /// 按库类型浏览当前文件夹：专辑、时间线这些，见 `library_views.rs`。
     pub library_views: library_views::LibraryViewsState,
     pub inspect: inspect::InspectState,
+    /// 正在改的那一条条件。
+    pub conditions: conditions::editor::EditorState,
     /// 预览页里正在看的素材的同组成员，见 `group_list.rs`。
     pub group_list: group_list::GroupListState,
+    /// 作品页上正在放的那一轨的波形，见 `waveform.rs`。
+    pub waveform: waveform::WaveformState,
+    /// 作品页跟着播放器走到哪了，见 `work_page.rs`。
+    pub page_track: page_track::PageTrackState,
+    /// 预览页里看图的缩放和全屏，见 `image_view.rs`。
+    pub image_view: image_view::ImageViewState,
+    /// 正在放的动图，见 `motion.rs`。
+    pub motion: motion::MotionState,
+    /// 书的预览页开着哪一本、看到第几页，见 `read_page.rs`。
+    pub read: read_page::ReadState,
+    /// 字体的预览页，见 `font_page.rs`。
+    pub fonts: font_page::FontState,
+    /// 3D 模型的预览页，见 `model_page.rs`。
+    pub models: model_page::ModelState,
+    /// 正在看的素材提到的别的文件，见 `beside.rs`。
+    pub(crate) beside: beside::BesideState,
+    /// 正在看的设计稿，见 `design_page.rs`。
+    pub designs: design_page::DesignState,
+    /// 正在看的游戏、软件或项目，见 `launch_page.rs`。
+    pub launch: launch_page::LaunchState,
+    /// 正在看的压缩包，见 `archive_page.rs`。
+    pub archives: archive_page::ArchiveState,
+    /// 素材详情读到第几份。
+    pub(crate) detail_asks: detail_asks::DetailAsks,
     pub completion: completion::CompletionState,
     /// 联网查信息。
     pub(crate) lookup: lookup::LookupState,
+    /// 正在备的、正在导的和它们的浮层。
+    pub(crate) take: take::TakeState,
     pub player: player::PlayerState,
     pub admin: admin::AdminState,
     /// 开着的插件界面，见 `plugin_ui/session.rs`。
@@ -384,12 +517,30 @@ impl Default for ShellViewModel {
             sidebar: sidebar::SidebarState::default(),
             library: library::LibraryAssets::default(),
             continues: continue_list::ContinueState::default(),
+            clients: clients::ClientsState::default(),
+            operations: operations::OperationsState::default(),
+            gather: gather::GatherState::default(),
+            watch: watch::WatchState::default(),
             files: files::FilesState::default(),
             library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),
+            conditions: conditions::editor::EditorState::default(),
             group_list: group_list::GroupListState::default(),
+            waveform: waveform::WaveformState::default(),
+            page_track: page_track::PageTrackState::default(),
+            image_view: image_view::ImageViewState::default(),
+            motion: motion::MotionState::default(),
+            read: read_page::ReadState::default(),
+            fonts: font_page::FontState::default(),
+            models: model_page::ModelState::default(),
+            beside: beside::BesideState::default(),
+            designs: design_page::DesignState::default(),
+            launch: launch_page::LaunchState::default(),
+            archives: archive_page::ArchiveState::default(),
+            detail_asks: detail_asks::DetailAsks::default(),
             completion: completion::CompletionState::default(),
             lookup: lookup::LookupState::default(),
+            take: take::TakeState::default(),
             player: player::PlayerState::default(),
             admin: admin::AdminState::default(),
             plugin_ui: plugin_ui::UiSessions::default(),
@@ -412,7 +563,7 @@ impl Default for ShellViewModel {
 
 /// 主窗口默认逻辑宽，和窗口描述符的初始尺寸一致。
 pub const DEFAULT_VIEWPORT_PX: f32 = 1200.0;
-/// 筛选栏开着时，窗口宽每变这么多就重算一行放几个取值。
+/// 更多条件开着时，窗口宽每变这么多就重算一行放几个取值。
 const FACET_REFLOW_PX: f32 = 80.0;
 /// 窄屏断点：窗口不超过这个宽度时，播放条改成三行。
 pub const NARROW_VIEWPORT_PX: f32 = 1120.0;
@@ -430,14 +581,14 @@ impl ShellViewModel {
         model
     }
 
-    /// 宿主报告窗口逻辑宽。跨过 1120px 断点、或者开着的筛选栏要重排时标记重建，返回要不要重建。
+    /// 宿主报告窗口逻辑宽。跨过 1120px 断点、或者开着的更多条件要重排时标记重建，返回要不要重建。
     pub fn set_viewport_width(&mut self, width: f32) -> bool {
         if !width.is_finite() || width <= 0.0 {
             eprintln!("Nana 窗口宽度无效，保持 {}：{width}", self.viewport_width);
             return false;
         }
         let crossed = self.narrow_viewport() != (width <= NARROW_VIEWPORT_PX);
-        // 筛选栏一行放几个取值按窗口宽算，宽度每变一档重排一次。
+        // 更多条件一行放几个取值按窗口宽算，宽度每变一档重排一次。
         let step = |width: f32| (width / FACET_REFLOW_PX) as u32;
         let reflow = self.inspect.filter_bar_open && step(width) != step(self.viewport_width);
         self.viewport_width = width;
@@ -469,7 +620,9 @@ impl ShellViewModel {
         let startup_before = self.workspace.startup.status;
         let settings_before = self.workspace.startup.settings;
         let active_before = self.workspace.active_repo_id.clone();
+        self.workspace.holding = workspace::replaced::holds(self);
         reduce::dispatch(self, message);
+        workspace::replaced::settle(self);
         if settings_before != workspace::SettingsWait::Bundle
             && self.workspace.startup.settings == workspace::SettingsWait::Bundle
         {
@@ -490,8 +643,24 @@ impl ShellViewModel {
         player::yield_files::settle(self);
         self.settle_sidebar_dialogs();
         inspect::search::facets::settle(self);
+        conditions::editor::settle(self);
         tree_sync::settle(self);
         library_views::settle(self);
+        media_page::settle(self);
+        archive_page::settle(self);
+        files::replaced::settle(self);
+        // 刚选中的、对话框刚拿起的，记下各是哪一件（`shell/files/held.rs`）。
+        let context = files::FileContext::from_model(self);
+        self.files.settle_held(&context);
+        // 查询结果里正在看的和选中的，没有内容就去读（`shell/files/content.rs`）。
+        let looking = self.inspect.open_path().map(str::to_string);
+        self.files
+            .settle_content(self.workspace.active_repo_id.as_deref(), looking.as_deref());
+        take::settle_counts(self);
+        let busy = looking.is_some() || self.player.wants_playing;
+        if self.files.take_progress_moved(busy) && self.sidebar.shown_result().is_some() {
+            self.sidebar.requery_quietly();
+        }
         // 列表换过或者上一条生成结果回来了：给下一条还没有缩略图的条目排生成或来源封面（`shell/files/ensure.rs`）。
         self.files
             .settle_thumbnail_ensure(self.workspace.active_repo_id.as_deref());
@@ -499,7 +668,17 @@ impl ShellViewModel {
         self.operation.apply(&mut self.files.operation);
         self.operation.apply(&mut self.sidebar.operation);
         self.operation.apply(&mut self.workspace.operation);
+        page_track::settle(self);
         group_list::settle(self);
+        watch::settle(self);
+        waveform::settle(self);
+        motion::settle(self);
+        image_view::settle(self);
+        read_page::settle(self);
+        font_page::settle(self);
+        model_page::settle(self);
+        design_page::settle(self);
+        launch_page::settle(self);
         kind_view::settle(self);
         plugin_ui::settle(self);
         self.settle_status(&before, seq, started);
@@ -528,6 +707,7 @@ impl ShellViewModel {
                 repo_id,
                 path,
                 new_name: name,
+                expected: Vec::new(),
             },
             sidebar::FolderMutation::Delete {
                 repo_id,
@@ -537,6 +717,7 @@ impl ShellViewModel {
                 repo_id,
                 paths: vec![path],
                 mode: Some(mode.as_str().into()),
+                expected: Vec::new(),
             },
         };
         self.files.enqueue(effect);
@@ -557,17 +738,21 @@ impl ShellViewModel {
     }
 }
 
+mod conditions;
 mod field_bind;
 mod field_labels;
 mod hot;
 mod interaction;
 mod kind_view;
+mod library_badge;
 mod library_fields;
+mod library_summary;
 pub(crate) mod lookup;
 mod reduce;
 mod remount_state;
 mod render;
 mod route_admin;
+mod route_clients;
 mod route_continue;
 mod route_empty;
 mod route_files;
@@ -578,9 +763,11 @@ mod route_search;
 mod route_settings;
 mod route_startup;
 mod row_sync;
+mod share_bar;
 mod shell_tint;
 mod startup_view;
 pub(crate) mod status;
+pub(crate) mod take;
 mod title_bar;
 mod view_host;
 mod view_part;
@@ -594,6 +781,8 @@ pub use interaction::commit_interaction;
 pub(crate) use interaction::window_action_commands;
 pub(crate) use view_host::ShellView;
 pub use view_host::mount_shell;
+#[cfg(any(test, feature = "acceptance"))]
+pub(crate) use view_host::settle_registered;
 
 #[cfg(test)]
 mod data_load_tests;
@@ -605,6 +794,10 @@ mod escape_tests;
 mod frame_timing_tests;
 #[cfg(test)]
 mod operation_row_tests;
+#[cfg(test)]
+mod same_asset_tests;
+#[cfg(test)]
+mod search_flow_tests;
 #[cfg(test)]
 mod startup_log_tests;
 #[cfg(test)]

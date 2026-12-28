@@ -160,7 +160,7 @@ fn track_language(body: &[u8]) -> Option<String> {
         .iter()
         .collect::<String>();
     let valid = code.chars().all(|c| c.is_ascii_lowercase());
-    valid.then(|| language(&code)).flatten()
+    valid.then(|| language(&code, "")).flatten()
 }
 
 fn codec_name(code: [u8; 4]) -> String {

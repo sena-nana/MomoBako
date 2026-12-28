@@ -7,5 +7,6 @@ edition = "2021"
 mutsuki-runtime-contracts = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
 mutsuki-runtime-core = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
 mutsuki-runtime-sdk = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
+mutsuki-runtime-wire = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

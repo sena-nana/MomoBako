@@ -1,6 +1,6 @@
 //! 宿主事件进入壳层。
 //!
-//! 日志和资源库结构更新走 `host_event_channel`。
+//! 日志、资源库结构更新和外部程序的变化走 `host_event_channel`。
 //! 启动中的 `repository.sync` 追加到启动日志。就绪后的结构更新静默刷新当前面板。
 //! 列表、摘要和硬链接候选现在会静默重拉。失败不改页面，也不弹出硬链接对话框。
 
@@ -16,7 +16,12 @@ const SYNC_LOG_CATEGORY: &str = "repository.sync";
 #[derive(Clone, Debug)]
 pub enum HostMessage {
     LogRecorded(SystemLogRecord),
-    StructureUpdated { repo_id: String, reason: String },
+    StructureUpdated {
+        repo_id: String,
+        reason: String,
+    },
+    /// 连着的程序或配对码变了。
+    ClientsChanged,
 }
 
 impl HostMessage {
@@ -28,6 +33,7 @@ impl HostMessage {
                 repo_id: event.repo_id,
                 reason: event.reason,
             },
+            HostEvent::ExternalClientsChanged => Self::ClientsChanged,
         }
     }
 }
@@ -39,6 +45,7 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: HostMessage) {
         HostMessage::StructureUpdated { repo_id, reason } => {
             refresh_structure(model, &repo_id, &reason)
         }
+        HostMessage::ClientsChanged => model.clients.reload(),
     }
 }
 
@@ -69,13 +76,23 @@ fn note_log(model: &mut ShellViewModel, record: SystemLogRecord) {
         .append_sync_log(&level, message, &context);
 }
 
+/// 资源库的内容变了：监听报来的，或者打开以后的后台同步（`workspace/quiet_sync.rs`）。
+///
 /// 只在工作区内容读好以后（启动完成，或首屏启动只在等设置包）刷新当前仓库。缺失仓库和别的仓库直接返回。
-fn refresh_structure(model: &mut ShellViewModel, repo_id: &str, reason: &str) {
+pub(super) fn refresh_structure(model: &mut ShellViewModel, repo_id: &str, reason: &str) {
     if !model.workspace.content_loaded() {
         eprintln!("Nana 启动未完成，忽略结构更新：{repo_id}");
         return;
     }
     if model.workspace.active_repo_id.as_deref() != Some(repo_id) {
+        let mut listed = model.workspace.repositories.iter();
+        if !listed.any(|repository| repository.repo_id == repo_id) {
+            // 列表里没有的：某个位置上换成了别的资源库，列表照现在的重读。
+            model
+                .workspace
+                .effects
+                .push(WorkspaceEffect::RefreshRepositoriesSilent);
+        }
         eprintln!("Nana 忽略其他仓库的结构更新：{repo_id}");
         return;
     }
@@ -92,6 +109,7 @@ fn refresh_structure(model: &mut ShellViewModel, repo_id: &str, reason: &str) {
         model.files.reload_silent(&context);
     }
     model.files.refresh_hardlinks_silent(repo_id);
+    model.watch.reload();
     model
         .workspace
         .effects
@@ -142,6 +160,7 @@ mod tests {
     fn kept_file(path: &str, name: &str) -> crate::shell::FileRow {
         use std::collections::BTreeMap;
         crate::shell::FileRow::from_entry(&crate::backend::services::repository::FileBrowserEntry {
+            work_folder: None,
             thumbnail_size: None,
             asset_kind: None,
             asset_group: None,
@@ -172,6 +191,7 @@ mod tests {
 
     fn repository(status: &str) -> WorkspaceRepository {
         WorkspaceRepository {
+            synced: false,
             repo_id: "repo".into(),
             name: "库".into(),
             path: "C:/lib".into(),
@@ -182,6 +202,7 @@ mod tests {
             cache_status: String::new(),
             cache_path: None,
             login_expired: false,
+            library: None,
             logged_out: false,
         }
     }
@@ -308,6 +329,9 @@ mod tests {
         assert!(loading.workspace.effects.is_empty());
 
         let mut other = ready(WorkspacePanel::Files);
+        let mut listed = other.workspace.repositories[0].clone();
+        listed.repo_id = "other".into();
+        other.workspace.repositories.push(listed);
         send(
             &mut other,
             HostMessage::StructureUpdated {
@@ -333,7 +357,7 @@ mod tests {
 
         let mut files = ready(WorkspacePanel::Files);
         files.files.current_path = "photos".into();
-        files.files.rows = vec![kept_file("photos/a", "a.txt")];
+        files.files.rows = vec![kept_file("photos/a", "a.txt")].into();
         files.files.selected = vec!["photos/a".into()];
         files.files.primary = Some("photos/a".into());
         files.page = crate::shell::ShellPage::FileList;

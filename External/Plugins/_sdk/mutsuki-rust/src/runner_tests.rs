@@ -155,3 +155,41 @@ fn a_quiet_failure_carries_no_result_and_no_earlier_logs() {
         Some("网络超时".to_string())
     );
 }
+
+fn answers_too_much(request: PluginCallEnvelope) -> Result<serde_json::Value, String> {
+    super::write_host_log_silently(&request.runtime, "info", "listed", "列完了。", json!({}));
+    Ok(match request.method.as_str() {
+        "big.bytes" => json!("a".repeat(5 * 1024 * 1024)),
+        "big.items" => json!(vec![0; 65_537]),
+        "big.depth" => (0..70).fold(json!(1), |inner, _| json!([inner])),
+        "big.log" => {
+            let context = "a".repeat(5 * 1024 * 1024);
+            super::write_host_log_silently(&request.runtime, "info", "huge", "", context);
+            json!({})
+        }
+        _ => return Err("a".repeat(5 * 1024 * 1024)),
+    })
+}
+
+/// 上游编不了的答复会变成空帧，SDK 先换成写明方法和原因的错误，日志装得下就照样带着。
+#[test]
+fn an_answer_the_wire_cannot_carry_becomes_an_error_that_says_why() {
+    for (method, reason, logs) in [
+        ("big.bytes", "字节", 1),
+        ("big.items", "65536 项", 1),
+        ("big.depth", "64 层", 1),
+        ("big.log", "字节", 0),
+        ("big.error", "字节", 1),
+    ] {
+        let completion = call(&mut runner(answers_too_much), method);
+        let kept = completion.result.as_ref().map_or(0, |result| {
+            assert!(result.output.is_none());
+            result.events.len()
+        });
+        assert_eq!(kept, logs, "{method}");
+        let error = completion.error.expect("交不出去");
+        assert_eq!(error.code, PLUGIN_CALL_FAILED);
+        assert!(error.route.contains(method) && error.route.contains(reason));
+        assert!(error.route.len() < 200);
+    }
+}

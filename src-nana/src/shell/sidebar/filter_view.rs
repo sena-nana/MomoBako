@@ -1,4 +1,4 @@
-//! 按类型收窄以后的文件网格：把筛选栏现在的条件当成一个没存下来的智能文件夹来看。
+//! 按条件看的文件网格：把搜索框里现在的条件当成一个没存下来的智能文件夹来看。
 //!
 //! 它和智能文件夹共用面板、结果和过期判断，只是编号是临时的，查询按条件发而不是按文件夹发。
 //! 每换一次条件换一个编号，先发出的查询后到时就对不上。
@@ -6,9 +6,9 @@
 use super::super::ShellViewModel;
 use super::super::files::{FileContext, leave_preview};
 use super::super::files_view::previewing;
-use super::super::inspect::search::SearchRequestDraft;
 use super::super::workspace::{WorkspacePanel, WorkspaceState};
 use super::{SidebarEffect, SidebarState};
+use crate::backend::services::repository::SearchRequest;
 
 /// 临时编号的前缀。真正的智能文件夹编号里没有斜杠。
 const ID_PREFIX: &str = "filter/";
@@ -17,7 +17,7 @@ const ID_PREFIX: &str = "filter/";
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilterView {
     pub id: String,
-    pub request: SearchRequestDraft,
+    pub request: SearchRequest,
 }
 
 impl SidebarState {
@@ -30,11 +30,7 @@ impl SidebarState {
     }
 
     /// 用这些条件看网格。条件没变、网格就在眼前、上次也没查失败时不重查。
-    pub(crate) fn show_filter(
-        &mut self,
-        workspace: &mut WorkspaceState,
-        request: SearchRequestDraft,
-    ) {
+    pub(crate) fn show_filter(&mut self, workspace: &mut WorkspaceState, request: SearchRequest) {
         let Some(repo_id) = workspace.active_repo_id.clone() else {
             eprintln!("Nana 没有活动仓库，不按条件看网格");
             return;
@@ -55,38 +51,50 @@ impl SidebarState {
         self.query_active(&repo_id);
     }
 
-    /// 查正在看的智能文件夹或条件。
+    /// 查正在看的智能文件夹或条件。随机排时重新洗一遍。
     pub(super) fn query_active(&mut self, repo_id: &str) {
+        self.query_with(repo_id, None);
+    }
+
+    /// `seed` 是正在看的这份结果随机排用的种子，传回去次序不变。
+    pub(super) fn query_with(&mut self, repo_id: &str, seed: Option<u64>) {
         let Some(id) = self.active_smart_folder_id.clone() else {
             return;
         };
         self.smart_loading = true;
         self.smart_error.clear();
+        let seq = self.next_query();
         let repo_id = repo_id.to_string();
         self.effects.push(if self.filter_view().is_some() {
             SidebarEffect::QueryFilter {
                 repo_id,
                 view_id: id,
+                seq,
+                seed,
             }
         } else {
             SidebarEffect::QuerySmartFolder {
                 repo_id,
                 smart_folder_id: id,
+                seq,
+                seed,
             }
         });
     }
 }
 
-/// 筛选变了以后该看哪里：条件里有类型时看文件网格，没有类型但还有别的条件时看搜索结果，
-/// 从网格里清掉了最后一个条件就回到文件面板。开着的预览会盖住结果，先收起来。
+/// 条件变了以后该看哪里：有条件就看文件网格，在全部资源库里找时看命中列表，没有资源库时看搜索面板的
+/// 说明，去掉了最后一个条件就回到文件面板。开着的预览会盖住结果，先收起来。
 pub(in crate::shell) fn reveal(model: &mut ShellViewModel) {
     let request = model
         .inspect
         .search_request(model.workspace.active_repo_id.as_deref());
+    let has_conditions = !model.inspect.criteria.is_empty();
     if previewing(model) {
         leave_preview(model);
     }
-    if !request.asset_kinds.is_empty() && model.workspace.active_repo_id.is_some() {
+    let in_repository = model.workspace.active_repo_id.is_some();
+    if has_conditions && in_repository && !model.inspect.search_ui.everywhere {
         model.sidebar.show_filter(&mut model.workspace, request);
         return;
     }
@@ -99,8 +107,11 @@ pub(in crate::shell) fn reveal(model: &mut ShellViewModel) {
         model.sidebar.smart_loading = false;
         model.files.set_virtual_rows(Vec::new());
     }
-    if !filtering || request.has_criteria() {
+    if has_conditions || !in_repository {
         model.workspace.panel = WorkspacePanel::Search;
+        return;
+    }
+    if !filtering && model.workspace.panel != WorkspacePanel::Search {
         return;
     }
     model.workspace.panel = WorkspacePanel::Files;

@@ -31,6 +31,7 @@ fn shell(writable: bool) -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.repository_id = Some("repo".into());
     model.workspace.repositories.push(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "库".into(),
         path: "C:/repo".into(),
@@ -45,6 +46,7 @@ fn shell(writable: bool) -> ShellViewModel {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model.workspace.active_repo_id = Some("repo".into());
@@ -214,6 +216,8 @@ fn asset(path: &str, extension: &str) -> AssetDetail {
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: "asset".into(),
             repo_id: "repo".into(),

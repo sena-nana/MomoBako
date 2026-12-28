@@ -1,6 +1,7 @@
 //! 内容引用的视图构建、预览内容区与文本插件视图。
 
 use super::*;
+use crate::shell::files_view::style;
 use crate::theme_map::tiers::Hairline;
 
 impl ContentRef<'_> {
@@ -35,23 +36,13 @@ impl ContentRef<'_> {
                 cover.hash(hasher);
             }
             Self::Audio {
-                name,
-                viewport,
                 lines,
                 active,
-                pending,
                 caption,
                 cover_path,
-                strip,
-                accent,
             } => {
-                strip.map(f32::to_bits).hash(hasher);
                 (
-                    name,
-                    viewport.to_bits(),
                     active,
-                    pending,
-                    accent,
                     &caption.title,
                     &caption.subtitle,
                     &caption.album,
@@ -65,26 +56,6 @@ impl ContentRef<'_> {
                     line.text.hash(hasher);
                     line.time_ms.hash(hasher);
                 }
-            }
-            Self::Archive {
-                content,
-                picked,
-                stage_title,
-                stage_detail,
-                stage_failed,
-                name,
-                shown,
-            } => {
-                (
-                    content,
-                    picked,
-                    stage_title,
-                    stage_detail,
-                    stage_failed,
-                    name,
-                )
-                    .hash(hasher);
-                shown.iter().for_each(|shown| shown.identity(hasher));
             }
             Self::Model {
                 extension,
@@ -120,12 +91,11 @@ impl ContentRef<'_> {
                     progress,
                     toolbar,
                 } => (0u8, title, detail, progress, toolbar).hash(hasher),
-                LoadingRef::Archive { detail } => (1u8, detail).hash(hasher),
                 LoadingRef::Media { name, video } => (2u8, name, video).hash(hasher),
             },
             Self::Fallback(fallback) => match fallback {
                 FallbackRef::Texture(slot) => slot.hash(hasher),
-                FallbackRef::Icon(icon) => (icon.as_ptr() as usize).hash(hasher),
+                FallbackRef::Icon(icon, note) => (icon.as_ptr() as usize, note).hash(hasher),
             },
         }
     }
@@ -156,41 +126,15 @@ impl ContentRef<'_> {
                 cover,
             },
             Self::Audio {
-                viewport,
                 lines,
                 active,
-                pending,
                 caption,
                 cover_path,
-                strip,
-                accent,
-                ..
             } => Body::Audio {
-                viewport,
                 lines: lines.to_vec(),
                 active,
-                pending,
                 caption,
-                strip,
-                accent,
                 cover: cover_path.and_then(super::super::audio_stage::cover_data_url),
-            },
-            Self::Archive {
-                content,
-                picked,
-                stage_title,
-                stage_detail,
-                stage_failed,
-                name,
-                shown,
-            } => Body::Archive {
-                content: content.to_string(),
-                picked: picked.map(str::to_string),
-                stage_title: stage_title.to_string(),
-                stage_detail: stage_detail.to_string(),
-                stage_failed,
-                name: name.to_string(),
-                shown: shown.map(ArchiveShown::to_owned),
             },
             Self::Model {
                 extension,
@@ -242,16 +186,37 @@ impl ContentRef<'_> {
                 progress,
                 toolbar,
             },
-            Self::Loading(LoadingRef::Archive { detail }) => Body::ArchiveLoading { detail },
             Self::Loading(LoadingRef::Media { name, video }) => Body::MediaLoading {
                 name: name.to_string(),
                 video,
             },
             Self::Fallback(FallbackRef::Texture(slot)) => Body::FallbackTexture(slot.to_string()),
-            Self::Fallback(FallbackRef::Icon(icon)) => Body::FallbackIcon(icon),
+            Self::Fallback(FallbackRef::Icon(icon, note)) => Body::FallbackIcon(icon, note),
             Self::Pending => Body::Pending,
         }
     }
+}
+
+/// 现在画的是图片时，舞台画它的办法；别的内容没有。
+pub(in crate::shell) fn picture(
+    content: &Arc<PreviewContent>,
+) -> Option<super::super::image_stage::Picture> {
+    if !matches!(content.body, Body::ImageTexture | Body::ImagePixels(_)) {
+        return None;
+    }
+    let content = content.clone();
+    Some(Arc::new(move |key| match &content.body {
+        Body::ImagePixels(pixels) => stage_image(pixels, key),
+        _ => widget(GpuTextureView::new("file-preview").contain())
+            .key(key)
+            .into_any(),
+    }))
+}
+
+/// 视频页的画面：播放器的这一帧，或者离屏时解出的第一帧。还在读取或者放不了时没有，由页面自己写原因。
+pub(in crate::shell) fn video_picture(content: &PreviewContent) -> Option<AnyView> {
+    matches!(content.body, Body::Video { .. } | Body::VideoPixels { .. })
+        .then(|| content_view(content))
 }
 
 /// 预览框里的内容。
@@ -280,50 +245,11 @@ pub(in super::super) fn content_view(content: &PreviewContent) -> AnyView {
             frame_pixels(pixels, *cover, "inspect-video-pixels", true)
         }
         Body::Audio {
-            viewport,
             lines,
             active,
-            pending,
             caption,
             cover,
-            strip,
-            accent,
-        } => {
-            super::super::audio_stage::lyric_lift::note_accent(*accent);
-            super::super::audio_stage::audio_stage(
-                *viewport,
-                lines,
-                *active,
-                caption,
-                cover.as_deref(),
-                *pending,
-                *strip,
-            )
-        }
-        Body::Archive {
-            content,
-            picked,
-            stage_title,
-            stage_detail,
-            stage_failed,
-            name,
-            shown,
-        } => {
-            let opened = shown
-                .as_ref()
-                .map(|shown| archive_entry::view(shown, scope));
-            inspect_library::archive_list(
-                content,
-                picked.as_deref(),
-                inspect_library::ArchiveStage {
-                    title: stage_title,
-                    detail: stage_detail,
-                    failed: *stage_failed,
-                },
-                name,
-                opened,
-            )
-        }
+        } => super::super::audio_stage::audio_card(caption, cover.as_deref(), lines, *active),
         Body::Model {
             extension,
             raster,
@@ -376,7 +302,6 @@ pub(in super::super) fn content_view(content: &PreviewContent) -> AnyView {
             status_pill(title, detail, *progress),
             toolbar.as_ref().map(inspect_library::document_toolbar_view),
         ),
-        Body::ArchiveLoading { detail } => centered_status("读取压缩包", detail),
         Body::MediaLoading { name, video } => super::super::audio_stage::loading_card(name, *video),
         Body::FallbackTexture(slot) => {
             let mut thumb = Thumbnail::new(super::super::super::thumbs::thumbnail_slot(slot))
@@ -391,17 +316,24 @@ pub(in super::super) fn content_view(content: &PreviewContent) -> AnyView {
                 .key("inspect-thumbnail")
                 .into_any()
         }
-        Body::FallbackIcon(icon) => widget(
+        Body::FallbackIcon(icon, note) => widget(
             Stack::fill_column(0.0)
+                .gap_theme(nana_ui_core::SpacingStep::Lg)
                 .align(AlignSpec::Center)
                 .justify(JustifySpec::Center),
         )
-        .children((widget(
-            IconGlyph::new(*icon)
-                .size(54.0)
-                .role(SemanticColorRole::Faint),
-        )
-        .key("inspect-fallback-icon"),))
+        .children((
+            widget(
+                IconGlyph::new(*icon)
+                    .size(54.0)
+                    .role(SemanticColorRole::Faint),
+            )
+            .key("inspect-fallback-icon"),
+            (!note.is_empty()).then(|| {
+                let note = style::body(note.clone()).color(SemanticColorRole::Muted);
+                widget(note).key("inspect-fallback-note")
+            }),
+        ))
         .key("inspect-fallback")
         .into_any(),
         Body::Pending => widget(Stack::fill_column(0.0))

@@ -194,6 +194,12 @@ impl NativeServices {
 
 impl Drop for NativeServices {
     fn drop(&mut self) {
+        // 后台同步停在两段之间，写好的留着，下次打开接着做。
+        for task_id in self.tasks.active_task_ids() {
+            if task_id.starts_with(crate::dispatch::workspace::QUIET_SYNC_PREFIX) {
+                self.tasks.cancel(&task_id);
+            }
+        }
         self.host_events_stop.store(true, Ordering::Release);
         self.task_watch_stop.store(true, Ordering::Release);
         // 先收回观察线程，再销毁 RepositoryRuntime，避免线程在服务依赖被拆掉后继续读快照。

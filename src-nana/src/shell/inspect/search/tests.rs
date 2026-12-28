@@ -7,16 +7,17 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::backend::services::repository::{
-    AssetSummary, FileBrowserEntry, FileBrowserSnapshot, RepositoryBackendSummary,
+    AssetSummary, Condition, FileBrowserEntry, FileBrowserSnapshot, RepositoryBackendSummary,
     RepositoryOverview, RepositorySnapshot, RepositoryStructureCacheState, RepositorySummary,
 };
 
+use super::super::super::conditions::{fields, items_of};
 use super::super::super::files::FilesMessage;
 use super::super::super::files_view::previewing;
 use super::super::super::workspace::{LibraryCategory, WorkspacePanel, WorkspaceRepository};
 use super::super::super::{FilesEffect, ShellMessage, ShellPage, ShellViewModel};
 use super::super::{InspectEffect, InspectMessage, InspectState};
-use super::{AdvancedField, FilterList, MetadataInput, SearchRow, SortDirection};
+use super::{SearchPage, SearchRow};
 
 mod criteria;
 mod navigation;
@@ -30,12 +31,14 @@ fn row(repo_id: &str, asset_id: &str, path: &str) -> SearchRow {
         repo_name: "图库".into(),
         tags: Vec::new(),
         metadata: BTreeMap::new(),
+        asset_kind: None,
         thumbnail_path: None,
     }
 }
 
 fn repository(repo_id: &str, writable: bool) -> WorkspaceRepository {
     WorkspaceRepository {
+        synced: false,
         repo_id: repo_id.into(),
         name: format!("库 {repo_id}"),
         path: format!("C:/{repo_id}"),
@@ -50,6 +53,7 @@ fn repository(repo_id: &str, writable: bool) -> WorkspaceRepository {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     }
 }
@@ -62,21 +66,31 @@ fn shell() -> ShellViewModel {
     model
 }
 
+fn words(text: &str) -> Condition {
+    Condition::field(fields::TEXT, "contains", text)
+}
+
+fn color(name: &str) -> Condition {
+    Condition::field(fields::COLOR, "near", vec![name])
+}
+
 fn send(model: &mut ShellViewModel, message: InspectMessage) {
     model.reduce(ShellMessage::Inspect(message));
 }
 
-fn last_search(state: &mut InspectState) -> super::SearchRequestDraft {
-    match state.take_effects().pop() {
-        Some(InspectEffect::Search { request, .. }) => request,
-        other => panic!("没有搜索请求：{other:?}"),
-    }
+/// 现在的条件拼出来的请求里要满足的几条：仓库里的结果由文件网格查，不排搜索请求。
+fn last_search(state: &mut InspectState) -> Vec<Condition> {
+    state.take_effects();
+    let request = state.search_request(Some("repo"));
+    assert_eq!(request.repo_id.as_deref(), Some("repo"), "在当前仓库里找");
+    items_of(request.query.condition)
 }
 
 fn browser(repo_id: &str, path: &str, files: &[&str]) -> FileBrowserSnapshot {
     let entries = files
         .iter()
         .map(|file| FileBrowserEntry {
+            work_folder: None,
             thumbnail_size: None,
             asset_kind: None,
             asset_group: None,
@@ -125,6 +139,7 @@ fn browser(repo_id: &str, path: &str, files: &[&str]) -> FileBrowserSnapshot {
 
 fn snapshot(repo_id: &str, assets: &[(&str, &str, &[&str])]) -> RepositorySnapshot {
     let summary = RepositorySummary {
+        synced: false,
         repo_id: repo_id.into(),
         name: format!("库 {repo_id}"),
         path: format!("C:/{repo_id}"),
@@ -138,6 +153,7 @@ fn snapshot(repo_id: &str, assets: &[(&str, &str, &[&str])]) -> RepositorySnapsh
         asset_count: assets.len() as i64,
         updated_at: String::new(),
         local_cache: None,
+        library: None,
         authentication: None,
     };
     RepositorySnapshot {
@@ -147,6 +163,8 @@ fn snapshot(repo_id: &str, assets: &[(&str, &str, &[&str])]) -> RepositorySnapsh
         assets: assets
             .iter()
             .map(|(path, extension, tags)| AssetSummary {
+                work_folder: None,
+                within_work: false,
                 added_to_library_at: None,
                 asset_id: (*path).into(),
                 repo_id: repo_id.into(),

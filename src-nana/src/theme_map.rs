@@ -178,6 +178,17 @@ pub fn control_weight(layout: &mut LayoutStyle, weight: TextWeight) {
     layout.theme.font_weight = Some(ThemeToken::Weight(weight).into());
 }
 
+/// 自己排版的字（电子书的页面）用的字重，取主题的四档，按默认主题的数值写。
+pub fn page_weight(style: &mut nana_ui::nana_text::TextStyle, weight: TextWeight) {
+    style.font_weight = TypographyTokens::DEFAULT.weight(weight);
+}
+
+/// 拿一款字体排样张时用它自己的字重，不是界面的四档，主题的字重令牌不参与。
+pub fn face_weight(layout: &mut LayoutStyle, weight: u16) {
+    layout.font_weight = Some(weight);
+    layout.theme.font_weight = None;
+}
+
 /// 停用控件的字色：禁用不透明度（[`tiers::DISABLED_OPACITY`]）整体盖在不透明底色 `base` 上的结果。
 ///
 /// `SemanticColorMix::new` 在 sRGB 通道里按比例混（带预乘透明度，两种颜色都不透明时就是逐通道线性插值），
@@ -452,6 +463,10 @@ mod tests {
         );
     }
 }
+
+/// 压在图上的小片的底色：很深的灰，留一点透明。深浅主题一样，图本来就不跟主题变。
+pub(crate) const MEDIA_CHIP: nana_ui_core::PaintColor =
+    nana_ui_core::PaintColor::srgb([0.078, 0.086, 0.11, 0.85]);
 
 #[cfg(test)]
 mod button_tests;

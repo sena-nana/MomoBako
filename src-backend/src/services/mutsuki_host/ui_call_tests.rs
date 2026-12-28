@@ -11,24 +11,34 @@ use crate::services::repository::test_support::{
     install_library_kind_plugin, test_asset_id,
 };
 use crate::services::repository::{
-    runtime_plugins_dir, PluginCallRequest, PluginInstallRequest, PluginUiCallKind,
-    PluginUiCallRequest, PluginUiCallResponse, PluginUiEvent, SyncRequest, PLUGIN_UI_REQUEST_LIMIT,
+    runtime_plugins_dir, NeverCancelled, OperationAction, OperationRequest, PluginCallRequest,
+    PluginInstallRequest, PluginUiCallKind, PluginUiCallRequest, PluginUiCallResponse,
+    PluginUiEvent, RepositoryState, SyncRequest, PLUGIN_UI_REQUEST_LIMIT,
 };
-use crate::services::runtime::external_api::build_external_connection_status;
+use crate::services::runtime::external_api::ExternalApi;
 use crate::services::runtime::watcher::RepositoryWatcher;
 
-const PLUGIN_ID: &str = "user.ui-sample";
+pub(super) const PLUGIN_ID: &str = "user.ui-sample";
 
-struct Fixture {
-    runtime: RepositoryRuntime,
-    host: Arc<MomoPluginRuntime>,
+pub(super) struct Fixture {
+    pub(super) runtime: RepositoryRuntime,
+    pub(super) host: Arc<MomoPluginRuntime>,
     root: PathBuf,
-    repo_id: String,
+    pub(super) repo_id: String,
 }
 
 impl Fixture {
     /// 建一个有 `clip.mkv` 的资源库，按正常安装流程装上假插件，再给当前线程装宿主。
     fn new(label: &str, permissions: &[&str], handler: Value) -> Self {
+        Self::with_manifest(label, &manifest(permissions, handler))
+    }
+
+    pub(super) fn with_manifest(label: &str, manifest: &Value) -> Self {
+        Self::with_package(label, |package| write_package(package, manifest))
+    }
+
+    /// `write` 把安装包写到给它的路径。
+    pub(super) fn with_package(label: &str, write: impl FnOnce(&Path)) -> Self {
         let (state, root, repo_root, _) = create_test_state(label);
         fs::write(repo_root.join("clip.mkv"), "clip").unwrap();
         fs::write(repo_root.join("gone.mkv"), "gone").unwrap();
@@ -60,17 +70,18 @@ impl Fixture {
             "author",
             r#"{"name":"a","account":[{"cookie":"x"}]}"#,
         );
-        let manifest = manifest(permissions, handler);
-        let package = root.join("sample.momoplug");
-        write_package(&package, &manifest);
-        state
-            .install_plugin_from_archive(PluginInstallRequest {
-                package_path: package.to_string_lossy().to_string(),
-            })
-            .unwrap();
+        install_package(&state, &root, write);
         let repository_state = Arc::new(state);
         let write_lock = Arc::default();
         let runtime = RepositoryRuntime {
+            external_api: Arc::new(
+                ExternalApi::idle(
+                    &root.join("state"),
+                    repository_state.clone(),
+                    Arc::clone(&write_lock),
+                )
+                .unwrap(),
+            ),
             watcher_handle: RepositoryWatcher::start(
                 repository_state.clone(),
                 Arc::clone(&write_lock),
@@ -78,12 +89,6 @@ impl Fixture {
             .unwrap(),
             repository_state,
             write_lock,
-            external_connection: build_external_connection_status(
-                &root.join("state"),
-                "127.0.0.1:0",
-                "test-token",
-                "0",
-            ),
         };
         let tasks = Arc::new(MomoTaskRuntime::new(runtime.clone()));
         let host = Arc::new(MomoPluginRuntime::new(runtime.clone(), tasks));
@@ -95,6 +100,13 @@ impl Fixture {
             root,
             repo_id,
         }
+    }
+
+    /// 再装一个假插件。
+    pub(super) fn install(&self, manifest: &Value) {
+        let write = |package: &Path| write_package(package, manifest);
+        install_package(&self.runtime.repository_state, &self.root, write);
+        self.host.reload().expect("插件重新加载");
     }
 
     fn data(&self, state: Value) -> PluginUiCallRequest {
@@ -156,7 +168,7 @@ impl Fixture {
     }
 
     /// 改写已安装的包并重载。`install` 为假时放到插件目录根下，当没校验过的旧包。
-    fn replace_plugin(&self, manifest: &Value, folder: &str) {
+    pub(super) fn replace_plugin(&self, manifest: &Value, folder: &str) {
         let plugins = runtime_plugins_dir(&self.root.join("state"));
         for entry in fs::read_dir(plugins.join("user")).unwrap() {
             fs::remove_file(entry.unwrap().path()).unwrap();
@@ -187,7 +199,7 @@ fn both_handlers() -> Value {
     json!({ "data": { "action": "ui.data" }, "event": { "action": "ui.event" } })
 }
 
-fn manifest(permissions: &[&str], handler: Value) -> Value {
+pub(super) fn manifest(permissions: &[&str], handler: Value) -> Value {
     json!({
         "pluginId": PLUGIN_ID, "name": "UI Sample", "version": "0.1.0", "kind": "service",
         "description": "", "capabilities": [], "enabled": true, "sdk": "backend",
@@ -199,21 +211,40 @@ fn manifest(permissions: &[&str], handler: Value) -> Value {
     })
 }
 
+/// 按正常安装流程装上，`write` 把安装包写到给它的路径。
+fn install_package(state: &RepositoryState, root: &Path, write: impl FnOnce(&Path)) {
+    let package = root.join("sample.momoplug");
+    write(&package);
+    state
+        .install_plugin_from_archive(PluginInstallRequest {
+            package_path: package.to_string_lossy().to_string(),
+        })
+        .unwrap();
+}
+
 /// 写一个合法的 v2 进程插件包，两份清单里的运行文件都是编好的假插件。
 fn write_package(path: &Path, manifest: &Value) {
+    let source = include_str!("../../../../External/Plugins/service-archive-preview/plugin.toml");
+    let plugin_id = manifest["pluginId"].as_str().unwrap();
+    let guest = plugin_permissions::tests::single_line_tables(source)
+        .replace("momobako.service.archive-preview", plugin_id)
+        .replace("momobako_service_archive_preview_runner.exe", "runner")
+        .replace("0.1.0", manifest["version"].as_str().unwrap());
+    write_package_files(path, manifest, "runner", &guest);
+}
+
+/// 按给的两份清单打包，`executable` 那个文件放假插件，执行清单里的哈希换成它的。
+pub(super) fn write_package_files(path: &Path, manifest: &Value, executable: &str, guest: &str) {
+    let plugin_id = manifest["pluginId"].as_str().unwrap();
     let runner = fs::read(test_plugin::executable()).unwrap();
     let digest = format!("sha256:{}", hex::encode(Sha256::digest(&runner)));
-    let source = include_str!("../../../../External/Plugins/service-archive-preview/plugin.toml");
-    let guest = plugin_permissions::tests::single_line_tables(source)
-        .replace("momobako.service.archive-preview", PLUGIN_ID)
-        .replace("momobako_service_archive_preview_runner.exe", "runner")
-        .replace("sha256:build", &digest);
+    let guest = guest.replace("sha256:build", &digest);
     let envelope = json!({
-        "formatVersion": 2, "pluginId": PLUGIN_ID, "version": "0.1.0",
+        "formatVersion": 2, "pluginId": plugin_id, "version": manifest["version"],
         "targetTriple": env!("MOMO_TARGET_TRIPLE"), "deployment": "process",
         "productManifest": "manifest.json", "runtimeManifest": "plugin.toml",
         "artifacts": [
-            { "role": "runner", "path": "runner", "sha256": digest, "executable": true }
+            { "role": "runner", "path": executable, "sha256": digest, "executable": true }
         ]
     });
     let mut archive = zip::ZipWriter::new(File::create(path).unwrap());
@@ -221,7 +252,7 @@ fn write_package(path: &Path, manifest: &Value) {
         ("manifest.json", manifest.to_string().into_bytes()),
         ("momobako.package.json", envelope.to_string().into_bytes()),
         ("plugin.toml", guest.into_bytes()),
-        ("runner", runner),
+        (executable, runner),
     ] {
         archive
             .start_file(
@@ -459,10 +490,16 @@ fn confirmed_actions_are_applied_and_undone() {
     let again = apply();
     assert_eq!((again.done.len(), again.failures.len()), (0, 3));
 
-    let undone = plugins
-        .undo_plugin_ui_actions(fixture.repo_id.clone(), applied.done)
+    let undo = OperationRequest {
+        repo_id: fixture.repo_id.clone(),
+        action: OperationAction::Undo,
+        operation_id: applied.operation_id,
+    };
+    let undone = fixture
+        .runtime
+        .write(move |state| state.apply_operation(undo, &NeverCancelled, &mut |_| Ok(())))
         .unwrap();
-    assert_eq!(undone.failures, Vec::<String>::new());
+    assert_eq!(undone.failures, []);
     assert!(repo_root.join("clip.mkv").is_file());
     TEST_HOST.with(|slot| *slot.borrow_mut() = host);
     let mut request = actions(&[("metadata.update", "{'fields':{'episodeNumber':7}}")]);

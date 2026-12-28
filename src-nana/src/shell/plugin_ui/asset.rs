@@ -59,6 +59,11 @@ impl Reads {
         self.fields.iter().map(String::as_str)
     }
 
+    /// 只按名字读字段，别的都不读。
+    pub(super) fn only_fields(&self) -> bool {
+        !self.all_fields && self.parts.iter().all(|part| part == "fields")
+    }
+
     /// 把模板读的内容算进指纹，它们没变时卡片沿用上一份。名字、大小、时间和缩略图别处已经算过。
     pub(in crate::shell) fn hash(&self, row: &FileRow, hasher: &mut impl Hasher) {
         row.asset_kind.hash(hasher);

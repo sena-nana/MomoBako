@@ -1,16 +1,22 @@
 //! Repository management workflows such as create, import, relocate, export, and sync.
 
+use super::opening::{Opening, Permit, Place};
 use super::*;
 
-fn log_repository_management(level: &str, action: &str, message: &str, context: serde_json::Value) {
+pub(super) fn log_repository_management(
+    level: &str,
+    action: &str,
+    message: &str,
+    context: serde_json::Value,
+) {
     crate::app_log!(level, "repository.management", action, message, context);
 }
 
 pub(super) fn create_repository(
     state: &RepositoryState,
     request: RepositoryMutationRequest,
+    permit: Option<Permit<'_>>,
 ) -> Result<RepositoryMutationResponse, String> {
-    state.ensure_initialized()?;
     log_repository_management(
         "info",
         "createStart",
@@ -22,66 +28,16 @@ pub(super) fn create_repository(
             "skipInitialSync": request.skip_initial_sync,
         }),
     );
-
-    let backend = parse_backend_request(&state.root, &request)?;
-    if let Some(repository) = state.find_existing_repository_for_backend(&backend)? {
-        log_repository_management(
-            "info",
-            "createAlreadyRegistered",
-            "资源库已存在，复用现有记录。",
-            serde_json::json!({
-                "repoId": repository.repo_id.as_str(),
-                "path": repository.path.as_str(),
-                "backendPluginId": repository.backend.plugin_id.as_str(),
-            }),
-        );
-        return Ok(RepositoryMutationResponse { repository });
-    }
-    let repo_id = request
-        .repo_id
-        .unwrap_or_else(|| slugify_repo_id(&request.name, &request.path));
-    let repo_root =
-        normalize_repository_root_for_backend(&state.root, &request.path, &backend, false)?;
-    let seed = RepositorySeed {
-        repo_id: &repo_id,
-        name: &request.name,
-        root_path: "",
-        status: "ready",
-        assets: &[],
-    };
-    initialize_repository_directory(&state.root, &repo_root, &seed, &backend)?;
-
-    let registry = open_registry_connection(&state.registry_path)?;
-    upsert_registry_entry(&registry, &repo_root, &seed, &backend)?;
-    if !request.skip_initial_sync {
-        sync_repository(
-            state,
-            SyncRequest {
-                repo_id: repo_id.clone(),
-            },
-        )?;
-    }
-
-    let repository = state.load_repository_record(&repo_id)?.summary;
-    log_repository_management(
-        "info",
-        "createSuccess",
-        "资源库创建完成。",
-        serde_json::json!({
-            "repoId": repository.repo_id.as_str(),
-            "path": repository.path.as_str(),
-            "backendPluginId": repository.backend.plugin_id.as_str(),
-            "assetCount": repository.asset_count,
-        }),
-    );
-    Ok(RepositoryMutationResponse { repository })
+    let opening = Opening::creating(state, &request)?;
+    opening.permitted(permit)?;
+    open_repository(state, opening)
 }
 
 pub(super) fn import_repository(
     state: &RepositoryState,
     request: RepositoryMutationRequest,
+    permit: Option<Permit<'_>>,
 ) -> Result<RepositoryMutationResponse, String> {
-    state.ensure_initialized()?;
     log_repository_management(
         "info",
         "importStart",
@@ -92,12 +48,48 @@ pub(super) fn import_repository(
             "backendPluginId": request.backend_plugin_id.as_deref(),
         }),
     );
+    let opening = Opening::importing(state, &request)?;
+    opening.permitted(permit)?;
+    open_repository(state, opening)
+}
 
-    let requested_backend = parse_backend_request(&state.root, &request)?;
-    if let Some(repository) = state.find_existing_repository_for_backend(&requested_backend)? {
+pub(super) fn attach_repository_folder(
+    state: &RepositoryState,
+    request: RepositoryFolderRequest,
+    permit: Option<Permit<'_>>,
+) -> Result<RepositoryMutationResponse, String> {
+    log_repository_management(
+        "info",
+        "attachStart",
+        "开始挂载资源库目录。",
+        serde_json::json!({ "path": request.path.as_str() }),
+    );
+    let opening = Opening::attaching(state, &request)?;
+    opening.permitted(permit)?;
+    ensure_backend_path_is_attachable(&state.root, &opening.backend, &opening.repo_root)?;
+    open_repository(state, opening)
+}
+
+/// 照算好的 [`Opening`] 登记资源库。这个位置登记过的只重新同步，不改它的登记。
+fn open_repository(
+    state: &RepositoryState,
+    opening: Opening,
+) -> Result<RepositoryMutationResponse, String> {
+    let same_account = state.find_existing_repository_for_backend(&opening.requested)?;
+    let known = match &opening.place {
+        Place::Known(record) if same_account.is_none() => Some(record),
+        _ => None,
+    };
+    // 位置上还认不出是它的不同步，照旧列成没接上。
+    let in_place = known.is_some_and(|record| !record.away);
+    if in_place && (opening.importing || !opening.skip_initial_sync) {
+        let repo_id = opening.repo_id.clone();
+        sync_repository(state, SyncRequest { repo_id })?;
+    }
+    if let Some(repository) = same_account.or(known.map(|record| record.summary.clone())) {
         log_repository_management(
             "info",
-            "importAlreadyRegistered",
+            "openAlreadyRegistered",
             "资源库已存在，复用现有记录。",
             serde_json::json!({
                 "repoId": repository.repo_id.as_str(),
@@ -107,72 +99,98 @@ pub(super) fn import_repository(
         );
         return Ok(RepositoryMutationResponse { repository });
     }
-    let repo_root = normalize_repository_root_for_backend(
-        &state.root,
-        &request.path,
-        &requested_backend,
-        true,
-    )?;
-    migrate_legacy_meta_dir_if_needed(&repo_root, &requested_backend.plugin_id)?;
-    let metadata_path = repository_meta_dir(&repo_root).join(REPO_METADATA_FILE_NAME);
-    let imported_metadata = if metadata_path.exists() {
-        let raw = fs::read_to_string(&metadata_path).map_err(io_error)?;
-        let metadata =
-            serde_json::from_str::<RepositoryMetadataFileImport>(&raw).map_err(json_error)?;
-        rewrite_repository_metadata_if_needed(
-            &state.root,
-            &metadata_path,
-            &metadata,
-            &repo_root,
-            None,
-        )?;
-        Some(metadata)
-    } else {
-        None
-    };
-    let repo_id = imported_metadata
-        .as_ref()
-        .map(|metadata| metadata.repo_id.clone())
-        .unwrap_or_else(|| slugify_repo_id(&request.name, &request.path));
-    let repo_name = imported_metadata
-        .as_ref()
-        .and_then(|metadata| metadata.name.as_ref())
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .unwrap_or(request.name.as_str())
-        .to_string();
-    let backend = imported_metadata
-        .as_ref()
-        .and_then(|metadata| import_backend_record(&state.root, metadata, &repo_root))
-        .unwrap_or(requested_backend);
-
+    let repo_root = &opening.repo_root;
+    let registry = open_registry_connection(&state.registry_path)?;
+    log_same_library_id(state, &opening)?;
     let seed = RepositorySeed {
-        repo_id: &repo_id,
-        name: &repo_name,
+        repo_id: &opening.repo_id,
+        library_id: &opening.library_id,
+        name: &opening.name,
         root_path: "",
         status: "ready",
-        assets: &[],
     };
-
-    if !repository_meta_dir(&repo_root).exists() && !legacy_repository_meta_dir(&repo_root).exists()
-    {
-        initialize_repository_directory(&state.root, &repo_root, &seed, &backend)?;
+    let mut prepared = false;
+    if opening.importing {
+        migrate_legacy_meta_dir_if_needed(repo_root, &opening.backend.plugin_id)?;
+        let metadata_dir = repository_meta_dir(repo_root);
+        prepared = metadata_dir.exists();
+        // 更新版本升级过的库不登记，也不改它的元数据文件。
+        let existing_database = metadata_dir.join(REPO_DB_FILE_NAME);
+        if existing_database.is_file() {
+            refuse_newer_database_file(&existing_database)?;
+        }
+        if let Ok(Some(metadata)) = &opening.metadata {
+            let path = metadata_dir.join(REPO_METADATA_FILE_NAME);
+            rewrite_repository_metadata_if_needed(&state.root, &path, metadata, repo_root, None)?;
+        } else if prepared {
+            // 元数据文件丢了，补一份，不然下次打开还要重建、删除时也认不出来。
+            let backend = &opening.backend;
+            write_repository_metadata(
+                &metadata_dir,
+                &opening.library_id,
+                &opening.name,
+                repo_root,
+                &backend.plugin_id,
+                &backend.config,
+                kept_created_at(&metadata_dir, &opening.library_id, &KnownLibrary::default()),
+            )?;
+            log_repository_management(
+                "warn",
+                "metadataFileRestored",
+                "导入的文件夹里没有元数据文件，补了一份。",
+                serde_json::json!({
+                    "repoId": opening.repo_id.as_str(),
+                    "path": repo_root.to_string_lossy(),
+                }),
+            );
+        }
+    }
+    if !prepared {
+        initialize_repository_directory(&state.root, repo_root, &seed, &opening.backend)?;
     }
 
-    let registry = open_registry_connection(&state.registry_path)?;
-    upsert_registry_entry(&registry, &repo_root, &seed, &backend)?;
-    sync_repository(
-        state,
-        SyncRequest {
-            repo_id: repo_id.clone(),
-        },
-    )?;
+    let transaction = begin(&registry)?;
+    if let Some(away) = &opening.displaces {
+        displace(&transaction, away)?;
+        log_repository_management(
+            "warn",
+            "awayEntryDisplaced",
+            "这个位置登记给的资源库不在这里，先收着，位置给现在加进来的。",
+            serde_json::json!({
+                "repoId": away,
+                "nowRepoId": opening.repo_id.as_str(),
+                "path": repo_root.to_string_lossy(),
+            }),
+        );
+    }
+    let entry = match &opening.place {
+        Place::Moved(record) => {
+            bring_back(&transaction, record, repo_root)?;
+            Entry::Moved
+        }
+        _ => Entry::New,
+    };
+    register_repository(&transaction, repo_root, &seed, &opening.backend, entry)?;
+    transaction.commit().map_err(db_error)?;
+    gather::libraries_changed(state);
+    if opening.importing || !opening.skip_initial_sync {
+        sync_repository(
+            state,
+            SyncRequest {
+                repo_id: opening.repo_id.clone(),
+            },
+        )?;
+    }
 
-    let repository = state.load_repository_record(&repo_id)?.summary;
+    let repository = state.load_repository_record(&opening.repo_id)?.summary;
+    let (action, message) = match opening.importing {
+        true => ("importSuccess", "资源库导入完成。"),
+        false => ("createSuccess", "资源库创建完成。"),
+    };
     log_repository_management(
         "info",
-        "importSuccess",
-        "资源库导入完成。",
+        action,
+        message,
         serde_json::json!({
             "repoId": repository.repo_id.as_str(),
             "path": repository.path.as_str(),
@@ -183,171 +201,47 @@ pub(super) fn import_repository(
     Ok(RepositoryMutationResponse { repository })
 }
 
-pub(super) fn attach_repository_folder(
-    state: &RepositoryState,
-    request: RepositoryFolderRequest,
-) -> Result<RepositoryMutationResponse, String> {
-    state.ensure_initialized()?;
-    log_repository_management(
-        "info",
-        "attachStart",
-        "开始挂载资源库目录。",
-        serde_json::json!({ "path": request.path.as_str() }),
-    );
-
-    let path = request.path.trim();
-    if path.is_empty() {
-        return Err("repository path cannot be empty".to_string());
-    }
-
-    let backend = parse_backend_request(
-        &state.root,
-        &RepositoryMutationRequest {
-            repo_id: None,
-            name: String::new(),
-            path: path.to_string(),
-            backend_plugin_id: None,
-            backend_config: None,
-            skip_initial_sync: false,
-        },
-    )?;
-    let repo_root = normalize_repository_root_for_backend(&state.root, path, &backend, true)?;
-    ensure_backend_path_is_attachable(&state.root, &backend, &repo_root)?;
-    let name = infer_repository_name(&repo_root);
-    let metadata_path = if repository_meta_dir(&repo_root).exists() {
-        repository_meta_dir(&repo_root).join(REPO_METADATA_FILE_NAME)
-    } else {
-        legacy_repository_meta_dir(&repo_root).join(REPO_METADATA_FILE_NAME)
-    };
-    let mutation = RepositoryMutationRequest {
-        repo_id: None,
-        name,
-        path: path.to_string(),
-        backend_plugin_id: Some(backend.plugin_id.clone()),
-        backend_config: Some(backend.config.clone()),
-        skip_initial_sync: false,
-    };
-
-    if metadata_path.exists() {
-        import_repository(state, mutation)
-    } else {
-        create_repository(state, mutation)
-    }
-}
-
-pub(super) fn delete_repository(
-    state: &RepositoryState,
-    request: RepositoryDeleteRequest,
-) -> Result<(), String> {
-    state.ensure_initialized()?;
-    log_repository_management(
-        "info",
-        "deleteStart",
-        "开始删除资源库。",
-        serde_json::json!({
-            "repoId": request.repo_id.as_str(),
-            "mode": format!("{:?}", request.mode),
-        }),
-    );
-    let repo = state.load_repository_record(&request.repo_id)?;
-    delete_repository_files(state, &repo, request.mode)?;
-    let registry = open_registry_connection(&state.registry_path)?;
-    registry
-        .execute(
-            "DELETE FROM repositories WHERE repo_id = ?1",
-            [&request.repo_id],
-        )
-        .map_err(db_error)?;
-    log_repository_management(
-        "info",
-        "deleteSuccess",
-        "资源库删除完成。",
-        serde_json::json!({
-            "repoId": repo.summary.repo_id.as_str(),
-            "path": repo.summary.path.as_str(),
-        }),
-    );
-    Ok(())
-}
-
-fn delete_repository_files(
-    state: &RepositoryState,
-    repo: &RepositoryRecord,
-    mode: RepositoryDeleteMode,
-) -> Result<(), String> {
-    match mode {
-        RepositoryDeleteMode::RecordOnly => Ok(()),
-        RepositoryDeleteMode::DeleteMetadata => delete_repository_metadata(state, repo),
-        RepositoryDeleteMode::DeleteFolder => delete_repository_folder(state, repo),
-    }
-}
-
-fn delete_repository_metadata(
-    state: &RepositoryState,
-    repo: &RepositoryRecord,
-) -> Result<(), String> {
-    let repo_root = PathBuf::from(&repo.summary.path);
-    if backend_uses_repository_root_metadata(
-        &state.root,
-        &repo_root,
-        &repo.backend_record.plugin_id,
-    ) {
-        if !repo_root.is_dir() {
-            return Err("repository metadata directory is unavailable because the repository folder is missing".to_string());
-        }
-        remove_directory_if_exists(&repository_meta_dir(&repo_root))?;
-        remove_directory_if_exists(&legacy_repository_meta_dir(&repo_root))?;
+/// 库内编号和登记着的一样、又当另一个资源库加入时记一笔，查问题时知道这两个文件夹里的素材编号会一样。
+fn log_same_library_id(state: &RepositoryState, opening: &Opening) -> Result<(), String> {
+    if !matches!(opening.place, Place::New) {
         return Ok(());
     }
-
-    let managed_repo_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id);
-    let managed_metadata_dir = managed_repo_dir.join(REPO_META_DIR);
-    remove_directory_if_exists(&managed_metadata_dir)?;
-    remove_empty_directory_chain(
-        &managed_repo_dir,
-        &repository_state_storage_root(&state.root),
-    )?;
+    for other in state.load_repository_records()? {
+        if other.library.id == opening.library_id {
+            log_repository_management(
+                "info",
+                "joinedBesideSameId",
+                "文件夹里写着的编号和登记着的一样，另起本机编号加入，两个各用各的。",
+                serde_json::json!({
+                    "repoId": opening.repo_id,
+                    "path": opening.repo_root.to_string_lossy(),
+                    "libraryId": opening.library_id.as_str(),
+                    "registeredRepoId": other.summary.repo_id,
+                    "registeredPath": other.summary.path,
+                }),
+            );
+        }
+    }
     Ok(())
 }
 
-fn delete_repository_folder(
+/// 一个位置只能登记给一个资源库，两条登记写同一个数据库会互相顶。
+fn refuse_place_of_another(
     state: &RepositoryState,
     repo: &RepositoryRecord,
+    place: &Path,
 ) -> Result<(), String> {
-    let repo_root = PathBuf::from(&repo.summary.path);
-    if !repo_root.is_dir() {
-        return Err("repository folder is not available for deletion".to_string());
+    let registered = state.load_repository_records()?.into_iter().find(|other| {
+        other.summary.repo_id != repo.summary.repo_id
+            && same_place(Path::new(&other.summary.path), place)
+    });
+    match registered {
+        Some(other) => Err(format!(
+            "这个文件夹已经是资源库「{}」：{}",
+            other.summary.name, other.summary.path
+        )),
+        None => Ok(()),
     }
-    fs::remove_dir_all(&repo_root).map_err(io_error)?;
-
-    let storage_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id);
-    remove_directory_if_exists(&storage_dir)?;
-    Ok(())
-}
-
-fn remove_directory_if_exists(path: &Path) -> Result<(), String> {
-    if path.exists() {
-        fs::remove_dir_all(path).map_err(io_error)?;
-    }
-    Ok(())
-}
-
-fn remove_empty_directory_chain(path: &Path, stop_at: &Path) -> Result<(), String> {
-    let mut current = path.to_path_buf();
-    while current != stop_at && current.starts_with(stop_at) {
-        if current.exists() {
-            let is_empty = fs::read_dir(&current).map_err(io_error)?.next().is_none();
-            if !is_empty {
-                break;
-            }
-            fs::remove_dir(&current).map_err(io_error)?;
-        }
-        let Some(parent) = current.parent() else {
-            break;
-        };
-        current = parent.to_path_buf();
-    }
-    Ok(())
 }
 
 pub(super) fn relocate_repository(
@@ -365,7 +259,7 @@ pub(super) fn relocate_repository(
         }),
     );
 
-    let repo = state.load_repository_record(&request.repo_id)?;
+    let repo = state.load_repository_entry(&request.repo_id)?;
     if !repository_supports_local_write_access(&repo) {
         return Err("only repositories with local write access can be relocated".to_string());
     }
@@ -389,9 +283,16 @@ pub(super) fn relocate_repository(
     let raw = fs::read_to_string(&metadata_path).map_err(io_error)?;
     let metadata =
         serde_json::from_str::<RepositoryMetadataFileImport>(&raw).map_err(json_error)?;
-    if metadata.repo_id != request.repo_id {
+    let metadata_dir = repository_meta_dir(&repo_root);
+    if metadata.repo_id != repo.library.id
+        || !matches!(
+            find_library(&metadata_dir, &repo.library.id, &repo.known),
+            Found::Same
+        )
+    {
         return Err("selected folder belongs to a different repository".to_string());
     }
+    refuse_place_of_another(state, &repo, &repo_root)?;
     rewrite_repository_metadata_if_needed(
         &state.root,
         &metadata_path,
@@ -405,7 +306,8 @@ pub(super) fn relocate_repository(
         .execute(
             r#"
                 UPDATE repositories
-                SET path = ?2, status = 'ready', updated_at = ?3
+                SET path = ?2, status = 'ready', updated_at = ?3, library_volume = NULL,
+                  library_volume_path = NULL
                 WHERE repo_id = ?1
                 "#,
             params![
@@ -415,6 +317,7 @@ pub(super) fn relocate_repository(
             ],
         )
         .map_err(db_error)?;
+    gather::libraries_changed(state);
 
     sync_repository(
         state,
@@ -488,7 +391,11 @@ pub(super) fn update_repository_backend_config(
                 .clone()
                 .unwrap_or_else(|| repo.backend_record.plugin_id.clone()),
             backend_config: next_backend_config.clone(),
-            created_at: metadata.created_at.clone().unwrap_or_else(now_rfc3339),
+            created_at: kept_created_at(
+                &repository_meta_dir(&repo_root),
+                &repo.library.id,
+                &repo.known,
+            ),
             schema_version: metadata.schema_version.unwrap_or(REPO_SCHEMA_VERSION),
         };
         let metadata_json = serde_json::to_string_pretty(&rewritten).map_err(json_error)?;
@@ -540,7 +447,7 @@ pub(super) fn configure_netease_repository_cache(
         }),
     );
 
-    let repo = state.load_repository_record(&request.repo_id)?;
+    let repo = state.load_repository_entry(&request.repo_id)?;
     if repo.backend_record.plugin_id != NETEASE_CLOUD_MUSIC_PLUGIN_ID {
         return Err(
             "only netease cloud music repositories support cache configuration".to_string(),
@@ -552,6 +459,7 @@ pub(super) fn configure_netease_repository_cache(
         return Err("cache directory cannot be empty".to_string());
     }
     let cache_root = normalize_external_cache_root(selected)?;
+    refuse_place_of_another(state, &repo, &cache_root)?;
     fs::create_dir_all(&cache_root).map_err(io_error)?;
     let storage_paths = ensure_repository_storage_paths(
         &state.root,
@@ -560,11 +468,22 @@ pub(super) fn configure_netease_repository_cache(
         &repo.backend_record.plugin_id,
     )?;
     hide_repository_meta_dir(&storage_paths.metadata_dir);
+    // 这个文件夹里已经有记录的，数据库和编号都用它的。
+    let written = read_repository_metadata(&storage_paths.metadata_dir)
+        .ok()
+        .flatten();
+    let library_id = written.map_or_else(|| repo.library.id.clone(), |metadata| metadata.repo_id);
+    let known = match library_id == repo.library.id {
+        true => repo.known.clone(),
+        false => KnownLibrary::default(),
+    };
 
-    let old_state_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id);
+    let old_state_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id)?;
     let old_metadata_dir = old_state_dir.join(REPO_META_DIR);
     let mut migration = NeteaseRepositoryCacheMigrationSummary::empty();
     if old_metadata_dir.exists() && old_metadata_dir != storage_paths.metadata_dir {
+        // 库文件也在里面，后台开着时挪不走。
+        let _paused = search_index::pause(&old_metadata_dir)?;
         migration.moved_state_files +=
             merge_netease_cache_state_contents(&old_metadata_dir, &storage_paths.metadata_dir)?;
     }
@@ -585,12 +504,12 @@ pub(super) fn configure_netease_repository_cache(
 
     write_repository_metadata(
         &storage_paths.metadata_dir,
-        &repo.summary.repo_id,
+        &library_id,
         &repo.summary.name,
         &cache_root,
         &repo.backend_record.plugin_id,
         &backend_config,
-        None,
+        kept_created_at(&storage_paths.metadata_dir, &library_id, &known),
     )?;
 
     let registry = open_registry_connection(&state.registry_path)?;
@@ -598,7 +517,9 @@ pub(super) fn configure_netease_repository_cache(
         .execute(
             r#"
                 UPDATE repositories
-                SET path = ?2, backend_config_json = ?3, status = 'ready', updated_at = ?4
+                SET path = ?2, backend_config_json = ?3, status = 'ready', updated_at = ?4,
+                  library_id = ?5, library_created_at = NULL, library_db_created_at = NULL,
+                  library_volume = NULL, library_volume_path = NULL
                 WHERE repo_id = ?1
                 "#,
             params![
@@ -606,6 +527,7 @@ pub(super) fn configure_netease_repository_cache(
                 cache_root.to_string_lossy().to_string(),
                 backend_config.to_string(),
                 now_rfc3339(),
+                library_id,
             ],
         )
         .map_err(db_error)?;
@@ -632,111 +554,87 @@ pub(super) fn configure_netease_repository_cache(
     })
 }
 
-pub(super) fn export_repository(
-    state: &RepositoryState,
-    request: RepositoryExportRequest,
-) -> Result<RepositoryExportResponse, String> {
-    state.ensure_initialized()?;
-    log_repository_management(
-        "info",
-        "exportStart",
-        "开始导出资源库。",
-        serde_json::json!({
-            "repoId": request.repo_id.as_str(),
-            "target": request.target.as_str(),
-        }),
-    );
-    let repository = state.load_repository_record(&request.repo_id)?.summary;
-    let repo_root = PathBuf::from(&repository.path);
-
-    match request.target.as_str() {
-        "archive" => {
-            let archive = request
-                .archive
-                .ok_or_else(|| "archive export options are required".to_string())?;
-            export_repository_archive(&repo_root, &archive)?;
-            let response = RepositoryExportResponse {
-                repository,
-                target: "archive".to_string(),
-                output_path: Some(archive.output_path),
-                format: Some(archive.format),
-                encrypted: Some(archive.encrypt),
-                remote: None,
-                branch: None,
-                message: "资源库压缩包已导出".to_string(),
-            };
-            log_repository_management(
-                "info",
-                "exportSuccess",
-                "资源库导出完成。",
-                serde_json::json!({
-                    "repoId": response.repository.repo_id.as_str(),
-                    "target": response.target.as_str(),
-                    "outputPath": response.output_path.as_deref(),
-                }),
-            );
-            Ok(response)
-        }
-        "git" => {
-            let git = request.git.unwrap_or(RepositoryGitExportOptions {
-                remote: None,
-                branch: None,
-                message: None,
-            });
-            let result = export_repository_to_git(&repo_root, &git)?;
-            let response = RepositoryExportResponse {
-                repository,
-                target: "git".to_string(),
-                output_path: None,
-                format: None,
-                encrypted: None,
-                remote: Some(result.remote),
-                branch: Some(result.branch),
-                message: result.message,
-            };
-            log_repository_management(
-                "info",
-                "exportSuccess",
-                "资源库导出完成。",
-                serde_json::json!({
-                    "repoId": response.repository.repo_id.as_str(),
-                    "target": response.target.as_str(),
-                    "remote": response.remote.as_deref(),
-                    "branch": response.branch.as_deref(),
-                }),
-            );
-            Ok(response)
-        }
-        value => Err(format!("unsupported repository export target: {value}")),
-    }
-}
-
+/// 在别的写操作里顺带同步：调用方已经拿着写锁，也就不等别的同步，见 `sync_gate.rs`。
 pub(super) fn sync_repository(
     state: &RepositoryState,
     request: SyncRequest,
 ) -> Result<SyncResult, String> {
-    sync_repository_cancellable(state, request, &NeverCancelled)
+    log_sync_start(&request.repo_id);
+    let result = sync_whole_repository(state, &request.repo_id, None, &NeverCancelled, &|| false)?;
+    log_sync_success(&result);
+    Ok(result)
 }
 
-pub(super) fn sync_repository_cancellable(
+/// 单独的一次同步。扫描时不占写锁，每写一段用 `locked` 占一次；这个资源库已经在同步的话并到那一次里。
+pub(super) fn sync_repository_in_steps(
     state: &RepositoryState,
     request: SyncRequest,
+    locked: Locked<'_>,
     cancellation: &dyn CancellationCheck,
 ) -> Result<SyncResult, String> {
-    cancellation.checkpoint()?;
+    let repo_id = request.repo_id.as_str();
+    // 不管取消在哪一步，都不自己重做；等着的正是自己重做的那次，它也跟着停。
+    let stop_if_cancelled = |_: &String| {
+        if cancellation.is_cancelled() {
+            state.sync_gate.stop_follow_ups(|id| id == repo_id);
+        }
+    };
+    let entered = cancellation
+        .checkpoint()
+        .and_then(|()| state.sync_gate.enter(repo_id, cancellation));
+    let pass = match entered.inspect_err(stop_if_cancelled)? {
+        Turn::Mine(pass) => pass,
+        Turn::Shared(result) => return Ok(result),
+    };
+    state.sync_gate.restart(repo_id);
+    log_sync_start(repo_id);
+    let again = || pass.wanted_again();
+    let result = sync_whole_repository(state, repo_id, Some(locked), cancellation, &again)
+        .inspect_err(stop_if_cancelled)?;
+    log_sync_success(&result);
+    pass.finish(&result);
+    Ok(result)
+}
+
+/// 上次同步留着没写的搬家，现在再整库同步一次。没有留着的、现在不该来的返回 `None`。`pass` 是调用方占着的那一次。
+pub(super) fn sync_held_moves(
+    state: &RepositoryState,
+    repo_id: &str,
+    pass: &SyncPass<'_>,
+    locked: Locked<'_>,
+) -> Option<Result<SyncResult, String>> {
+    let follow_up = state.sync_gate.begin_follow_up(repo_id)?;
+    log_sync_start(repo_id);
+    let again = || pass.wanted_again();
+    let result = sync_whole_repository(state, repo_id, Some(locked), &follow_up, &again);
+    match &result {
+        Ok(result) => log_sync_success(result),
+        Err(_) if follow_up.is_cancelled() => log_repository_management(
+            "info",
+            "heldMovesSyncStopped",
+            "为留着的搬家再同步，做到一半停下了。",
+            serde_json::json!({ "repoId": repo_id }),
+        ),
+        Err(error) => log_repository_management(
+            "warn",
+            "heldMovesSyncFailed",
+            "为留着的搬家再同步一次时失败。",
+            serde_json::json!({ "repoId": repo_id, "error": error }),
+        ),
+    }
+    Some(result)
+}
+
+fn log_sync_start(repo_id: &str) {
     log_repository_management(
         "info",
         "syncStart",
         "开始同步资源库。",
-        serde_json::json!({ "repoId": request.repo_id.as_str() }),
+        serde_json::json!({ "repoId": repo_id }),
     );
-    let result = sync_repository_with_candidate_skips_and_hint_paths(
-        state,
-        &request.repo_id,
-        &HashSet::new(),
-        &std::collections::BTreeSet::new(),
-        cancellation,
-    )?;
+}
+
+fn log_sync_success(result: &SyncResult) {
     log_repository_management(
         "info",
         "syncSuccess",
@@ -746,73 +644,66 @@ pub(super) fn sync_repository_cancellable(
             "scannedFiles": result.scanned_files,
             "createdAssets": result.created_assets,
             "updatedAssets": result.updated_assets,
+            "unchangedAssets": result.unchanged_assets,
             "deletedAssets": result.deleted_assets,
+            "changed": result.changed,
         }),
     );
-    Ok(result)
 }
 
 pub(super) fn sync_repository_changed_paths(
     state: &RepositoryState,
     repo_id: &str,
     changed_paths: &std::collections::BTreeSet<String>,
+    settled: &HashMap<String, KnownContent>,
 ) -> Result<SyncResult, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let mut connection = state.open_repository_connection(&repo)?;
     let tx = connection.transaction().map_err(db_error)?;
 
-    let sync = sync_repository_changed_paths_incremental(&state.root, &tx, &repo, changed_paths)
-        .map_err(db_error)?;
+    let sync =
+        sync_repository_changed_paths_incremental(&state.root, &tx, &repo, changed_paths, settled)
+            .map_err(db_error)?;
     tx.commit().map_err(db_error)?;
     Ok(sync)
 }
 
-pub(super) fn sync_repository_with_candidate_skips(
+fn sync_whole_repository(
     state: &RepositoryState,
     repo_id: &str,
-    skip_hardlink_candidate_paths: &HashSet<String>,
-) -> Result<SyncResult, String> {
-    sync_repository_with_candidate_skips_and_hint_paths(
-        state,
-        repo_id,
-        skip_hardlink_candidate_paths,
-        &std::collections::BTreeSet::new(),
-        &NeverCancelled,
-    )
-}
-
-fn sync_repository_with_candidate_skips_and_hint_paths(
-    state: &RepositoryState,
-    repo_id: &str,
-    skip_hardlink_candidate_paths: &HashSet<String>,
-    hint_paths: &std::collections::BTreeSet<String>,
+    locked: Option<Locked<'_>>,
     cancellation: &dyn CancellationCheck,
+    wanted_again: &dyn Fn() -> bool,
 ) -> Result<SyncResult, String> {
-    cancellation.checkpoint()?;
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
-    let tx = connection.transaction().map_err(db_error)?;
-
-    let scan = sync_repository_files(
+    // 缺了数据库的先在这里建好，后面每一段只管打开。
+    drop(state.open_repository_connection(&repo)?);
+    let store = InSteps::new(state, &repo.library, locked);
+    let mut held = HeldMoves::default();
+    let result = sync_repository_files(
         &state.root,
-        &tx,
         &repo,
-        skip_hardlink_candidate_paths,
-        hint_paths,
+        &store,
         cancellation,
-    )
-    .map_err(db_error)?;
-    cancellation.checkpoint()?;
-    tx.commit().map_err(db_error)?;
-    Ok(scan)
+        wanted_again,
+        &mut held,
+    );
+    let ended = match &result {
+        Ok(_) => Ended::Finished,
+        Err(_) if cancellation.is_cancelled() => Ended::Cancelled,
+        Err(_) => Ended::Failed,
+    };
+    state.sync_gate.note_held(repo_id, held, ended);
+    let result = result?;
+    let mut remember = || {
+        let registry = open_registry_connection(&state.registry_path)?;
+        remember_library(&state.root, &registry, &repo).map(|_| ())
+    };
+    match locked {
+        Some(locked) => locked(&mut remember)?,
+        None => remember()?,
+    }
+    Ok(result)
 }

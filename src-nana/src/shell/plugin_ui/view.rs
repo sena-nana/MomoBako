@@ -69,7 +69,8 @@ pub(in crate::shell) fn panel(
                 .min_width(LengthSpec::Px(0.0)),
         )
         .children((
-            widget(style::section_title(&title)).key(format!("{key}-label")),
+            (!title.is_empty())
+                .then(|| widget(style::section_title(&title)).key(format!("{key}-label"))),
             notice_line(notice, || false, None),
             content,
         ))

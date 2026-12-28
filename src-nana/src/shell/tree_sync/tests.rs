@@ -19,11 +19,7 @@ use super::{SyncPhase, SyncProgress, TreeSyncEffect, TreeSyncMessage, TreeSyncRe
 const REPO_ID: &str = "acceptance-repo";
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 点一下刷新按钮，取走同步请求的轮次。
@@ -70,6 +66,7 @@ fn failure(model: &ShellViewModel) -> Option<(FailureSource, String)> {
 
 fn summary() -> RepositorySummary {
     RepositorySummary {
+        synced: false,
         repo_id: REPO_ID.into(),
         name: "默认资源库".into(),
         path: "C:/acceptance".into(),
@@ -83,12 +80,15 @@ fn summary() -> RepositorySummary {
         asset_count: 3,
         updated_at: String::new(),
         local_cache: None,
+        library: None,
         authentication: None,
     }
 }
 
 fn asset(path: &str) -> AssetSummary {
     AssetSummary {
+        work_folder: None,
+        within_work: false,
         added_to_library_at: None,
         asset_id: path.replace('/', "-"),
         repo_id: REPO_ID.into(),

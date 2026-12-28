@@ -1,29 +1,60 @@
 //! 仓库服务内部测试：共享的测试工作区、插件包构造与仓库夹具，按主题拆到子模块。
 
 use super::browser::mirror_netease_entries_to_assets;
-use super::test_support::playback_test_lock;
+use super::test_support::{fixture_library_id, library_of, playback_test_lock, put_test_metadata};
 use super::*;
 use std::net::TcpListener;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// `plugin` 给一个文件的默认值。
+fn defaults_by(plugin: &str, fields: BTreeMap<String, serde_json::Value>) -> FileDefaults {
+    let mut defaults = FileDefaults::default();
+    defaults.add(plugin, fields);
+    defaults
+}
+
 mod asset_kinds;
 mod entries;
+mod entry_list;
+mod expected;
+mod external_downloads;
+mod folder_names;
 mod grouping;
+mod hardlink_index;
+mod held_moves;
 mod lifecycle;
 mod lookup;
 mod metadata;
+mod moved_files;
 mod netease_playlists;
+mod open_scale;
+pub(super) mod operation;
+mod operation_changes;
+mod operation_places;
+mod operation_recovery;
+mod operation_scale;
 mod organize;
 mod permissions;
 mod plugin_ui_actions;
 mod plugins;
 mod progress;
+mod registration;
 mod registry_storage;
+mod replaced_libraries;
+mod reread;
 mod revision;
+mod same_library_id;
 mod search;
+mod search_scale;
 mod storage_safety;
 mod sync;
+mod sync_on_disk;
 mod thumbnails;
+mod unchanged;
+mod whole_folders;
+mod whole_rows;
+
+use whole_rows::{listed_entries, read_list, whole_rows};
 
 const TEST_WEBDAV_PLUGIN_ID: &str = "momobako.webdav";
 
@@ -64,15 +95,19 @@ fn write_test_plugin_archive(path: &Path, plugin_id: &str) {
 }
 
 fn write_test_v2_plugin_archive(path: &Path, plugin_id: &str, claimed_source: &str) {
+    write_test_v2_plugin_archive_with(
+        path,
+        plugin_id,
+        serde_json::json!({ "source": claimed_source }),
+    );
+}
+
+fn write_test_v2_plugin_archive_with(path: &Path, plugin_id: &str, overrides: serde_json::Value) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("plugin archive parent should be created");
     }
     let root_dir = format!("{}-0.1.0", slugify_ascii_component(plugin_id));
-    let manifest = test_plugin_manifest_json(
-        plugin_id,
-        "Sample Metadata",
-        serde_json::json!({ "source": claimed_source }),
-    );
+    let manifest = test_plugin_manifest_json(plugin_id, "Sample Metadata", overrides);
     let envelope = serde_json::json!({
         "formatVersion": 2,
         "pluginId": plugin_id,
@@ -563,6 +598,7 @@ fn create_repository_without_initial_sync(state: &RepositoryState, repo_root: &P
         "repo-{}",
         slugify_repo_id("test", &repo_root.to_string_lossy())
     );
+    let library_id = fixture_library_id(&repo_id);
     state
         .ensure_initialized()
         .expect("repository state should initialize");
@@ -575,10 +611,10 @@ fn create_repository_without_initial_sync(state: &RepositoryState, repo_root: &P
     };
     let seed = RepositorySeed {
         repo_id: &repo_id,
+        library_id: &library_id,
         name: "Test Repo",
         root_path: "",
         status: "ready",
-        assets: &[],
     };
     initialize_repository_directory(&state.root, repo_root, &seed, &backend)
         .expect("repository files should be prepared");
@@ -587,9 +623,10 @@ fn create_repository_without_initial_sync(state: &RepositoryState, repo_root: &P
         .execute(
             r#"
             INSERT OR REPLACE INTO repositories (
-              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at, updated_at
+              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at,
+              updated_at, library_id
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6)
+            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6, ?7)
             "#,
             params![
                 &repo_id,
@@ -597,7 +634,8 @@ fn create_repository_without_initial_sync(state: &RepositoryState, repo_root: &P
                 &repo_path,
                 LOCAL_FILESYSTEM_PLUGIN_ID,
                 "{}",
-                now_rfc3339()
+                now_rfc3339(),
+                library_id
             ],
         )
         .expect("repository should be registered");
@@ -613,16 +651,12 @@ fn asset_status_for_path(state: &RepositoryState, repo_id: &str, path: &str) -> 
         .load_repository_record(repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     connection
         .query_row(
             "SELECT status FROM assets WHERE repo_id = ?1 AND path = ?2",
-            params![repo_id, path],
+            params![repo.library, path],
             |row| row.get::<_, String>(0),
         )
         .optional()
@@ -634,16 +668,12 @@ fn asset_size_for_path(state: &RepositoryState, repo_id: &str, path: &str) -> Op
         .load_repository_record(repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     connection
         .query_row(
             "SELECT size_bytes FROM assets WHERE repo_id = ?1 AND path = ?2",
-            params![repo_id, path],
+            params![repo.library, path],
             |row| row.get::<_, i64>(0),
         )
         .optional()
@@ -659,6 +689,7 @@ fn create_netease_repository_without_initial_sync(
         "netease-{}",
         slugify_repo_id("netease", &repo_root.to_string_lossy())
     );
+    let library_id = fixture_library_id(&repo_id);
     state
         .ensure_initialized()
         .expect("repository state should initialize");
@@ -671,10 +702,10 @@ fn create_netease_repository_without_initial_sync(
     };
     let seed = RepositorySeed {
         repo_id: &repo_id,
+        library_id: &library_id,
         name: "Netease Test Repo",
         root_path: "",
         status: "ready",
-        assets: &[],
     };
     initialize_repository_directory(&state.root, repo_root, &seed, &backend)
         .expect("repository files should be prepared");
@@ -683,9 +714,10 @@ fn create_netease_repository_without_initial_sync(
         .execute(
             r#"
             INSERT OR REPLACE INTO repositories (
-              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at, updated_at
+              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at,
+              updated_at, library_id
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6)
+            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6, ?7)
             "#,
             params![
                 &repo_id,
@@ -693,7 +725,8 @@ fn create_netease_repository_without_initial_sync(
                 &repo_path,
                 NETEASE_CLOUD_MUSIC_PLUGIN_ID,
                 backend_config.to_string(),
-                now_rfc3339()
+                now_rfc3339(),
+                library_id
             ],
         )
         .expect("repository should be registered");
@@ -745,7 +778,7 @@ fn write_test_palette_image(path: &Path) {
         .expect("test palette image should be saved");
 }
 
-fn metadata_for_asset_path(
+pub(super) fn metadata_for_asset_path(
     state: &RepositoryState,
     repo_id: &str,
     path: &str,
@@ -780,6 +813,16 @@ fn asset_id_for_test_path(state: &RepositoryState, repo_id: &str, path: &str) ->
         .expect("asset should exist")
         .asset_id
         .clone()
+}
+
+/// 原来在 `original` 的那一项，现在放在回收站里的哪里；同名删过几次时取最后一次。
+fn trash_path_of(repo_root: &Path, original: &str) -> String {
+    let manifest = load_trash_manifest(repo_root).expect("trash manifest should load");
+    let mut entries = manifest.entries.into_iter().rev();
+    entries
+        .find(|entry| entry.original_path == original)
+        .unwrap_or_else(|| panic!("回收站里没有 {original}"))
+        .trash_path
 }
 
 fn count_files(path: &Path) -> usize {

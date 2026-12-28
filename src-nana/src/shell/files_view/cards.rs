@@ -17,31 +17,43 @@ use nana_ui::TextureSlotName;
 use nana_ui::icons_tabler::{FILE, FILE_MUSIC, FOLDER, PHOTO, VIDEO};
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{
-    AnyView, IntoView, Item, NodeRef, Store, StoreList, StorePath, node_ref, untrack, widget,
+    AnyView, El, IntoView, Item, NodeRef, Store, StoreList, StorePath, node_ref, signal, untrack,
+    widget,
 };
 use nana_ui::runtime::{
-    Activate, AlignSpec, ContentFit, JustifySpec, LengthSpec, ListItem, NodeStyle,
-    PointerDragPhase, PointerDragged, RadiusTier, SecondaryPress, SemanticColorRole, SemanticPaint,
-    Stack, Text, Thumbnail,
+    Activate, AlignSpec, JustifySpec, LengthSpec, ListItem, NodeStyle, PointerDragPhase,
+    PointerDragged, PointerHoverChanged, RadiusTier, SecondaryPress, SemanticColorRole,
+    SemanticPaint, Stack, Text,
 };
 use nana_ui_core::{Icon, SemanticColorMix, SpacingStep, TextWeight};
 
 use super::super::ShellMessage;
 use super::super::field_labels::field_text;
-use super::super::files::{DisplayMode, FileRow, FilesMessage, SortField, hardlink_label};
+use super::super::files::{
+    DisplayMode, FileRow, FilesMessage, RowContent, SortField, hardlink_label,
+};
 use super::super::input::{DragSample, InputMessage};
+use super::super::media_formats;
 use super::super::pointer_gesture::{ENTRY_DRAG_PX, EntryKind, EntryNode, register_entry};
 use super::bind::StyleField;
 use super::columns;
 use super::file_message;
-use super::style::{self, PreviewPainter, Tone};
+use super::style::{self, Tone};
 use crate::theme_map::tiers;
 
+mod hover;
+mod notice;
 mod photo;
 mod plugin;
+mod preview;
 mod tiles;
+pub(super) use hover::CardTools;
+pub(in crate::shell) use hover::round;
+pub(super) use notice::{Notice, known_in_sentence, masonry_height, sentence_choices};
 pub(super) use photo::photo_tile;
 pub(super) use plugin::TileFace;
+pub(super) use preview::preview_box;
+pub(in crate::shell) use preview::thumbnail_box;
 pub(super) use tiles::{CAPTION_HEIGHT, CardLook, GroupFace, RING};
 
 /// 卡片内边距的档（列表卡片左右另取 `Lg`）。
@@ -82,6 +94,9 @@ pub(super) struct CardBox {
     /// 以图为主的卡片怎么画；带边框的卡片为 `None`。
     pub look: Option<CardLook>,
 }
+
+/// 小缩略图盒里的类型图标。
+const THUMBNAIL_ICON: f32 = 20.0;
 
 impl CardBox {
     /// 按位比较用的五个数，行的身份里用它。
@@ -155,7 +170,13 @@ impl PreviewLook {
             slot,
             texture,
             icon,
-            aspect: aspect(row.pixel_width, row.pixel_height),
+            // 清单里带着比例，内容读到以后卡片不变形。
+            aspect: match row.content {
+                RowContent::Blank {
+                    aspect: Some(bits), ..
+                } => super::super::thumbs::clamp_aspect(f32::from_bits(bits)),
+                _ => aspect(row.pixel_width, row.pixel_height),
+            },
         }
     }
 
@@ -187,8 +208,10 @@ pub(super) struct CardFace {
     pub size: String,
     /// 修改时间，没有记录时写「未记录」。
     pub modified: String,
-    /// 资源库扩展的一行摘要（ASMR 的 RJ 号、作品名、收听状态这些），没有时为空。
+    /// 类型声明的一行摘要，见 `library_summary.rs`；没有时为空。
     pub library: String,
+    /// 图右下角的角标，见 `library_badge.rs`；没有时为空。
+    pub badge: String,
     /// 资源库类型的字段和写成的字，列表模式按它画列。
     pub fields: Vec<(String, String)>,
     /// 缩略图盒；宽高比也在这里，自适应和瀑布流按它算卡片尺寸。
@@ -199,8 +222,14 @@ pub(super) struct CardFace {
     pub collected: Option<i64>,
     /// 折在一起的一组：标题、说明和成员。
     pub group: Option<GroupFace>,
+    /// 悬停时能做的事、评分和时长。
+    pub tools: CardTools,
     /// 插件画的画面和给它的数据；没有时宿主自己画。
     pub tile: Option<TileFace>,
+    /// 不是素材，是一句说明；是素材时没有。
+    pub notice: Option<Notice>,
+    /// 内容还没读到，但是知道有缩略图。
+    pub pictured: bool,
 }
 
 impl CardFace {
@@ -216,7 +245,15 @@ impl CardFace {
                 .unwrap_or_else(|| "文件".into())
         };
         let size = match (row.size_label.trim().is_empty(), directory) {
-            (true, true) => "目录项".to_string(),
+            // 压缩包里的文件夹知道连同下级一共几个文件。
+            (true, true) => match row
+                .metadata
+                .get("fileCount")
+                .and_then(|count| count.as_u64())
+            {
+                Some(count) => format!("{count} 个"),
+                None => "目录项".to_string(),
+            },
             (true, false) => "未知".to_string(),
             (false, _) => row.size_label.clone(),
         };
@@ -229,14 +266,22 @@ impl CardFace {
             hardlink: hardlink_label(row.hardlink_state.as_deref()),
             kind_label,
             size,
-            modified: super::super::files::local_time::format_or(&row.modified_at, "未记录"),
+            // 内容还没读到时空着，不能说没有记录。
+            modified: match row.blank() {
+                true => String::new(),
+                false => super::super::files::local_time::format_or(&row.modified_at, "未记录"),
+            },
             library: String::new(),
+            badge: String::new(),
             fields: Vec::new(),
             preview: PreviewLook::of(row),
             type_icon: entry_icon(row),
             collected: None,
             group: None,
+            tools: CardTools::default(),
             tile: None,
+            notice: None,
+            pictured: matches!(row.content, RowContent::Blank { pictured: true, .. }),
         }
     }
 
@@ -245,6 +290,11 @@ impl CardFace {
         if !self.directory() {
             self.library = library;
         }
+        self
+    }
+
+    pub(super) fn with_badge(mut self, badge: String) -> Self {
+        self.badge = badge;
         self
     }
 
@@ -272,6 +322,10 @@ impl CardFace {
                 .find(|(field, _)| field == key)
                 .map(|(_, text)| text.clone())
                 .unwrap_or_default(),
+            // 这几种只用来排，没有自己的一列。
+            SortField::AddedAt | SortField::Rating | SortField::Path | SortField::Random => {
+                String::new()
+            }
         }
     }
 
@@ -303,6 +357,7 @@ impl CardFace {
     pub(super) fn pictureless(&self) -> bool {
         self.tile.is_none()
             && self.preview.slot.is_none()
+            && !self.pictured
             && [PHOTO, VIDEO]
                 .iter()
                 .all(|icon| icon.as_ptr() != self.type_icon.as_ptr())
@@ -432,16 +487,42 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
     let current = current(cell, item);
     let list = mode.is_list();
     let geometry = cell.geometry;
+    let hover = signal(false);
+    if &*cell.kind == notice::KIND {
+        return framed(cell, mode)
+            .children((notice::draw(cell, item, &current),))
+            .into_any();
+    }
     let content = if let Some(look) = geometry.look {
-        tiles::content(cell, look, item, &current)
+        tiles::content(cell, look, item, &current, hover)
     } else if list {
         list_content(cell, item, &current)
     } else {
-        tile_content(cell, mode, item, &current)
+        tile_content(cell, mode, item, &current, hover)
     };
     let entry = entry_item(cell, item, &current, content, move |drop_target| {
         card_style(mode, geometry, drop_target)
     });
+    let path = cell.path.clone();
+    // 列表和横条不盖那几层，动图不在上面放。
+    let layered = geometry.look.map_or(!list, |look| look != CardLook::Bar);
+    framed(cell, mode)
+        .on_cx(move |_, event: &PointerHoverChanged, cx| {
+            hover.try_set_if_changed(event.hovered);
+            // 离开时不管现在怎么摆都说一声：可能是换摆法以前开始放的。
+            let told = layered || !event.hovered;
+            let message = told.then(|| hover::hover_motion(&path, item, event.hovered));
+            if let Some(message) = message.flatten() {
+                cx.dispatch_program_all(message);
+            }
+        })
+        .children((entry,))
+        .into_any()
+}
+
+/// 卡片在行里占的那一格：宽度，和定高板子里的坐标。
+fn framed(cell: &CardCell, mode: DisplayMode) -> El<Stack> {
+    let geometry = cell.geometry;
     let mut frame = Stack::column(0.0)
         .grow(0.0)
         .shrink(0.0)
@@ -460,7 +541,7 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
     } else if !mode.is_list() && mode != DisplayMode::Masonry {
         frame = frame.with_layout(|layout| layout.align_self = Some(AlignSpec::Start));
     }
-    widget(frame).children((entry,)).into_any()
+    widget(frame)
 }
 
 /// 没有固定尺寸的卡片表面：组卡片用，悬停和选中的样子同条目卡片。
@@ -497,7 +578,9 @@ fn entry_item(
             path: path.clone(),
         },
     );
-    let drag = drag_handler(path.clone(), card_ref);
+    let drag = drag_handler(path.clone(), card_ref, |path| {
+        file_message(super::grid::row_activation(path))
+    });
     let entry = ListItem::new(current.face.name.clone())
         .selected(current.selected)
         .style(style(current.drop_target));
@@ -522,6 +605,11 @@ fn entry_item(
         .on_cx(|_, event: &nana_ui::runtime::FileDropEvent, cx| {
             cx.dispatch_program_all(file_message(FilesMessage::HostDrop(event.clone())));
         })
+        .on_cx(|_, event: &nana_ui::runtime::DragDropEvent, cx| {
+            if let Some(message) = crate::shell::input::data_drop_message(event) {
+                cx.dispatch_program_all(message);
+            }
+        })
         .on_cx(move |_, event: &SecondaryPress, cx| {
             cx.dispatch_program_all(file_message(FilesMessage::OpenEntryMenu {
                 path: menu_path.clone(),
@@ -536,9 +624,11 @@ fn entry_item(
 ///
 /// NanaUI 越过 4px 就算拖动，松手不再激活卡片；条目拖动要走过 [`ENTRY_DRAG_PX`] 才起步。
 /// 一直没走那么远就松手，仍按一次单击处理。
-fn drag_handler(
+/// `click` 是单击这张卡片时发什么。
+pub(super) fn drag_handler(
     path: String,
     card: NodeRef,
+    click: fn(&str) -> ShellMessage,
 ) -> impl FnMut(&mut ListItem, &PointerDragged, &mut nana_ui::runtime::ViewContext<'_, ListItem>)
 + Send
 + 'static {
@@ -559,7 +649,7 @@ fn drag_handler(
             append: event.modifiers.control || event.modifiers.meta,
         })));
         if event.phase == PointerDragPhase::Ended && farthest < ENTRY_DRAG_PX {
-            cx.dispatch_program_all(file_message(super::grid::row_activation(&path)));
+            cx.dispatch_program_all(click(&path));
         }
     }
 }
@@ -577,11 +667,15 @@ fn placeholder(cell: &CardCell) -> CardView {
         size: String::new(),
         modified: String::new(),
         library: String::new(),
+        badge: String::new(),
+        notice: None,
+        pictured: false,
         fields: Vec::new(),
         preview: PreviewLook::default(),
         type_icon: FILE,
         collected: None,
         group: None,
+        tools: CardTools::default(),
         tile: None,
     };
     CardView {
@@ -662,7 +756,13 @@ fn card_style(mode: DisplayMode, geometry: CardBox, drop_target: bool) -> NodeSt
 }
 
 /// 网格、自适应和瀑布流：缩略图在上，标题居中在下；文件有硬链接状态时标题下多一行。
-fn tile_content(cell: &CardCell, mode: DisplayMode, item: CardItem, current: &CardView) -> AnyView {
+fn tile_content(
+    cell: &CardCell,
+    mode: DisplayMode,
+    item: CardItem,
+    current: &CardView,
+    hover: hover::Hover,
+) -> AnyView {
     let face = &current.face;
     let geometry = cell.geometry;
     let mut lines = vec![
@@ -696,6 +796,9 @@ fn tile_content(cell: &CardCell, mode: DisplayMode, item: CardItem, current: &Ca
                 .into_any(),
         );
     }
+    if mode == DisplayMode::Grid && face.directory() && face.size.ends_with('个') {
+        lines.push(widget(style::centered(style::small_muted(face.size.clone()))).into_any());
+    }
     let body = widget(
         style::column(LINE_GAP_STEP)
             .width(LengthSpec::Fill)
@@ -726,6 +829,16 @@ fn tile_content(cell: &CardCell, mode: DisplayMode, item: CardItem, current: &Ca
             &cell.key,
         )
     });
+    let listed = tiles::file_list(cell, item);
+    let preview = widget(style::fixed(
+        Stack::column(0.0)
+            .with_layout(|layout| layout.position = nana_ui_core::PositionSpec::Relative),
+        geometry.preview_width,
+        geometry.preview_height,
+    ))
+    .children((preview, listed))
+    .into_any();
+    let preview = hover::dressed(preview, cell, item, current, hover);
     widget(column).children((preview, body)).into_any()
 }
 
@@ -839,102 +952,20 @@ fn title(label: String, list: bool) -> Text {
     if list { node } else { style::centered(node) }
 }
 
-/// 缩略图盒：已有纹理用 cover 铺满；只有像素时自绘 cover；都没有时按类型画白色图标。
-///
-/// 盒子的自绘和纹理节点都绑在 `look` 上：缩略图到达时只换这两样，盒子不重建。没有纹理时纹理节点
-/// 藏着、不占布局。`width` 为空时撑满所在列宽（详情卡片用）。
-pub(super) fn preview_box<F>(
-    look: F,
-    width: Option<f32>,
-    height: f32,
-    icon_size: f32,
-    radius: RadiusTier,
-    key: &str,
-) -> AnyView
-where
-    F: Fn() -> PreviewLook + Clone + Send + 'static,
-{
-    let current = untrack(&look);
-    let frame_look = look.clone();
-    let thumb_look = look.clone();
-    let resource_look = look.clone();
-    let mut thumb = Thumbnail::new(current.resource())
-        .fit(ContentFit::Cover)
-        .aspect(current.aspect);
-    {
-        let layout = Arc::make_mut(&mut thumb.style.layout);
-        layout.width = Some(width.map_or(LengthSpec::Fill, LengthSpec::Px));
-        layout.height = Some(LengthSpec::Px(height));
-        thumb.style.set_radius(Some(radius));
-    }
-    let thumb = widget(thumb)
-        .visible(move || thumb_look().texture.is_some())
-        .prop::<TextureSlotName, fields::thumbnail::resource>(move || resource_look().resource())
-        .prop::<f32, fields::thumbnail::aspect>(move || look().aspect);
-    let frame = Stack::column(0.0).style(preview_frame_style(
-        &current, width, height, icon_size, radius,
-    ));
-    widget(frame)
-        .prop::<NodeStyle, StyleField>(move || {
-            preview_frame_style(&frame_look(), width, height, icon_size, radius)
-        })
-        .children((thumb,))
-        .key(format!("file-preview-{}", style::key_part(key)))
-        .into_any()
-}
-
-/// 缩略图盒的样式：固定宽高（或撑满列宽）、底色和图标的自绘、裁掉溢出。
-fn preview_frame_style(
-    look: &PreviewLook,
-    width: Option<f32>,
-    height: f32,
-    icon_size: f32,
-    radius: RadiusTier,
-) -> NodeStyle {
-    let painter = PreviewPainter {
-        tone: look.tone,
-        icon: look.icon,
-        icon_size,
-        radius,
-    };
-    let frame = match width {
-        Some(width) => style::fixed(Stack::column(0.0), width, height),
-        None => Stack::column(0.0)
-            .width(LengthSpec::Fill)
-            .min_width(LengthSpec::Px(0.0))
-            .height(LengthSpec::Px(height))
-            .min_height(LengthSpec::Px(height)),
-    };
-    frame
-        .painter(painter)
-        .with_layout(|layout| {
-            layout.overflow_x = nana_ui_core::OverflowSpec::Hidden;
-            layout.overflow_y = nana_ui_core::OverflowSpec::Hidden;
-        })
-        .node_style()
-}
-
-/// 类型图标：先看素材类型，没有时按扩展名；认不出的画文件图标。
+/// 类型图标，按文件格式画，不管归哪种素材类型；认不出的画文件图标。
 pub(super) fn entry_icon(row: &FileRow) -> Icon {
     if row.kind == "directory" {
         return FOLDER;
     }
-    let extension = row
-        .extension
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    match (row.asset_kind.as_deref(), extension.as_str()) {
-        (Some("image"), _) => PHOTO,
-        (Some("video"), _) | (_, "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v") => VIDEO,
-        (Some("audio"), _) | (_, "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "opus") => {
-            FILE_MUSIC
-        }
-        _ => match super::super::inspect::support::classify(&extension) {
-            super::super::inspect::PreviewKind::Image => PHOTO,
-            _ => FILE,
-        },
+    let extension = row.extension.as_deref().unwrap_or("");
+    if media_formats::is_video(extension) {
+        VIDEO
+    } else if media_formats::is_sound(extension) {
+        FILE_MUSIC
+    } else if media_formats::is_picture(extension) {
+        PHOTO
+    } else {
+        FILE
     }
 }
 

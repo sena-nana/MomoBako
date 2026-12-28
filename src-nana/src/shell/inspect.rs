@@ -4,19 +4,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::backend::services::repository::{AssetDetail, PlaybackSessionState};
+use crate::backend::services::repository::{
+    AssetDetail, Condition, FieldProfileRequest, PlaybackSessionState, SearchRequest, SearchSort,
+};
 
 use super::ShellViewModel;
+use super::asset_key::AssetKey;
 
 mod bridge;
 pub(super) mod native_preview;
-pub(super) use bridge::ArchiveEntryKind;
 pub use bridge::NativeLoad;
-pub(super) use bridge::PageFrame;
 pub(crate) use bridge::awaiting_stream_frame;
-pub(crate) use bridge::frame_at;
 pub(crate) use bridge::orbit_drag;
-pub(super) use bridge::rgba_png_data_url;
+pub(crate) use bridge::rgba_png_data_url;
 
 mod draft;
 pub(super) mod history;
@@ -25,7 +25,8 @@ mod preview_state;
 
 /// 元数据编辑器自己画的通用字段，覆盖 `docs/api-design.md` 的
 /// Generic file metadata keys：评分、注释（含旧键 note）、链接和标签组四个输入，以及入库、创建、修改时间、
-/// 尺寸、原始大小、调色板、来源标题和来源链接的只读行。自定义行不再重复画这些键。
+/// 尺寸、原始大小、调色板、来源标题和来源链接的只读行。动图的帧数写在文件信息里，
+/// 静态图的「1 帧」和太大没数的标记不用说。自定义行不再重复画这些键。
 const EDITOR_METADATA: &[&str] = &[
     "rating",
     "comment",
@@ -42,6 +43,8 @@ const EDITOR_METADATA: &[&str] = &[
     "palette",
     "originTitle",
     "sourceUrl",
+    "frameCount",
+    "framesUncounted",
 ];
 
 /// 编辑器的四个输入（评分、注释和旧键 note、链接、标签组）。草稿单独存它们；元数据补丁不写这几个键，
@@ -51,6 +54,12 @@ const EDITABLE_METADATA: &[&str] = &["rating", "comment", "note", "link", "tagGr
 /// 后端给每个素材种下、编辑器不单独画的系统字段（`sync_metadata.rs::ensure_default_metadata` 和 Eagle 导入种子）：
 /// 标题是文件名，类型是扩展名，主色是调色板第一色，收藏是 Eagle 的旧标记。插件补全仍可写入，只是不另起一行。
 const SEEDED_METADATA: &[&str] = &["title", "type", "favorite", "color", "asmrEntryKind"];
+
+/// 手动合成的组：在组的卡片上看和改，不当普通字段列出原始 JSON。
+const GROUP_METADATA: &str = "manualGroup";
+
+/// 压缩包插件写给卡片用的：拼图取哪几张、装箱单的名字和大小。
+const PACKING_METADATA: &[&str] = &["previewEntries", "packingNames", "packingDetails"];
 
 /// 「补全候选」自己画的键，不当普通字段列出原始 JSON。
 const CANDIDATE_METADATA: &[&str] = &["providerCandidates", "asmrProviderCandidates"];
@@ -64,12 +73,14 @@ const KIND_METADATA: &str = "libraryKind";
 pub(super) fn is_reserved_metadata(key: &str) -> bool {
     EDITOR_METADATA.contains(&key)
         || SEEDED_METADATA.contains(&key)
+        || key == GROUP_METADATA
+        || PACKING_METADATA.contains(&key)
         || CANDIDATE_METADATA.contains(&key)
         || PROGRESS_KEYS.contains(&key)
         || key == KIND_METADATA
 }
 
-/// 预览分派结果。`Native` 是内置的压缩包、PDF、文档和模型视图（`native_preview::builtin_view`）。
+/// 预览分派结果。`Native` 是内置的 PDF、文档和模型视图（`native_preview::builtin_view`）。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreviewKind {
     Image,
@@ -104,10 +115,7 @@ pub(super) mod search;
 /// 搜索候选只从仓库摘要算出，测试直接造候选时用它。
 #[cfg(test)]
 pub(crate) use search::AssetFacet;
-pub use search::{
-    AdvancedField, DateBound, FilterList, MetadataInput, NumberBound, SearchFilters,
-    SearchRequestDraft, SearchRow, SortDirection,
-};
+pub use search::{Criteria, SearchPage, SearchRow};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct MetadataDraft {
@@ -123,6 +131,7 @@ struct MetadataDraft {
 /// 正随一批一起写的素材（写进整组或撤销）：它们的版本号会变，写完并读回以前编辑器不能改。
 #[derive(Clone, Debug)]
 struct BatchHold {
+    repo_id: String,
     asset_ids: BTreeSet<String>,
     /// 写完了，只等正在看的素材重读回来。
     reloading: bool,
@@ -134,9 +143,13 @@ struct BatchHold {
 /// 发出去、还没回来的一次保存。同一时刻只有一次（`saving` 挡住第二次），结果按它认是哪个素材的。
 #[derive(Clone, Debug)]
 struct SaveInFlight {
-    asset_id: String,
+    asset: AssetKey,
     /// 发出时的草稿。结果回来时，发出以后才写进草稿的改动按它挑出来，留在新草稿里。
     sent: MetadataDraft,
+    /// 发出时草稿从哪份改起。撞了版本时按它看两边改的是不是同一项。
+    baseline: MetadataDraft,
+    /// 发出时的版本号，就是 `baseline` 的。
+    expected_version: i64,
     /// 请求里写了标签组：后端会重排这个素材的索引标签，侧栏计数和标签候选要跟着重读摘要。
     tags_written: bool,
 }
@@ -157,14 +170,6 @@ pub enum InspectEffect {
         repo_id: String,
         path: String,
         view_id: String,
-        generation: u64,
-    },
-    /// 从已经列出的压缩包里只取这一条的字节。`path` 是最外层压缩包，`through` 是先取出的嵌套 zip/7z，`entry` 是最内层里的路径。
-    LoadArchiveEntry {
-        repo_id: String,
-        path: String,
-        entry: String,
-        through: Vec<String>,
         generation: u64,
     },
     /// 读音视频。`virtual_entry` 是在线条目：先经 `momobako.playback.prepare` 准备播放源，再读准备好的本地文件。
@@ -204,12 +209,22 @@ pub enum InspectEffect {
     },
     Search {
         generation: u64,
-        request: SearchRequestDraft,
+        request: SearchRequest,
     },
-    /// 统计筛选栏里各字段的取值。
+    /// 数一数照搜索框里打的字能找到几项。
+    CountText {
+        generation: u64,
+        request: SearchRequest,
+    },
+    /// 统计更多条件里各字段的取值。
     LoadFacets {
         generation: u64,
         job: search::FacetJob,
+    },
+    /// 正在改的条件有哪些取值，见 `conditions/editor.rs`。
+    LoadFieldProfile {
+        generation: u64,
+        request: FieldProfileRequest,
     },
     /// 预览的音视频接管了播放条，宿主派发后开始播放（预览页一打开就播放）。
     Autoplay {
@@ -222,13 +237,13 @@ pub enum InspectEffect {
 pub enum InspectMessage {
     SetComment(String),
     SetLink(String),
+    /// 光标进了或离开备注、链接。
+    Writing(bool),
     SetRating(i64),
     AddTag(String),
     RemoveTag(String),
     SaveMetadata,
     /// 撤销、重做当前素材上一次元数据修改。结果走 [`Self::MetadataSaved`]。
-    UndoMetadata,
-    RedoMetadata,
     /// 恢复到历史里的这一次修订。
     RestoreRevision(String),
     /// 展开或收起修改历史。
@@ -270,48 +285,29 @@ pub enum InspectMessage {
     },
     /// 在线条目的播放源准备失败以后，预览框里的「重试」。
     RetryMedia,
+    /// 播放器在放别的，把正在预览的音视频重新装一遍再放。
+    ReplayMedia,
     TurnPage(i32),
     Orbit {
         yaw: f32,
         zoom: f32,
-    },
-    /// 选中压缩包当前层里已经列出的目录。不进入，也不再读压缩包。
-    SelectArchive(String),
-    /// 进入压缩包当前层里已经解出的目录。空路径回到根。不再读压缩包。
-    EnterArchive(String),
-    /// 打开 zip/7z 名单里的一个文件。取不出或不支持时停在名单上。
-    OpenArchiveFile(String),
-    /// 包内这一条的预览。取不出时仍停在当前名单上。
-    ArchiveEntryLoaded {
-        path: String,
-        entry: String,
-        through: Vec<String>,
-        generation: u64,
-        result: Result<bridge::ArchiveEntryPreview, String>,
     },
     /// 宿主派发的自动播放。代次或文件对不上就不动。
     Autoplay {
         path: String,
         generation: u64,
     },
-    SetQuery(String),
+    /// 展开或收起搜索框面板里的更多条件。
     ToggleFilterBar,
-    /// 按了「筛选」：开合筛选栏，并去能看见筛选结果的地方。
-    PressFilter,
-    CloseFilterBar,
-    ToggleFilter {
-        key: FilterList,
-        value: String,
-    },
     /// 点选或去掉一个字段的取值。
-    ToggleFacet {
-        key: String,
+    ToggleValue {
+        field: String,
         value: String,
     },
+    /// 按条件看的结果怎么排。
+    SetSort(Vec<SearchSort>),
     /// 展开或收起一个字段的全部取值。
     ToggleFacetValues(String),
-    /// 展开或收起「标签、颜色、形状、评分和高级条件」。
-    ToggleMoreFilters,
     FacetsLoaded {
         generation: u64,
         result: Result<search::FacetBoard, String>,
@@ -322,27 +318,17 @@ pub enum InspectMessage {
     /// 结果列表再多显示一批。
     ShowMoreHits,
     SetMinimumRating(Option<f64>),
-    SetMetadataInput {
-        key: MetadataInput,
-        value: String,
-    },
-    SubmitMetadataInput(MetadataInput),
-    SetAdvanced {
-        field: AdvancedField,
-        value: String,
-    },
-    SetSortDirection(SortDirection),
-    ApplyAdvanced,
     ClearFilters,
+    /// 只按这一种颜色找，别的条件清掉。
+    SearchColor(String),
     ApplyShortcut {
-        metadata: String,
-        sort_field: String,
-        sort_direction: SortDirection,
+        conditions: Vec<Condition>,
+        sort: Vec<SearchSort>,
     },
     RunSearch,
     SearchFinished {
         generation: u64,
-        result: Result<Vec<SearchRow>, String>,
+        result: Result<SearchPage, String>,
     },
     OpenHit {
         repo_id: String,
@@ -370,15 +356,6 @@ pub(super) struct FileFacts {
     pub original_size_bytes: Option<f64>,
 }
 
-/// 压缩包名单还在时，旁边那一块内部文件提示。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ArchiveFileNotice {
-    /// 扩展名不能在名单旁画出来。里面是文件名。
-    Inline(String),
-    /// 取出或解码失败。里面是原因。
-    Failed(String),
-}
-
 #[derive(Clone, Debug)]
 pub struct InspectState {
     /// 正在看的图片或视频画面：宿主纹理的记号，和还没上传（或离屏直接画）的像素。
@@ -403,6 +380,10 @@ pub struct InspectState {
     local_absolute_path: Option<String>,
     /// 当前音视频预览失败在准备播放源上（在线条目），预览框给「重试」。
     pub(super) media_retry: bool,
+    /// 没有播放器能放正在预览的音视频。
+    pub(super) no_player: bool,
+    /// 光标在备注或链接里。
+    writing: bool,
     baseline: MetadataDraft,
     draft: MetadataDraft,
     conflict_detail: Option<AssetDetail>,
@@ -412,9 +393,8 @@ pub struct InspectState {
     batch_hold: Option<BatchHold>,
     /// 修改历史，见 `inspect/history.rs`。
     pub(super) history: history::History,
-    pub(super) query: String,
-    pub(super) filters: SearchFilters,
-    /// 筛选栏草稿、仓库摘要候选和待打开的命中，见 `inspect_search`。
+    pub(super) criteria: Criteria,
+    /// 仓库摘要候选和待打开的命中，见 `inspect_search`。
     pub(super) search_ui: search::SearchUi,
     pub(super) filter_bar_open: bool,
     pub(super) searching: bool,
@@ -426,29 +406,15 @@ pub struct InspectState {
     effects: Vec<InspectEffect>,
     pending_open: Option<SearchRow>,
     pub(super) tag_menu: bool,
+    /// 从卡片上点了「加标签」的素材：它的详情读回来时打开标签菜单。
+    tag_menu_for: Option<AssetKey>,
     pub(super) palette: Vec<String>,
     pub(super) facts: FileFacts,
     pub(super) shortcuts: Vec<super::inspect_shortcuts::SearchShortcut>,
     timers: tags::LiveTimers,
     deck: bridge::Deck,
-    /// zip/7z 已经读出的条目名。点进下一层只用它，不再打开压缩包。
-    pub(super) archive: Option<bridge::ArchiveCatalog>,
-    /// 压缩包预览当前停在的内部目录。空字符串是根。
-    pub(super) archive_directory: String,
-    /// 单击选中、还没进入的目录。路径从压缩包根算起，和进入时用的是同一套。
-    pub(super) archive_selected: Option<String>,
-    /// 从外到内已经点开的嵌套 zip/7z。最外层磁盘压缩包仍在 [`Self::archive`]。
-    pub(super) archive_nests: Vec<bridge::ArchiveNest>,
-    /// 正在看的包内文件。没有时画当前层名单。
-    pub(super) archive_entry: Option<bridge::ArchiveEntryPreview>,
-    /// 已经发出去、还没回来的包内路径。对不上的结果丢掉。
-    pub(super) archive_request: Option<String>,
-    /// 名单还在、没有在途读取时旁边写的提示。空的时候写「选择内部文件进行预览」。
-    pub(super) archive_notice: Option<ArchiveFileNotice>,
     /// 音频预览的歌词行。空、且不在读取中时舞台写「暂无歌词」。
     pub(super) lyrics: Vec<super::inspect_lyrics::LyricLine>,
-    /// 歌词文件还在读。舞台写「读取歌词...」，晚到的结果按代次丢掉。
-    pub(super) lyrics_pending: bool,
 }
 
 impl Default for InspectState {
@@ -471,6 +437,8 @@ impl Default for InspectState {
             virtual_asset: false,
             local_absolute_path: None,
             media_retry: false,
+            no_player: false,
+            writing: false,
             baseline: MetadataDraft::default(),
             draft: MetadataDraft::default(),
             conflict_detail: None,
@@ -478,8 +446,7 @@ impl Default for InspectState {
             batch_hold: None,
             in_flight: None,
             history: history::History::default(),
-            query: String::new(),
-            filters: SearchFilters::default(),
+            criteria: Criteria::default(),
             search_ui: search::SearchUi::default(),
             filter_bar_open: false,
             searching: false,
@@ -490,20 +457,13 @@ impl Default for InspectState {
             effects: Vec::new(),
             pending_open: None,
             tag_menu: false,
+            tag_menu_for: None,
             palette: Vec::new(),
             facts: FileFacts::default(),
             shortcuts: Vec::new(),
             timers: tags::LiveTimers::default(),
             deck: bridge::Deck::default(),
-            archive: None,
-            archive_directory: String::new(),
-            archive_selected: None,
-            archive_nests: Vec::new(),
-            archive_entry: None,
-            archive_request: None,
-            archive_notice: None,
             lyrics: Vec::new(),
-            lyrics_pending: false,
         }
     }
 }
@@ -534,6 +494,25 @@ impl InspectState {
         self.draft != self.baseline
     }
 
+    /// 有冲突还没处理。
+    pub(super) fn conflicted(&self) -> bool {
+        !self.conflict.is_empty()
+    }
+
+    /// 正在写备注、链接或标签，或者写的还没存好：这时不能自己换到别的文件。
+    pub(super) fn being_edited(&self) -> bool {
+        self.writing || self.dirty() || self.saving || self.tag_menu_open()
+    }
+
+    /// 正在看的文件改了名或换了位置，页面留在它上面。
+    pub(super) fn follow_move(&mut self, path: String) {
+        self.target_path = Some(path);
+        self.local_absolute_path = None;
+        if let (Some(repo_id), Some(asset_id)) = (self.repo_id.clone(), self.asset_id.clone()) {
+            self.queue_refresh_asset(repo_id, asset_id);
+        }
+    }
+
     pub(super) fn can_edit(&self) -> bool {
         self.asset_id.is_some() && !self.virtual_asset && !self.saving && !self.held()
     }
@@ -541,6 +520,18 @@ impl InspectState {
     /// 正在看的素材。
     pub(crate) fn current_asset_id(&self) -> Option<&str> {
         self.asset_id.as_deref()
+    }
+
+    /// 正在看的素材，连同它所在的资源库。
+    pub(crate) fn current_asset(&self) -> Option<AssetKey> {
+        let (repo_id, asset_id) = (self.repo_id.as_ref()?, self.asset_id.as_ref()?);
+        Some(AssetKey::new(repo_id, asset_id))
+    }
+
+    /// 正在看的就是这个资源库的这个素材。
+    fn viewing(&self, asset: &AssetKey) -> bool {
+        self.repo_id.as_ref() == Some(&asset.repo_id)
+            && self.asset_id.as_ref() == Some(&asset.asset_id)
     }
 
     /// 正在看的路径。预览页打开时就是这一条。
@@ -570,16 +561,6 @@ impl InspectState {
         &self.draft.link
     }
 
-    /// 已经读回或保存过的注释。编辑器里还没写回的草稿不在这里。
-    pub(super) fn saved_comment(&self) -> &str {
-        &self.baseline.comment
-    }
-
-    /// 已经读回或保存过的链接。编辑器里还没写回的草稿不在这里。
-    pub(super) fn saved_link(&self) -> &str {
-        &self.baseline.link
-    }
-
     pub(super) fn draft_tags(&self) -> &[String] {
         &self.draft.tags
     }
@@ -602,15 +583,7 @@ impl InspectState {
         self.body = PreviewBody::Empty;
         self.loading = true;
         self.error.clear();
-        self.archive = None;
-        self.archive_directory.clear();
-        self.archive_selected = None;
-        self.archive_nests.clear();
-        self.archive_entry = None;
-        self.archive_request = None;
-        self.archive_notice = None;
         self.lyrics.clear();
-        self.lyrics_pending = false;
         bridge::clear_deck(self);
         self.asset_id = None;
         self.asset_kind = None;
@@ -618,6 +591,8 @@ impl InspectState {
         self.virtual_asset = false;
         self.local_absolute_path = None;
         self.media_retry = false;
+        self.no_player = false;
+        self.writing = false;
         self.facts = FileFacts::default();
     }
 
@@ -640,17 +615,14 @@ impl InspectState {
         self.local_absolute_path = None;
         self.palette.clear();
         self.facts = FileFacts::default();
-        self.archive = None;
-        self.archive_directory.clear();
-        self.archive_selected = None;
-        self.archive_nests.clear();
-        self.archive_entry = None;
-        self.archive_request = None;
-        self.archive_notice = None;
         self.lyrics.clear();
-        self.lyrics_pending = false;
         self.timers.clear_metadata();
         bridge::clear_deck(self);
+    }
+
+    /// 在线条目，没有本机文件可读。
+    pub(super) fn is_virtual(&self) -> bool {
+        self.virtual_asset
     }
 
     /// 素材详情已经对上 `path` 时，返回虚拟标记和本机绝对路径。详情还没回来时是 `None`。
@@ -673,7 +645,7 @@ impl InspectState {
         let sent = self
             .in_flight
             .as_ref()
-            .filter(|flight| self.asset_id.as_deref() == Some(flight.asset_id.as_str()));
+            .filter(|flight| self.viewing(&flight.asset));
         if self.dirty() && sent.is_none_or(|flight| flight.sent != self.draft) {
             eprintln!(
                 "Nana 换选时丢下还没写出的元数据改动：{}",
@@ -692,6 +664,7 @@ impl InspectState {
         match message {
             InspectMessage::SetComment(value) => self.draft.comment = value,
             InspectMessage::SetLink(value) => self.draft.link = value,
+            InspectMessage::Writing(writing) => self.writing = writing,
             InspectMessage::SetRating(rating) => {
                 let rating = rating.clamp(0, 5);
                 self.draft.rating = if self.draft.rating == rating {
@@ -712,8 +685,6 @@ impl InspectState {
             InspectMessage::SaveMetadata => {
                 self.save_metadata();
             }
-            InspectMessage::UndoMetadata => self.step_history(HistoryStep::Undo),
-            InspectMessage::RedoMetadata => self.step_history(HistoryStep::Redo),
             InspectMessage::RestoreRevision(id) => self.step_history(HistoryStep::Restore(id)),
             InspectMessage::ToggleHistory => self.history.open = !self.history.open,
             InspectMessage::AdoptConflict => self.adopt_conflict(),
@@ -762,49 +733,22 @@ impl InspectState {
                 text,
             } => support::note_lyrics(self, path, generation, text),
             InspectMessage::RetryMedia => support::retry_media(self),
-            InspectMessage::TurnPage(delta) => {
-                if !native_preview::turn_archive_pdf(self, delta) {
-                    bridge::turn(self, delta);
-                }
-            }
-            InspectMessage::Orbit { yaw, zoom } => {
-                if !native_preview::orbit_archive_model(self, yaw, zoom) {
-                    bridge::orbit(self, yaw, zoom);
-                }
-            }
-            InspectMessage::SelectArchive(path) => native_preview::select_directory(self, &path),
-            InspectMessage::EnterArchive(path) => native_preview::enter_directory(self, &path),
-            InspectMessage::OpenArchiveFile(path) => native_preview::open_archive_file(self, &path),
-            InspectMessage::ArchiveEntryLoaded {
-                path,
-                entry,
-                through,
-                generation,
-                result,
-            } => {
-                native_preview::note_archive_entry(self, path, entry, through, generation, result);
-            }
+            InspectMessage::ReplayMedia => support::replay_media(self),
+            InspectMessage::TurnPage(delta) => bridge::turn(self, delta),
+            InspectMessage::Orbit { yaw, zoom } => bridge::orbit(self, yaw, zoom),
             // 播放归播放器管，由 `bridge::apply` 交过去；预览状态本身不变。
             InspectMessage::Autoplay { .. } => {}
-            message @ (InspectMessage::SetQuery(_)
-            | InspectMessage::ToggleFilterBar
-            | InspectMessage::PressFilter
-            | InspectMessage::CloseFilterBar
-            | InspectMessage::ToggleFilter { .. }
-            | InspectMessage::ToggleFacet { .. }
+            message @ (InspectMessage::ToggleFilterBar
+            | InspectMessage::ToggleValue { .. }
+            | InspectMessage::SetSort(_)
             | InspectMessage::ToggleFacetValues(_)
-            | InspectMessage::ToggleMoreFilters
             | InspectMessage::FacetsLoaded { .. }
             | InspectMessage::RetryFacets
             | InspectMessage::ShowMoreHits
             | InspectMessage::SetMinimumRating(_)
-            | InspectMessage::SetMetadataInput { .. }
-            | InspectMessage::SubmitMetadataInput(_)
-            | InspectMessage::SetAdvanced { .. }
-            | InspectMessage::SetSortDirection(_)
-            | InspectMessage::ApplyAdvanced
             | InspectMessage::ClearFilters
             | InspectMessage::ApplyShortcut { .. }
+            | InspectMessage::SearchColor(_)
             | InspectMessage::RunSearch
             | InspectMessage::SearchFinished { .. }
             | InspectMessage::OpenHit { .. }) => self.reduce_search(active_repo, message),
@@ -857,7 +801,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: InspectMessage) {
             model.request_entry_access(&repo, &path);
         }
     }
-    // 标签变了：静默重读仓库摘要，侧栏计数、筛选栏和标签菜单的候选跟着换（摘要里这项素材换成新的）。
+    // 标签变了：静默重读仓库摘要，侧栏计数、更多条件和标签菜单的候选跟着换（摘要里这项素材换成新的）。
     // 文件行上的元数据和索引标签由文件表面就地换（`shell/files/reduce.rs`）。
     if let Some(repo_id) = retagged
         .filter(|repo_id| model.workspace.active_repo_id.as_deref() == Some(repo_id.as_str()))
@@ -872,24 +816,8 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: InspectMessage) {
 }
 
 pub(super) mod support;
+pub(in crate::shell) use support::classify;
 pub use support::prepare_text;
-
-/// 包内文件读完以后的消息。类型留在这个模块里，派发侧不用单独点开预览结构。
-pub(crate) fn archive_entry_loaded(
-    path: String,
-    entry: String,
-    through: Vec<String>,
-    generation: u64,
-    result: Result<bridge::ArchiveEntryPreview, String>,
-) -> InspectMessage {
-    InspectMessage::ArchiveEntryLoaded {
-        path,
-        entry,
-        through,
-        generation,
-        result,
-    }
-}
 
 #[cfg(test)]
 mod tests;

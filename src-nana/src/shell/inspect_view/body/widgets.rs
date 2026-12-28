@@ -37,6 +37,11 @@ pub(super) fn pixel_image(pixels: &Pixels, cover: bool, key: &'static str) -> An
     frame_pixels(pixels, cover, key, false)
 }
 
+/// 舞台上的图。透明的地方露出舞台，和宿主纹理一样。
+pub(super) fn stage_image(pixels: &Pixels, key: &'static str) -> AnyView {
+    painted_pixels(pixels, false, key, Stack::fill_column(0.0))
+}
+
 /// 宿主纹理槽上的视频画面，和文件预览的 `inspect-video` 同一棵。底是主题的媒体遮罩色，适应或填充跟 `cover`。
 pub(in super::super) fn host_video(cover: bool) -> AnyView {
     let fit = if cover {
@@ -62,6 +67,15 @@ pub(super) fn frame_pixels(
     key: &'static str,
     video: bool,
 ) -> AnyView {
+    let stack = if video {
+        Stack::fill_column(0.0).painter(super::super::preview_paint::MediaBackdrop)
+    } else {
+        Stack::fill_column(0.0).surface(SemanticColorRole::Background)
+    };
+    painted_pixels(pixels, cover, key, stack)
+}
+
+fn painted_pixels(pixels: &Pixels, cover: bool, key: &'static str, stack: Stack) -> AnyView {
     let Some(url) =
         super::super::super::inspect::rgba_png_data_url(pixels.width, pixels.height, pixels.rgba())
     else {
@@ -80,11 +94,6 @@ pub(super) fn frame_pixels(
         position: nana_ui_core::BackgroundPosition::center(),
         repeat: nana_ui_core::BackgroundRepeat::NoRepeat,
         sampling: nana_ui_core::ImageSampling::Resample,
-    };
-    let stack = if video {
-        Stack::fill_column(0.0).painter(super::super::preview_paint::MediaBackdrop)
-    } else {
-        Stack::fill_column(0.0).surface(SemanticColorRole::Background)
     };
     widget(stack.with_layout(|layout| {
         layout.paint.content_image = Some(image);

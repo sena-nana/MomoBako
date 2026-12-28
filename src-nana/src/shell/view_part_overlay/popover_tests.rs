@@ -16,18 +16,14 @@ use crate::shell::{
 };
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 和弹层无关的消息：播放音量和标题栏搜索。
 fn unrelated() -> Vec<ShellMessage> {
     vec![
         ShellMessage::Player(PlayerMessage::SetVolume(0.4)),
-        ShellMessage::Inspect(InspectMessage::SetQuery("封面".into())),
+        ShellMessage::Inspect(InspectMessage::ToggleFacetValues("封面".into())),
     ]
 }
 
@@ -440,6 +436,7 @@ fn repository_switcher_adds_rows_without_rebuilding_the_rest() {
         .workspace
         .repositories
         .push(WorkspaceRepository {
+            synced: false,
             repo_id: "second".into(),
             name: "第二个资源库".into(),
             path: "D:/second".into(),
@@ -450,6 +447,7 @@ fn repository_switcher_adds_rows_without_rebuilding_the_rest() {
             cache_status: String::new(),
             cache_path: None,
             login_expired: false,
+            library: None,
             logged_out: false,
         });
     changed(&mut harness);

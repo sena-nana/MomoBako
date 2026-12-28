@@ -30,23 +30,33 @@
   ],
   "requires": [],
   "optional": [
+    "momobako.reader.comic",
     "momobako.parser.archive",
     "momobako.parser.image"
   ],
   "contributes": {
+    "ui": {
+      "version": 1,
+      "items": [
+        { "id": "manga-inspector", "slot": "inspector", "kinds": ["manga"], "entry": "ui/inspector.vue", "label": "漫画信息" }
+      ]
+    },
     "libraryKind": {
       "id": "manga",
       "label": "漫画",
+      "unit": "本",
       "match": [
         { "extensions": ["cbz", "cbr", "cb7", "cbt"] },
-        { "extensions": ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg", "ico", "raw", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst", "pdf", "epub"], "fields": ["chapterNumber", "chapterTitle", "readingDirection"] }
+        { "extensions": ["jpg", "jpeg", "png", "apng", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg", "ico", "raw", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "gz", "bz2", "xz", "zst", "pdf", "epub"], "fields": ["chapterNumber", "chapterTitle", "readingDirection"] },
+        { "extensions": ["zip", "7z", "rar", "tar"], "fields": ["pageCount", "volumeNumber", "chapterNumber", "chapterTitle", "readingDirection"] }
       ],
-      "group": { "label": "漫画", "by": ["title", "volumeNumber"], "title": "title", "subtitle": "volumeNumber", "memberTitle": "chapterTitle", "order": ["chapterNumber"], "unit": "话" },
+      "group": { "label": "漫画", "by": ["title"], "title": "title", "subtitle": "author", "memberTitle": "chapterTitle", "order": ["volumeNumber", "chapterNumber"], "unit": ["卷", "话"] },
       "fields": [
         "title",
         "originalTitle",
         "author",
         "publisher",
+        "scanlationGroup",
         "series",
         "volumeNumber",
         "chapterNumber",
@@ -63,7 +73,7 @@
         "progressStatus"
       ],
       "sortFields": [
-        "series",
+        "title",
         "volumeNumber",
         "chapterNumber",
         "releaseDate"
@@ -73,8 +83,9 @@
           "id": "series",
           "label": "系列",
           "groupBy": [
-            "series"
+            "title"
           ],
+          "unit": "套系列",
           "subtitle": [
             "author"
           ],
@@ -90,12 +101,14 @@
           "groupBy": [
             "author"
           ],
+          "unit": "位作者",
           "subtitle": [
             "publisher"
           ],
           "itemSort": [
-            "series",
-            "volumeNumber"
+            "title",
+            "volumeNumber",
+            "chapterNumber"
           ],
           "layout": "cards"
         },
@@ -112,7 +125,7 @@
           "id": "missingMetadata",
           "label": "缺信息",
           "groupBy": [
-            "series"
+            "title"
           ],
           "missing": true,
           "layout": "list"
@@ -121,13 +134,13 @@
       "organizeTemplates": [
         {
           "id": "seriesChapter",
-          "label": "漫画：系列 / 章节",
-          "template": "漫画/{series}/{chapterNumber} {chapterTitle}"
+          "label": "漫画：作品 / 话",
+          "template": "漫画/{title}/{chapterNumber} {chapterTitle}"
         },
         {
           "id": "authorSeriesVolume",
-          "label": "漫画：作者 / 系列 / 卷",
-          "template": "漫画/{author}/{series}/{volumeNumber} {title}"
+          "label": "漫画：作者 / 作品 / 卷",
+          "template": "漫画/{author}/{title}/{title} 第{volumeNumber}卷"
         }
       ],
       "preview": [

@@ -102,7 +102,9 @@ fn a_failed_later_page_keeps_the_rows_and_can_be_retried() {
     refresh(&mut model);
     let mut later = None;
     while later.is_none() {
-        for effect in model.library_views.take_effects() {
+        let effects = model.library_views.take_effects();
+        assert!(!effects.is_empty(), "没有再要第二页");
+        for effect in effects {
             if matches!(
                 &effect,
                 LibraryViewEffect::Entries {
@@ -219,6 +221,10 @@ fn patched_cards_match_a_fresh_mount() {
         if list {
             model.files.display_mode = crate::shell::files::DisplayMode::List;
         }
+        // 先选一张，详情已经在右边：列表中途变窄时，量过的月份标题会留着高度，新挂的还只有估计值。
+        model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(
+            shots[0].path.clone(),
+        )));
         let mut harness = ShellHarness::mount(model);
         for index in [1, 3] {
             harness.apply(ShellMessage::Files(FilesMessage::ActivateRow(

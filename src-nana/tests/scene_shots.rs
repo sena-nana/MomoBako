@@ -7,6 +7,8 @@
 //!   cargo test -p momobako-nana --test scene_shots -- --nocapture
 //! ```
 //!
+//! 再给 `NANA_HOVER=x,y` 时，截图前把指针停在那里。
+//!
 //! 输出到 `src-nana/target/nana-scene-shots/<场景>-<主题>-<宽>x<高>.png`，旁边的
 //! `.nodes.txt` 列出每个语义节点的角色、名称和布局盒，方便量尺寸。没给场景名时不出图。
 
@@ -14,15 +16,16 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use momobako_nana::acceptance_document_for_model;
 use momobako_nana::appearance::{self, Appearance};
 use momobako_nana::shell::{
-    ShellMessage, ShellPage, ShellViewModel, acceptance_gap_models, mount_shell,
+    ShellMessage, ShellPage, ShellViewModel, acceptance_answer_books, acceptance_gap_models,
+    mount_shell,
 };
+use momobako_nana::{AcceptanceModelHost, acceptance_document_for_model, acceptance_presented};
 use nana_ui_devtools::agent::{AgentSession, RuntimeAgentSession, protocol::ThemeName};
-use nana_ui_devtools::offscreen;
+use nana_ui_devtools::offscreen::{self, Size};
 
-const PAGES: [(&str, ShellPage); 15] = [
+const PAGES: [(&str, ShellPage); 16] = [
     ("loading", ShellPage::Loading),
     ("empty-repository", ShellPage::EmptyRepository),
     ("error", ShellPage::Error),
@@ -37,6 +40,7 @@ const PAGES: [(&str, ShellPage); 15] = [
     ("unsaved-edit", ShellPage::UnsavedEdit),
     ("settings", ShellPage::Settings),
     ("settings-error", ShellPage::SettingsError),
+    ("keys", ShellPage::Keys),
     ("logs", ShellPage::Logs),
 ];
 
@@ -95,6 +99,7 @@ fn shoot(
 ) {
     let appearance = Appearance::for_mode(&model, mode_of(theme));
     model.set_viewport_width(width as f32);
+    acceptance_answer_books(&mut model, theme == ThemeName::Dark);
     let document = acceptance_document_for_model(model.clone()).expect("文档");
     let mut session = RuntimeAgentSession::new(document, width, height).expect("会话");
     session.set_theme(theme).expect("主题");
@@ -103,11 +108,30 @@ fn shoot(
         "外观安装失败"
     );
     session.flush().expect("布局");
-    if !settle_feedback(&mut session, &mut model) {
+    if !settle_feedback(&mut session, &mut model, theme == ThemeName::Dark) {
         eprintln!("{stem}：尺寸回报四轮后还没停，视图可能在反复重建");
     }
-    settle_dialogs(&mut session);
-    write_png(&mut session, &dir.join(format!("{stem}.png")));
+    settle_motion(&mut session);
+    if acceptance_presented(session.document_mut(), &model) {
+        session.flush().expect("滚到位以后的布局");
+    }
+    if let Ok(point) = std::env::var("NANA_HOVER") {
+        let (x, y) = point.split_once(',').expect("NANA_HOVER 写成 x,y");
+        let (x, y) = (x.trim().parse(), y.trim().parse());
+        session
+            .hover_xy(x.expect("横坐标"), y.expect("纵坐标"))
+            .expect("悬停");
+        session.flush().expect("悬停后的布局");
+    }
+    let mut host = AcceptanceModelHost::default();
+    let mut painter = offscreen::OffscreenSnapshots::new().expect("显卡");
+    host.draw(&model, &painter.gpu, session.host_textures());
+    write_png(
+        &mut session,
+        &mut painter,
+        &dir.join(format!("{stem}.png")),
+        Size::new(width, height),
+    );
     let nodes = session
         .accessibility_dump()
         .into_iter()
@@ -132,9 +156,28 @@ fn shoot(
 
 /// 写出截图。别的进程同时占着显卡时偶尔读不回像素、写出空文件：重新布局再截，三次都空就失败，
 /// 不让空图混进对照。
-fn write_png(session: &mut RuntimeAgentSession, path: &std::path::Path) {
+fn write_png(
+    session: &mut RuntimeAgentSession,
+    painter: &mut offscreen::OffscreenSnapshots,
+    path: &std::path::Path,
+    size: Size<u32>,
+) {
     for attempt in 1..=3 {
-        session.screenshot_png(path.to_path_buf()).expect("截图");
+        // 3D 模型的纹理只在画它的那台设备上有，所以整张图也用同一台画。
+        let clear = session.clear_color();
+        let scene = session.document_mut().scene().clone();
+        let renderers = painter.default_gpu_renderers();
+        let pixels = painter
+            .paint_layers_scaled(
+                &[(&scene, true)],
+                size,
+                1.0,
+                clear,
+                Some(session.host_textures()),
+                Some(&renderers),
+            )
+            .expect("截图");
+        offscreen::write_painter_png(path, size, &pixels).expect("写截图");
         if fs::metadata(path).is_ok_and(|meta| meta.len() > 0) {
             return;
         }
@@ -146,7 +189,11 @@ fn write_png(session: &mut RuntimeAgentSession, path: &std::path::Path) {
 
 /// 视图量到自己的尺寸后发给程序的消息（播放条宽、文件列表宽）在真窗口里下一帧就归约、重排；
 /// 离屏会话没有程序循环，这里照样归约、同步几轮，截到的是稳定以后的画面。回报停下来时返回真。
-fn settle_feedback(session: &mut RuntimeAgentSession, model: &mut ShellViewModel) -> bool {
+fn settle_feedback(
+    session: &mut RuntimeAgentSession,
+    model: &mut ShellViewModel,
+    dark: bool,
+) -> bool {
     for _ in 0..4 {
         let queued = session.document_mut().context_mut().take_program_messages();
         if queued.is_empty() {
@@ -155,6 +202,7 @@ fn settle_feedback(session: &mut RuntimeAgentSession, model: &mut ShellViewModel
         for message in queued {
             model.reduce(*message.downcast::<ShellMessage>().expect("壳层消息"));
         }
+        acceptance_answer_books(model, dark);
         mount_shell(session.document_mut(), model).expect("同步");
         session.flush().expect("回报后的布局");
     }
@@ -165,14 +213,9 @@ fn settle_feedback(session: &mut RuntimeAgentSession, model: &mut ShellViewModel
         .is_empty()
 }
 
-/// 框架激活的对话框开着时，把它的进场动效走完再截图。离屏会话没有帧时钟，不推进就截到透明度
-/// 为 0 的对话框；没有激活的浮层时什么也不做，别的场景的像素不受影响。
-fn settle_dialogs(session: &mut RuntimeAgentSession) {
-    let document_id = session.document().document();
+/// 把对话框和弹层的进场动效走完再截图。离屏会话没有帧时钟，不推进就截到透明度为 0 的浮层。
+fn settle_motion(session: &mut RuntimeAgentSession) {
     let context = session.document_mut().context_mut();
-    if context.active_runtime_overlay(document_id).is_none() {
-        return;
-    }
     for _ in 0..64 {
         let Some(deadline) = context.next_animation_deadline() else {
             break;

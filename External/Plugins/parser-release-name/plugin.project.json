@@ -1,0 +1,8 @@
+{
+  "pluginId": "momobako.parser.release-name",
+  "build": {
+    "type": "cargo-native",
+    "sourceDir": "src",
+    "outputDir": ".dist/parser-release-name"
+  }
+}

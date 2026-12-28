@@ -12,18 +12,7 @@ pub(super) fn load_snapshot(
 
     let repo = state.load_repository_record(repo_id)?;
     let repo_root = PathBuf::from(&repo.summary.path);
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
-    let asset_count: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM assets WHERE status != 'deleted'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(db_error)?;
+    let connection = state.open_repository_connection(&repo)?;
     let trash_count: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM assets WHERE status = 'deleted'",
@@ -33,16 +22,18 @@ pub(super) fn load_snapshot(
         .map_err(db_error)?;
 
     let thumbnail_root = state.repository_thumbnail_root(&repo)?;
-    let folders = load_folder_summaries(&connection, repo_id).map_err(db_error)?;
+    let folders = load_folder_summaries(&connection, &repo.library).map_err(db_error)?;
     let assets = normalize_asset_summaries(
         &connection,
         &repo,
         &thumbnail_root,
-        load_assets(&connection, repo_id).map_err(db_error)?,
+        marked_assets(&connection, &repo.library, &AssetKinds::load(state)).map_err(db_error)?,
     )?;
-    let quick_access = load_repository_shortcuts(&connection, repo_id).map_err(db_error)?;
-    let tag_groups = load_repository_tag_groups(&connection, repo_id).map_err(db_error)?;
-    let playlists = load_playlists(&connection, repo_id).map_err(db_error)?;
+    let listed = assets.iter().filter(|asset| !asset.within_work).count();
+    let asset_count = i64::try_from(listed).unwrap_or(i64::MAX);
+    let quick_access = load_repository_shortcuts(&connection, &repo.library).map_err(db_error)?;
+    let tag_groups = load_repository_tag_groups(&connection, &repo.library).map_err(db_error)?;
+    let playlists = load_playlists(&connection, &repo.library).map_err(db_error)?;
     let metadata_fields = load_metadata_fields(&connection).map_err(db_error)?;
     let recent_revision_count: i64 = connection
         .query_row("SELECT COUNT(*) FROM revisions", [], |row| row.get(0))
@@ -73,13 +64,15 @@ pub(super) fn load_asset_detail(
 ) -> Result<AssetDetail, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
-    load_asset_detail_from_connection(&connection, repo_id, asset_id, &AssetKinds::load(state))
-        .map_err(db_error)
+    let connection = state.open_repository_connection(&repo)?;
+    load_asset_detail_from_connection(
+        &connection,
+        &repo.library,
+        asset_id,
+        &AssetKinds::load(state),
+        &state.session_id,
+    )
+    .map_err(db_error)
 }
 
 pub(super) fn list_group_members(
@@ -89,14 +82,27 @@ pub(super) fn list_group_members(
 ) -> Result<Option<AssetGroupMembers>, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
-    AssetKinds::load(state)
-        .group_members(&connection, repo_id, asset_id)
-        .map_err(db_error)
+    let connection = state.open_repository_connection(&repo)?;
+    let mut found = AssetKinds::load(state)
+        .group_members(&connection, &repo.library, asset_id)
+        .map_err(db_error)?;
+    if let Some(group) = &mut found {
+        let paths = group
+            .members
+            .iter()
+            .map(|member| member.path.clone())
+            .collect::<Vec<_>>();
+        // 缩略图读不出来不影响列出成员。
+        match file_thumbnails(state, &repo, &connection, &paths) {
+            Ok(mut thumbnails) => {
+                for member in &mut group.members {
+                    member.thumbnail_path = thumbnails.remove(&member.path).map(|(path, _)| path);
+                }
+            }
+            Err(error) => eprintln!("读取同组素材的缩略图失败：{asset_id}：{error}"),
+        }
+    }
+    Ok(found)
 }
 
 pub(super) fn read_file(
@@ -125,13 +131,57 @@ pub(super) fn resolve_file_path(
     let repo_root = PathBuf::from(&repo.summary.path);
     let file_path = resolve_repository_relative_path(&repo_root, &entry_path)?;
     if !file_path.exists() {
-        return Err(format!("file not found: {entry_path}"));
+        return Err(file_gone(&repo, &entry_path, &file_path));
     }
     if !file_path.is_file() {
         return Err(format!("path is not a file: {entry_path}"));
     }
 
     Ok(file_path)
+}
+
+/// 这几个路径上各是哪个素材。
+pub(super) fn asset_ids_at(
+    state: &RepositoryState,
+    repo_id: &str,
+    paths: &[String],
+) -> Result<BTreeMap<String, String>, String> {
+    state.ensure_initialized()?;
+    let repo = state.load_repository_record(repo_id)?;
+    let connection = state.open_repository_connection(&repo)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'",
+        )
+        .map_err(db_error)?;
+    let mut known = BTreeMap::new();
+    for path in paths {
+        let found = statement
+            .query_row(params![repo.library, path], |row| row.get(0))
+            .optional()
+            .map_err(db_error)?;
+        if let Some(asset_id) = found {
+            known.insert(path.clone(), asset_id);
+        }
+    }
+    Ok(known)
+}
+
+/// 要打开的文件已经不在磁盘上：给界面看的说明，完整路径记进日志。
+fn file_gone(repo: &RepositoryRecord, entry_path: &str, file: &Path) -> String {
+    crate::app_log!(
+        "warn",
+        "repository.query",
+        "openedFileGone",
+        "要打开的文件已经不在磁盘上。",
+        serde_json::json!({
+            "repoId": repo.summary.repo_id,
+            "path": entry_path,
+            "file": file.to_string_lossy(),
+        })
+    );
+    let name = operation::entry_name(entry_path);
+    format!("文件「{name}」已经不在这个位置了，可能被移动或删除了。")
 }
 
 pub(super) fn prepare_preview_file_source(
@@ -149,23 +199,40 @@ pub(super) fn prepare_preview_file_source(
     }
 
     let entry_path = normalize_entry_path(&request.path)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let repo_root = PathBuf::from(&repo.summary.path);
     let file_path = resolve_repository_relative_path(&repo_root, &entry_path)?;
     if !file_path.exists() {
-        return Err(format!("file not found: {entry_path}"));
+        return Err(file_gone(&repo, &entry_path, &file_path));
     }
     if !file_path.is_file() {
         return Err(format!("path is not a file: {entry_path}"));
     }
-    record_entry_access_in_connection(&connection, &request.repo_id, &entry_path)
-        .map_err(db_error)?;
+    record_entry_access_in_connection(&connection, &repo.library, &entry_path).map_err(db_error)?;
 
-    let metadata = fs::metadata(&file_path).map_err(io_error)?;
+    preview_source_of(&repo, request.repo_id, entry_path, &file_path)
+}
+
+/// 压缩包里取出来的文件 `file` 的预览来源，`request.path` 带着 `//`。访问记在最外面的包上。
+pub(super) fn prepare_archive_preview(
+    state: &RepositoryState,
+    request: FileReadRequest,
+    file: &Path,
+) -> Result<FilePreviewSourceResponse, String> {
+    let repo = state.load_repository_record(&request.repo_id)?;
+    let connection = state.open_repository_connection(&repo)?;
+    let outer = normalize_entry_path(outer_archive(&request.path))?;
+    record_entry_access_in_connection(&connection, &repo.library, &outer).map_err(db_error)?;
+    preview_source_of(&repo, request.repo_id, request.path, file)
+}
+
+fn preview_source_of(
+    repo: &RepositoryRecord,
+    repo_id: String,
+    entry_path: String,
+    file_path: &Path,
+) -> Result<FilePreviewSourceResponse, String> {
+    let metadata = fs::metadata(file_path).map_err(io_error)?;
     let modified_at = metadata
         .modified()
         .ok()
@@ -186,7 +253,7 @@ pub(super) fn prepare_preview_file_source(
     );
 
     Ok(FilePreviewSourceResponse {
-        repo_id: request.repo_id,
+        repo_id,
         path: entry_path,
         token,
         local_path: Some(file_path.to_string_lossy().to_string()),
@@ -203,13 +270,9 @@ pub(super) fn record_entry_access(
     state.ensure_initialized()?;
 
     let repo = state.load_repository_record(&request.repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let entry_path = normalize_entry_path(&request.path)?;
-    let recorded_at = record_entry_access_in_connection(&connection, &request.repo_id, &entry_path)
+    let recorded_at = record_entry_access_in_connection(&connection, &repo.library, &entry_path)
         .map_err(db_error)?;
 
     Ok(EntryAccessRecordResponse {
@@ -226,21 +289,9 @@ pub(super) fn clear_recent_access_history(
     state.ensure_initialized()?;
 
     let repo = state.load_repository_record(&request.repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
-    let cleared_count = connection
-        .execute(
-            r#"
-            UPDATE assets
-            SET last_accessed_at = NULL
-            WHERE repo_id = ?1 AND last_accessed_at IS NOT NULL
-            "#,
-            [&request.repo_id],
-        )
-        .map_err(db_error)?;
+    let connection = state.open_repository_connection(&repo)?;
+    let cleared_count =
+        asset_store::clear_asset_access(&connection, &repo.library).map_err(db_error)?;
 
     Ok(RecentAccessHistoryClearResponse {
         repo_id: request.repo_id,
@@ -256,154 +307,89 @@ pub(super) fn prepare_entry_playback_source_with_progress(
     state.prepare_entry_playback_source_internal(request, Some(emit))
 }
 
+/// 在一个或全部资源库里找。先列清单数出总数，只读要给的那一段的内容。
 pub(super) fn search_assets(
     state: &RepositoryState,
     request: SearchRequest,
 ) -> Result<SearchResponse, String> {
     state.ensure_initialized()?;
 
-    let normalized_query = request.query.trim().to_lowercase();
-    if normalized_query.is_empty()
-        && request.tag.is_none()
-        && request
-            .tags
-            .as_ref()
-            .map(|items| items.iter().all(|item| item.trim().is_empty()))
-            .unwrap_or(true)
-        && request.metadata_key.is_none()
-        && request
-            .exclude_query
-            .as_ref()
-            .map(|item| item.trim().is_empty())
-            .unwrap_or(true)
-        && request
-            .exclude_path_prefixes
-            .as_ref()
-            .map(|items| items.iter().all(|item| item.trim().is_empty()))
-            .unwrap_or(true)
-        && request
-            .exclude_tags
-            .as_ref()
-            .map(|items| items.iter().all(|item| item.trim().is_empty()))
-            .unwrap_or(true)
-        && request
-            .exclude_formats
-            .as_ref()
-            .map(|items| items.iter().all(|item| item.trim().is_empty()))
-            .unwrap_or(true)
-        && request
-            .exclude_metadata_filters
-            .as_ref()
-            .map(|items| {
-                items
-                    .iter()
-                    .all(|item| item.key.trim().is_empty() || item.value.trim().is_empty())
-            })
-            .unwrap_or(true)
-        && request
-            .exclude_number_filters
-            .as_ref()
-            .map(|items| {
-                items.iter().all(|item| {
-                    item.key.trim().is_empty() || (item.min.is_none() && item.max.is_none())
-                })
-            })
-            .unwrap_or(true)
-        && request
-            .exclude_date_filters
-            .as_ref()
-            .map(|items| {
-                items.iter().all(|item| {
-                    item.key.trim().is_empty() || (item.from.is_none() && item.to.is_none())
-                })
-            })
-            .unwrap_or(true)
-        && request
-            .metadata_filters
-            .as_ref()
-            .map(|items| {
-                items
-                    .iter()
-                    .all(|item| item.key.trim().is_empty() || item.value.trim().is_empty())
-            })
-            .unwrap_or(true)
-        && request
-            .formats
-            .as_ref()
-            .map(|items| items.iter().all(|item| item.trim().is_empty()))
-            .unwrap_or(true)
-        && active_kinds(request.asset_kinds.as_ref()).is_none()
-        && active_kinds(request.exclude_asset_kinds.as_ref()).is_none()
-        && request.min_rating.is_none()
-        && field_values::normalize_facet_filters(request.facet_filters.clone()).is_none()
-    {
-        return Ok(SearchResponse {
-            query: request.query,
-            results: Vec::new(),
-        });
+    let query = request.query;
+    let mut response = SearchResponse {
+        unread: Vec::new(),
+        total: 0,
+        kind: None,
+        seed: request.seed,
+        results: Vec::new(),
+    };
+    if query.is_empty() {
+        return Ok(response);
     }
-
-    let repositories = state.load_repository_records()?;
-    let kinds = AssetKinds::load(state);
-    let mut results = Vec::new();
-
-    for repo in repositories {
-        if let Some(filter_repo_id) = &request.repo_id {
-            if &repo.summary.repo_id != filter_repo_id {
-                continue;
-            }
+    response.unread = unread_conditions(&query.condition);
+    let assets = AssetKinds::load(state);
+    let mut seen = HashSet::new();
+    let mut skip = request.offset;
+    let mut left = request.limit.unwrap_or(usize::MAX);
+    for repo in state.load_repository_records()? {
+        let repo_id = &repo.summary.repo_id;
+        if request.repo_id.as_ref().is_some_and(|only| only != repo_id) {
+            continue;
         }
-        let connection = state.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
+        let connection = state.open_repository_connection(&repo)?;
+        let list = entry_list::list_entries(&connection, &repo, &assets, &query, response.seed)?;
+        response.seed = list.seed;
+        drop(connection);
+        response.total += list.total;
+        let kind_of = |row: &EntryRow| row.kind.map(|kind| list.kinds[kind].clone());
+        seen.extend(list.rows.iter().map(kind_of));
+        let shown = list.rows.iter().skip(skip).take(left).collect::<Vec<_>>();
+        skip = skip.saturating_sub(list.rows.len());
+        left -= shown.len();
+        if shown.is_empty() {
+            continue;
+        }
+        let page = entry_list::load_entries(
+            state,
+            EntryPageRequest {
+                repo_id: repo_id.clone(),
+                folder: list.folder.clone(),
+                asset_ids: shown.iter().map(|row| row.asset_id.clone()).collect(),
+            },
         )?;
-        let mut repo_results = search_repository_assets(
-            &connection,
-            &repo.summary,
-            &normalized_query,
-            &request,
-            &kinds,
-        )
-        .map_err(db_error)?;
-        apply_custom_covers(state, &connection, &repo, &mut repo_results)?;
-        results.extend(repo_results);
-    }
-
-    Ok(SearchResponse {
-        query: request.query,
-        results,
-    })
-}
-
-/// 有自定义缩略图的命中换成自定义的那张。路径分批查，不撞 SQLite 的参数个数上限。
-fn apply_custom_covers(
-    state: &RepositoryState,
-    connection: &Connection,
-    repo: &RepositoryRecord,
-    hits: &mut [SearchHit],
-) -> Result<(), String> {
-    const BATCH: usize = 400;
-    let thumbnail_root = state.repository_thumbnail_root(repo)?;
-    for batch in hits.chunks_mut(BATCH) {
-        let entries = batch
+        let groups = shown
             .iter()
-            .map(|hit| (hit.path.clone(), "file".to_string()))
-            .collect::<Vec<_>>();
-        let custom = normalize_entry_thumbnail_map(
-            connection,
-            repo,
-            &thumbnail_root,
-            load_entry_thumbnail_map_for_paths(connection, &repo.summary.repo_id, &entries)
-                .map_err(db_error)?,
-        )?;
-        for (hit, entry) in batch.iter_mut().zip(&entries) {
-            if let Some(thumbnail) = custom.get(entry) {
-                hit.thumbnail_path = Some(thumbnail.path.clone());
-            }
-        }
+            .filter_map(|row| Some((row.asset_id.as_str(), list.group_of(row)?)))
+            .collect::<HashMap<_, _>>();
+        response
+            .results
+            .extend(page.entries.into_iter().map(|entry| {
+                let asset_id = entry.asset_id.unwrap_or_default();
+                SearchHit {
+                    repo_id: repo_id.clone(),
+                    repo_name: repo.summary.name.clone(),
+                    asset_kind: entry.asset_kind,
+                    asset_group: groups.get(asset_id.as_str()).cloned(),
+                    work_folder: entry.work_folder,
+                    path: entry.path,
+                    filename: entry.name,
+                    status: entry.status.unwrap_or_default(),
+                    tags: entry.tags,
+                    metadata: entry.metadata,
+                    is_virtual: entry.is_virtual,
+                    provider_id: entry.provider_id,
+                    provider_item_id: entry.provider_item_id,
+                    source_payload: entry.source_payload,
+                    local_absolute_path: entry.local_absolute_path,
+                    thumbnail_path: entry.thumbnail_path,
+                    asset_id,
+                }
+            }));
     }
-    Ok(())
+    response.kind = match seen.len() {
+        1 => seen.into_iter().next().flatten(),
+        _ => None,
+    };
+    Ok(response)
 }
 
 pub(super) fn update_asset_metadata(
@@ -412,15 +398,11 @@ pub(super) fn update_asset_metadata(
 ) -> Result<MetadataUpdateResponse, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let current_version: i64 = connection
         .query_row(
             "SELECT version FROM assets WHERE repo_id = ?1 AND asset_id = ?2",
-            params![request.repo_id, request.asset_id],
+            params![repo.library, request.asset_id],
             |row| row.get(0),
         )
         .optional()
@@ -430,9 +412,10 @@ pub(super) fn update_asset_metadata(
     if current_version != request.expected_version {
         let asset = load_asset_detail_from_connection(
             &connection,
-            &request.repo_id,
+            &repo.library,
             &request.asset_id,
             &AssetKinds::load(state),
+            &state.session_id,
         )
         .map_err(db_error)?;
         return Ok(MetadataUpdateResponse {
@@ -442,29 +425,45 @@ pub(super) fn update_asset_metadata(
     }
 
     let source = request.source.unwrap_or_else(|| "desktop".to_string());
-    revision::change_metadata(
+    let name = revision::asset_name(state, &request.repo_id, &request.asset_id)?;
+    let field = edited_field(&request.metadata);
+    let mut operation = Operation::begin(
         state,
-        &repo,
-        &mut connection,
-        &request.asset_id,
-        &source,
-        |tx| {
-            update_metadata_for_asset_in_transaction(
-                tx,
-                &request.repo_id,
-                &request.asset_id,
-                &request.metadata,
-                &source,
-            )
-            .map_err(db_error)
-        },
+        &request.repo_id,
+        state.desktop_origin(),
+        OperationKind::Metadata,
+        move |_| format!("改了「{name}」的{field}"),
     )?;
+    operation.change_metadata(&request.asset_id, &source, |tx| {
+        update_metadata_for_asset_in_transaction(
+            tx,
+            &repo.library,
+            &request.asset_id,
+            &request.metadata,
+            &source,
+        )
+        .map_err(db_error)
+    })?;
+    operation.finish(None)?;
     let asset = state.load_asset_detail(&request.repo_id, &request.asset_id)?;
 
     Ok(MetadataUpdateResponse {
         outcome: "success".to_string(),
         asset,
     })
+}
+
+/// 只改了一个常见字段时说出是哪个，否则统称信息。
+fn edited_field(metadata: &BTreeMap<String, serde_json::Value>) -> &'static str {
+    match metadata.keys().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["title"] => "标题",
+        ["rating"] => "评分",
+        ["comment"] => "备注",
+        ["tagGroups"] => "标签",
+        ["link"] => "链接",
+        ["favorite"] => "收藏",
+        _ => "信息",
+    }
 }
 
 impl RepositoryState {
@@ -480,7 +479,7 @@ impl RepositoryState {
         emit_entry_playback_progress(
             &mut emit,
             "resolve",
-            &request.repo_id,
+            &repo.summary.repo_id,
             &entry_path,
             8,
             "解析媒体条目",
@@ -488,19 +487,15 @@ impl RepositoryState {
             None,
             None,
         )?;
-        let connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
-        let asset_map = load_asset_path_map(&connection, &request.repo_id).map_err(db_error)?;
+        let connection = self.open_repository_connection(&repo)?;
+        let asset_map = load_asset_path_map(&connection, &repo.library).map_err(db_error)?;
 
         if let Some(asset) = asset_map.get(&entry_path) {
             if !asset.is_virtual {
                 emit_entry_playback_progress(
                     &mut emit,
                     "preview",
-                    &request.repo_id,
+                    &repo.summary.repo_id,
                     &entry_path,
                     82,
                     "准备本地预览源",
@@ -554,7 +549,7 @@ impl RepositoryState {
                 emit,
             )?;
             // 和本地预览源一样，播放源准备好了才记访问：来源下载失败（登录失效、网络错误）不进「最近使用」。
-            record_entry_access_in_connection(&connection, &request.repo_id, &entry_path)
+            record_entry_access_in_connection(&connection, &repo.library, &entry_path)
                 .map_err(db_error)?;
             return Ok(response);
         }
@@ -562,7 +557,7 @@ impl RepositoryState {
         emit_entry_playback_progress(
             &mut emit,
             "resolve",
-            &request.repo_id,
+            &repo.summary.repo_id,
             &entry_path,
             18,
             "从来源补取媒体信息",
@@ -722,33 +717,16 @@ impl RepositoryState {
 
 fn record_entry_access_in_connection(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     entry_path: &str,
 ) -> Result<String, rusqlite::Error> {
     let recorded_at = now_rfc3339();
-    connection.execute(
-        r#"
-        UPDATE assets
-        SET last_accessed_at = ?3
-        WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'
-        "#,
-        params![repo_id, entry_path, recorded_at],
-    )?;
-    connection.execute(
-        r#"
-        UPDATE assets
-        SET last_accessed_at = NULL
-        WHERE repo_id = ?1
-          AND asset_id NOT IN (
-            SELECT asset_id
-            FROM assets
-            WHERE repo_id = ?1 AND last_accessed_at IS NOT NULL
-            ORDER BY last_accessed_at DESC, path COLLATE NOCASE
-            LIMIT ?2
-          )
-          AND last_accessed_at IS NOT NULL
-        "#,
-        params![repo_id, MAX_RECENT_ACCESS_ENTRIES],
+    asset_store::record_asset_access(
+        connection,
+        repo_id,
+        entry_path,
+        &recorded_at,
+        MAX_RECENT_ACCESS_ENTRIES as i64,
     )?;
     Ok(recorded_at)
 }

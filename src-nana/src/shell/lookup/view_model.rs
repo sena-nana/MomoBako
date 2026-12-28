@@ -183,12 +183,13 @@ impl LookupView {
 
 /// 上一次采纳的结果；刚才没采纳成时写原因，之前写进整组的仍然能撤销。
 fn note(model: &ShellViewModel) -> NoteView {
-    let Some(asset_id) = model.inspect.current_asset_id() else {
+    let Some(asset) = model.inspect.current_asset() else {
         return NoteView::default();
     };
+    let asset_id = &asset.asset_id;
     let refused = model.lookup.refused.as_ref();
     // 原因都是还有改动没存好；存好了就收起。没读到同组的写在结果里。
-    let refused = refused.filter(|(refused, _)| refused == asset_id && model.inspect.dirty());
+    let refused = refused.filter(|(refused, _)| *refused == asset && model.inspect.dirty());
     let written = model.files.note_place() == NotePlace::Lookup;
     let text = match refused {
         Some((_, error)) => error,
@@ -203,9 +204,9 @@ fn note(model: &ShellViewModel) -> NoteView {
 
 /// 正在看的素材的哪些结果只写当前文件。
 fn alone(model: &ShellViewModel) -> BTreeSet<(String, usize)> {
-    let current = model.inspect.current_asset_id();
+    let current = model.inspect.current_asset();
     let keys = model.lookup.alone.iter();
-    keys.filter(|(asset_id, _, _)| Some(asset_id.as_str()) == current)
+    keys.filter(|(asset, _, _)| Some(asset) == current.as_ref())
         .map(|(_, plugin_id, index)| (plugin_id.clone(), *index))
         .collect()
 }
@@ -280,7 +281,8 @@ fn single_entry(
         entry.notice.clear();
     }
     let order = field_order(model, provider);
-    entry.expanded = model.lookup.expanded.as_deref() == Some(asset_id);
+    entry.expanded =
+        model.lookup.expanded.is_some() && model.lookup.expanded == model.inspect.current_asset();
     let grouping = Grouping::new(model, metadata);
     entry.results = candidates
         .into_iter()

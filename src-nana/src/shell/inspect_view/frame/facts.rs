@@ -1,6 +1,11 @@
 //! 预览事实与详情卡编辑器的初始数据、列表元数据合并与播放集事实行。
 
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
 use super::*;
+use crate::shell::files::{FileRow, RowContent};
 
 /// 预览右侧的类型、大小、硬链接和修改时间按预览条目填。
 ///
@@ -8,18 +13,24 @@ use super::*;
 /// 不用素材摘要换掉。当前面板的列表优先，再看目录、智能文件夹和分类视图。都没有时：
 /// 正在播放的队列非空就只在队列里找这条；队列是空的才用打开着的播放集页。
 /// 播放集条目只有扩展名，大小、硬链接和修改时间留空，不拿详情里的字段补，也不编造。
+///
+/// 查询结果里的行可能还没读到内容，或者是重查以前读的：这时有详情就只认详情，见 [`row_editor`]。
 pub(crate) fn seed_preview_facts(model: &mut ShellViewModel, path: &str) {
     let path = path.trim();
     if path.is_empty() {
         eprintln!("Nana 预览事实没有路径，不从列表填");
         return;
     }
-    // 预览条目不叠素材详情。预览页开着时，编辑器四个输入跟这一条列表元数据。
+    // 预览页开着时，编辑器四个输入跟这一条，见 [`row_editor`]。
     if super::super::super::files_view::previewing(model) {
-        let metadata = list_fact_row(model, path).map(|row| row.metadata.clone());
+        let metadata = list_fact_row(model, path).and_then(|row| row_editor(model, row));
         if let Some(metadata) = metadata {
             crate::shell::inspect::support::adopt_preview_entry(&mut model.inspect, &metadata);
         }
+    }
+    let known = list_fact_row(model, path).is_some_and(|row| detail_wins(model, row));
+    if known {
+        return;
     }
     if let Some(row) = listed_facts(model, path) {
         model.inspect.facts.extension = row.extension;
@@ -65,27 +76,29 @@ pub(crate) fn seed_detail_card_editor(model: &mut ShellViewModel, path: &str) {
             eprintln!("Nana 详情卡编辑器在列表里找不到这一条，四个输入留着素材详情：{path}");
             return;
         };
-        merged_list_metadata(
-            &row.metadata,
-            model.files.detail_metadata(row.asset_id.as_deref()),
-        )
+        row_editor(model, row)
     };
-    crate::shell::inspect::support::adopt_preview_entry(&mut model.inspect, &metadata);
+    if let Some(metadata) = metadata {
+        crate::shell::inspect::support::adopt_preview_entry(&mut model.inspect, &metadata);
+    }
 }
 
-/// 叠层后的元数据：没有对得上的详情时原样返回列表。
-pub(super) fn merged_list_metadata(
-    row: &std::collections::BTreeMap<String, serde_json::Value>,
-    overlay: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
-) -> std::collections::BTreeMap<String, serde_json::Value> {
-    let Some(overlay) = overlay else {
-        return row.clone();
-    };
-    let mut merged = row.clone();
-    for (key, value) in overlay {
-        merged.insert(key.clone(), value.clone());
+/// 行还没读到内容或者是旧的，而检视器已经读到同一个素材的详情：详情说了算，行不盖它。
+fn detail_wins(model: &ShellViewModel, row: &FileRow) -> bool {
+    let current = model.inspect.current_asset_id();
+    row.content != RowContent::Ready && current.is_some() && current == row.asset_id.as_deref()
+}
+
+/// 编辑器四个输入照这一行填什么：行上的元数据叠上对得上的详情。
+///
+/// 不填的有两种：编辑器里已经是同一个素材的详情，不拿没读全的行盖它；内容和详情都还没有，空着不等于没有标签，
+/// 填了会被当成原来就是空的。
+fn row_editor(model: &ShellViewModel, row: &FileRow) -> Option<BTreeMap<String, Value>> {
+    let detail = model.files.detail_metadata(row.asset_id.as_deref());
+    if detail_wins(model, row) || (row.blank() && detail.is_none()) {
+        return None;
     }
-    merged
+    Some(row.metadata_over(detail))
 }
 
 /// 从列表抄下来的四行。先抄出来再写回事实，避免一边借列表一边改预览状态。
@@ -111,7 +124,7 @@ pub(super) fn listed_facts(model: &ShellViewModel, path: &str) -> Option<ListedF
 }
 
 /// 列表里这条文件。目录不当成预览事实。当前面板先看，再看另外两份列表。
-pub(super) fn list_fact_row<'a>(
+pub(in crate::shell) fn list_fact_row<'a>(
     model: &'a ShellViewModel,
     path: &str,
 ) -> Option<&'a crate::shell::files::FileRow> {

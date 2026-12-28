@@ -4,21 +4,27 @@
 //! 壳层入口先处理要读整个 ViewModel 的消息（外部拖放、导出的保存位置、标签菜单和新标签），再按当前
 //! 仓库和面板算出 `FileContext` 交给文件状态；单击、双击和右键以后右侧详情跟去的文件也在这里换。
 
+use super::super::archive_page;
+use super::super::asset_key::AssetKey;
 use super::super::files_view;
+use super::super::gather;
 use super::super::input;
 use super::super::inspect::InspectMessage;
-use super::super::library_views::{LibraryViewMessage, ViewBody};
+use super::super::library_views::LibraryViewMessage;
+use super::super::player::PlayerMessage;
 use super::super::player::yield_files;
 use super::super::sidebar::{GapMessage, SidebarMessage};
+use super::super::status::FailureSource;
 use super::super::workspace::{WorkspaceEffect, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
-use super::{FileContext, FileDialog, FilesEffect, FilesMessage, FilesState, SelectionMode};
+use super::{
+    FileContext, FileDialog, FileRow, FilesEffect, FilesMessage, FilesState, SelectionMode,
+};
 use crate::backend::services::repository::AssetDetail;
 
 /// 文件页里 Escape 能关掉的一层。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilesLayer {
-    Export,
     Hardlink,
     Dialog,
 }
@@ -69,12 +75,13 @@ impl FilesState {
             FilesMessage::ExitPreview => {
                 eprintln!("Nana 预览返回要由壳层按正在看的文件收起");
             }
-            FilesMessage::ToggleTags { path, expanded } => self.tags_open = Some((path, !expanded)),
             FilesMessage::SetTagDraft(value) => self.tag_draft = value,
             // 这两条要改检视草稿，在 `reduce` 里转成检视消息。
             FilesMessage::ToggleTagMenu
             | FilesMessage::TagMenuToggled(_)
             | FilesMessage::SubmitTagDraft(_) => {}
+            // 选中以后还要打开检视的标签菜单，播放归播放器管，都在 `reduce` 里处理。
+            FilesMessage::TagEntry(_) | FilesMessage::PlayEntry(_) => {}
             FilesMessage::CopyText(text) => {
                 if text.is_empty() {
                     eprintln!("Nana 没有可复制的文字");
@@ -108,11 +115,6 @@ impl FilesState {
             FilesMessage::SubmitDialog => {
                 self.submit_dialog(ctx);
             }
-            FilesMessage::SetExportField { field, value } => self.set_export_field(&field, value),
-            FilesMessage::CloseExport => self.close_export(),
-            FilesMessage::SubmitExport => self.submit_export(ctx),
-            FilesMessage::ChooseExportOutput => {}
-            FilesMessage::ExportFinished(result) => self.note_export(result),
             FilesMessage::DeleteSelected => {
                 self.delete_selected(ctx);
             }
@@ -170,28 +172,34 @@ impl FilesState {
             } => self.note_hardlinks_check_failed(epoch, &error),
             FilesMessage::HardlinkConfirmed { result, .. } => self.note_hardlink_confirmed(result),
             FilesMessage::NoteError(error) => self.note_error(error),
+            FilesMessage::ThumbnailSaved { repo_id, path, .. }
+                if ctx.repo_id.as_ref() != Some(&repo_id) =>
+            {
+                eprintln!("Nana 丢掉别的仓库的缩略图：{repo_id} {path}");
+            }
             FilesMessage::ThumbnailSaved {
                 path,
                 thumbnail_path,
                 custom,
+                ..
             } => self.note_thumbnail_saved(&path, thumbnail_path, custom),
             FilesMessage::ThumbnailEnsured {
                 repo_id,
                 path,
                 result,
             } => self.note_thumbnail_ensured(ctx, &repo_id, &path, result),
+            // 次序可能变了要重查，在 `reduce` 里处理。
+            FilesMessage::ContentLoaded { .. } => {}
             // 要读仓库和面板，在 `reduce` 里转成宿主拖放消息。
             FilesMessage::HostDrop(_) => {}
         }
     }
 
-    /// Escape 现在能关掉文件页的哪一层：导出对话框、硬链接确认、文件对话框（右键菜单开着时 Escape 由
-    /// 框架交给菜单）。导出中、变更进行中的对话框和处理中的硬链接确认（含确认以后等候选重读）不关，
+    /// Escape 现在能关掉文件页的哪一层：硬链接确认、文件对话框（右键菜单开着时 Escape 由
+    /// 框架交给菜单）。变更进行中的对话框和处理中的硬链接确认（含确认以后等候选重读）不关，
     /// 没有可关的为 `None`。
     pub(crate) fn escape_layer(&self) -> Option<FilesLayer> {
-        if self.export.open && !self.export.busy {
-            Some(FilesLayer::Export)
-        } else if self.dialog == FileDialog::Hardlink {
+        if self.dialog == FileDialog::Hardlink {
             (!self.hardlink_busy()).then_some(FilesLayer::Hardlink)
         } else if self.dialog != FileDialog::Closed && !self.mutating {
             Some(FilesLayer::Dialog)
@@ -206,29 +214,20 @@ impl FilesState {
         detail: &crate::backend::services::repository::AssetDetail,
     ) {
         let asset_id = detail.summary.asset_id.as_str();
-        for row in self
-            .rows
-            .iter_mut()
-            .chain(self.virtual_rows.iter_mut())
-            .chain(self.category_rows.iter_mut())
-            .filter(|row| row.asset_id.as_deref() == Some(asset_id))
-        {
+        let edit = |row: &mut FileRow| {
             row.metadata = detail
                 .metadata
                 .iter()
                 .map(|entry| (entry.key.clone(), entry.value.clone()))
                 .collect();
             row.tags = detail.summary.tags.clone();
-        }
+        };
+        self.edit_assets(|id| id == asset_id, edit);
     }
 
     /// Escape 关掉文件页最上面的一层，顺序见 [`Self::escape_layer`]。没有可关的返回 false，交给壳层继续处理。
     pub(crate) fn dismiss_overlay(&mut self) -> bool {
         match self.escape_layer() {
-            Some(FilesLayer::Export) => {
-                self.close_export();
-                true
-            }
             Some(FilesLayer::Hardlink) => self.skip_hardlink(),
             Some(FilesLayer::Dialog) => self.close_dialog(),
             None => false,
@@ -247,9 +246,34 @@ pub(in crate::shell) fn note_detail(model: &mut ShellViewModel, detail: &AssetDe
 /// 正在叠的就是这份素材时，详情卡改用服务器现在的元数据，不留保存前的旧键。
 pub(in crate::shell) fn note_saved(model: &mut ShellViewModel, message: &InspectMessage) {
     if let InspectMessage::MetadataSaved(Ok((_, detail))) = message {
+        // 换资源库以前发出去的保存这时才回来，现在的列表里可能有编号一样的素材。
+        let active = model.workspace.active_repo_id.as_ref();
+        if active.is_some_and(|repo_id| *repo_id != detail.summary.repo_id) {
+            return;
+        }
         model.files.note_saved_asset(detail);
         model.files.refresh_detail_metadata(detail);
     }
+}
+
+/// 从卡片上播放：一组时依次放组里的，别的只放这一个。
+fn play_entry(model: &ShellViewModel, path: &str) -> Option<ShellMessage> {
+    let context = FileContext::from_model(model);
+    let rows = super::grouping::fold(
+        model.files.listed_rows(&context),
+        model.files.folds_groups(),
+    )
+    .into_iter()
+    .find(|card| card.lead.path == path)
+    .map(|card| card.members.into_iter().cloned().collect::<Vec<_>>());
+    let (Some(repo_id), Some(rows)) = (context.repo_id, rows) else {
+        eprintln!("Nana 找不到要播放的文件：{path}");
+        return None;
+    };
+    Some(ShellMessage::Player(PlayerMessage::PlayFiles {
+        repo_id,
+        rows,
+    }))
 }
 
 /// 看着库类型视图时，排序、方向键和「回到当前文件夹」由视图接走。没接走时为 `None`。
@@ -259,7 +283,8 @@ fn by_library_view(
 ) -> Option<Option<ShellMessage>> {
     let taken = match message {
         FilesMessage::SetSort(sort) => {
-            return model.library_views.set_sort(sort.clone()).then_some(None);
+            let taken = model.set_found_sort(sort) || model.library_views.set_sort(sort.clone());
+            return taken.then_some(None);
         }
         FilesMessage::RetryLibraryView => LibraryViewMessage::Retry,
         FilesMessage::OpenPath(path)
@@ -267,14 +292,29 @@ fn by_library_view(
         {
             LibraryViewMessage::CloseGroup
         }
-        FilesMessage::MoveSelection(step)
-            if matches!(model.library_views.body(), Some(ViewBody::Groups(_))) =>
-        {
+        FilesMessage::SelectAll if model.library_views.shows_groups() => {
+            LibraryViewMessage::SelectAllGroups
+        }
+        FilesMessage::ClearSelection if model.library_views.shows_groups() => {
+            LibraryViewMessage::ClearGroups
+        }
+        FilesMessage::OpenEntryMenu { path, x, y } if model.library_views.shows_groups() => {
+            if !model.library_views.is_chosen(path) {
+                let only = [path.clone()];
+                model.library_views.choose_boxed(&only, false);
+            }
+            model.files.place_entry_menu(path, *x, *y);
+            return Some(None);
+        }
+        FilesMessage::MoveSelection(step) if model.library_views.shows_groups() => {
             let Some(group_id) = files_view::next_group(model, step.direction) else {
                 return Some(None);
             };
             model.files.reveal_seq += 1;
-            LibraryViewMessage::SelectGroup(group_id)
+            LibraryViewMessage::MoveToGroup {
+                group_id,
+                extend: step.extend,
+            }
         }
         _ => return None,
     };
@@ -356,6 +396,27 @@ pub(in crate::shell) fn reduce(
         super::batch::reduce(model, message);
         return None;
     }
+    if let FilesMessage::ContentLoaded { repo_id, result } = message {
+        let left = model.workspace.active_repo_id.as_deref() != Some(repo_id.as_str());
+        let result = match left {
+            true => Err("已经换了资源库".to_string()),
+            false => result,
+        };
+        let news = model.files.note_content(result);
+        if news.requery {
+            model.sidebar.requery_quietly();
+        }
+        if let Some(failure) = news.failure {
+            model.status.fail(FailureSource::Files, failure);
+        }
+        super::organize::note_read(model);
+        // 正在看的那一行可能这时才有内容。没保存的改动不动。
+        if let Some(path) = model.inspect.open_path().map(str::to_string) {
+            super::super::inspect_view::seed_preview_facts(model, &path);
+            super::super::inspect_view::seed_detail_card_editor(model, &path);
+        }
+        return None;
+    }
     if let Some(taken) = by_library_view(model, &message) {
         return taken;
     }
@@ -392,30 +453,6 @@ pub(in crate::shell) fn reduce(
         let flags = input::file_drop_flags(model);
         return Some(input::file_drop_message(&flags, event));
     }
-    // 压缩包导出还没有保存位置时，先弹系统保存对话框，不把空路径交给导出协议。
-    let export = &model.files.export;
-    let archive_without_path =
-        export.target != "git" && export.output_path.trim().is_empty() && !export.busy;
-    let message = if matches!(message, FilesMessage::SubmitExport) && archive_without_path {
-        FilesMessage::ChooseExportOutput
-    } else {
-        message
-    };
-    if matches!(message, FilesMessage::ChooseExportOutput) {
-        let extension = model.files.export.format.trim().to_string();
-        let file_name = model.workspace.active_repository().and_then(|repository| {
-            let name = repository.name.trim();
-            if name.is_empty() || extension.is_empty() {
-                None
-            } else {
-                Some(format!("{name}.{extension}"))
-            }
-        });
-        model
-            .input
-            .queue_repository_export_dialog(file_name, extension);
-        return None;
-    }
     match &message {
         FilesMessage::ToggleTagMenu => {
             model.files.tag_draft.clear();
@@ -438,6 +475,7 @@ pub(in crate::shell) fn reduce(
             };
             return Some(ShellMessage::Inspect(next));
         }
+        FilesMessage::PlayEntry(path) => return play_entry(model, path),
         FilesMessage::SubmitTagDraft(value) => {
             let tag = value.trim().to_string();
             if tag.is_empty() {
@@ -465,16 +503,27 @@ pub(in crate::shell) fn reduce(
             leave_preview(model);
             return None;
         }
+        // 压缩包当文件夹打开。
+        FilesMessage::OpenRow(path) if archive_page::enter(model, path) => return None,
+        FilesMessage::SubmitDialog
+            if matches!(
+                model.files.dialog,
+                FileDialog::Import | FileDialog::ImportArchive
+            ) =>
+        {
+            gather::submit_dialog(model);
+            return None;
+        }
+        FilesMessage::SubmitDialog if model.files.dialog == FileDialog::TakeTo => {
+            archive_page::set_place(model);
+            return None;
+        }
         _ => {}
     }
     let context = FileContext::from_model(model);
     if queue_live_import(model, &context, &message) {
         return None;
     }
-    let tool_file_import = match &message {
-        FilesMessage::ProtocolFinished { result, .. } => Some(result.is_ok()),
-        _ => None,
-    };
     let show_on_files = matches!(
         message,
         FilesMessage::OpenDialog(
@@ -495,6 +544,26 @@ pub(in crate::shell) fn reduce(
                 .files
                 .activate_row(&context, &path, model.input.modifiers.selection_mode())
         }
+        FilesMessage::TagEntry(path) => {
+            let follow = model
+                .files
+                .activate_row(&context, &path, SelectionMode::Replace);
+            let asset_id = follow.as_ref().and_then(|path| {
+                let rows = model.files.listed_rows(&context);
+                let row = rows.into_iter().find(|row| &row.path == path)?;
+                row.asset_id.clone()
+            });
+            model.files.detail_hidden = false;
+            model.files.tag_draft.clear();
+            match context.repo_id.as_ref().zip(asset_id) {
+                Some((repo_id, asset_id)) => {
+                    let asset = AssetKey::new(repo_id, asset_id);
+                    model.inspect.open_tag_menu_for(asset);
+                }
+                None => eprintln!("Nana 这个条目不能加标签：{path}"),
+            }
+            follow
+        }
         FilesMessage::MoveSelection(step) => super::navigate::target(model, step.direction)
             .and_then(|path| {
                 let mode = if step.extend {
@@ -508,14 +577,20 @@ pub(in crate::shell) fn reduce(
             }),
         FilesMessage::OpenRow(ref path) | FilesMessage::OpenEntryMenu { ref path, .. } => {
             let path = path.clone();
+            // 文件变更进行中打不开：检视也不换过去，不然会一直停在读取中。
+            let refused = matches!(message, FilesMessage::OpenRow(_)) && model.files.mutating;
             model.files.reduce(&context, message);
-            Some(path)
+            (!refused).then_some(path)
         }
         message => {
             model.files.reduce(&context, message);
             None
         }
     };
+    // 移动、复制和收集做完会改选文件；这时画着封面的话那些文件看不见，不留着让别的命令动到。
+    if model.library_views.shows_groups() && !model.files.selected_paths().is_empty() {
+        model.files.clear_selection();
+    }
     // 采用了的快照若带着文件夹树，写进侧栏。读目录的快照在 `apply_file_browser` 里写。
     if let Some((repo_id, tree)) = model.files.take_adopted_tree() {
         model
@@ -533,26 +608,7 @@ pub(in crate::shell) fn reduce(
         model.input.queue_eagle_menu_import(mode);
     }
     if let Some(path) = preview_path {
-        let file = model
-            .files
-            .listed_rows(&context)
-            .into_iter()
-            .find(|row| row.path == path && row.kind != "directory");
-        if let Some(row) = file {
-            let path = row.path.clone();
-            if model.inspect.target_path.as_deref() != Some(path.as_str()) {
-                model.inspect.begin_selection(&path);
-                if !super::super::files_view::previewing(model) {
-                    super::super::inspect_view::seed_detail_card_editor(model, &path);
-                }
-            }
-            // 即使重复选中当前条目也要同步列表元数据，避免旧预览色板泄漏到新的取样色板。
-            // 预览页可能已经开着；详情还没回来时，右侧事实先用这一条列表上的事实。
-            super::super::inspect_view::seed_preview_facts(model, &path);
-        }
-    }
-    if let Some(succeeded) = tool_file_import {
-        super::super::admin::note_file_import_settled(model, succeeded);
+        follow_selection(model, &context, &path);
     }
     if show_on_files && model.files.dialog != FileDialog::Closed {
         model.workspace.panel = WorkspacePanel::Files;
@@ -560,12 +616,40 @@ pub(in crate::shell) fn reduce(
     None
 }
 
+/// 单击、双击或右键选中了 `path`：右侧详情和预览换到它。文件夹没有详情，不换。
+pub(in crate::shell) fn follow_selection(
+    model: &mut ShellViewModel,
+    context: &FileContext,
+    path: &str,
+) {
+    let listed = model.files.listed_rows(context);
+    let file = listed
+        .into_iter()
+        .find(|row| row.path == path && row.kind != "directory");
+    let Some(row) = file.cloned() else {
+        return;
+    };
+    if model.inspect.target_path.as_deref() != Some(path) {
+        model.inspect.begin_selection(path);
+        if !files_view::previewing(model) {
+            super::super::inspect_view::seed_detail_card_editor(model, path);
+        }
+    }
+    // 即使重复选中当前条目也要同步列表元数据，避免旧预览色板泄漏到新的取样色板。
+    // 预览页可能已经开着；详情还没回来时，右侧事实先用这一条列表上的事实。
+    super::super::inspect_view::seed_preview_facts(model, path);
+    archive_page::show_entry(model, &row);
+}
+
 /// 文件变更成功以后静默重读仓库摘要。
 ///
 /// 侧栏「回收站」和分类计数都读这份摘要。`also_list` 时再静默重读仓库列表：还原、全部还原和清空
 /// 会带 `repositorySummary`，删除、复制、移动、导入、新建和重命名不带。失败不读。没有活动仓库或
 /// 工作区还没读好时只记日志。
-pub(super) fn queue_snapshot_after_file_change(model: &mut ShellViewModel, also_list: bool) {
+pub(in crate::shell) fn queue_snapshot_after_file_change(
+    model: &mut ShellViewModel,
+    also_list: bool,
+) {
     let Some(repo_id) = model.workspace.active_repo_id.clone() else {
         eprintln!("Nana 文件变更完成时没有活动仓库，不重读摘要");
         return;
@@ -601,7 +685,7 @@ fn queue_live_import(
         FilesMessage::OpenDialog(FileDialog::ImportArchive) => false,
         _ => return false,
     };
-    if model.files.mutating || !model.files.can_import(ctx) {
+    if !model.files.can_collect(ctx) {
         eprintln!("Nana 当前视图不能导入");
         return true;
     }
@@ -618,7 +702,9 @@ fn queue_live_import(
 /// 离开预览页回到列表。只清掉预览路径：有声音的继续放，只有画面的停在当前位置。
 pub(in crate::shell) fn leave_preview(model: &mut ShellViewModel) {
     let target = model.inspect.target_path.clone();
-    model.files.close_preview(target.as_deref());
+    // 详情还在路上时，回来只写右侧详情，不再把预览打开。
+    let pending = model.detail_asks.pending();
+    model.files.close_preview(target.as_deref(), pending);
     // 播放条打开的预览只选了这一个文件，回到列表时补齐它那一组。
     let context = FileContext::from_model(model);
     model.files.complete_groups(&context);

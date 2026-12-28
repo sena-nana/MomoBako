@@ -4,7 +4,7 @@ use super::*;
 
 pub(in super::super) fn load_directory_records(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<Vec<DirectoryRecord>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -25,9 +25,31 @@ pub(in super::super) fn load_directory_records(
     rows.collect::<Result<Vec<_>, _>>()
 }
 
+/// 一个文件夹现在的记录。
+pub(in super::super) fn load_directory_record(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+    path: &str,
+) -> Result<Option<DirectoryRecord>, rusqlite::Error> {
+    connection
+        .prepare_cached(
+            "SELECT path, parent_path, name, updated_at FROM directories
+             WHERE repo_id = ?1 AND path = ?2",
+        )?
+        .query_row([repo_id.as_str(), path], |row| {
+            Ok(DirectoryRecord {
+                path: row.get(0)?,
+                parent_path: row.get(1)?,
+                name: row.get(2)?,
+                updated_at: row.get(3)?,
+            })
+        })
+        .optional()
+}
+
 pub(in super::super) fn load_directory_records_for_parent(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     parent_path: &str,
 ) -> Result<Vec<DirectoryRecord>, rusqlite::Error> {
     let mut stmt = connection.prepare(
@@ -51,7 +73,7 @@ pub(in super::super) fn load_directory_records_for_parent(
 
 pub(in super::super) fn load_direct_file_counts_by_parent(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<BTreeMap<String, usize>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -80,7 +102,7 @@ pub(in super::super) fn load_direct_file_counts_by_parent(
 
 pub(in super::super) fn has_directory_cache(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<bool, rusqlite::Error> {
     connection
         .query_row(
@@ -93,7 +115,7 @@ pub(in super::super) fn has_directory_cache(
 
 pub(in super::super) fn latest_directory_indexed_at(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<Option<String>, rusqlite::Error> {
     connection
         .query_row(
@@ -105,55 +127,9 @@ pub(in super::super) fn latest_directory_indexed_at(
         .map(|value| value.flatten())
 }
 
-pub(in super::super) fn replace_directory_records(
-    tx: &Transaction<'_>,
-    repo_id: &str,
-    directories: &[DirectoryRecord],
-) -> Result<(), rusqlite::Error> {
-    tx.execute("DELETE FROM directories WHERE repo_id = ?1", [repo_id])?;
-    let mut stmt = tx.prepare(
-        r#"
-        INSERT INTO directories (repo_id, path, parent_path, name, updated_at)
-        VALUES (?1, ?2, ?3, ?4, ?5)
-        "#,
-    )?;
-    for directory in directories {
-        stmt.execute(params![
-            repo_id,
-            directory.path,
-            directory.parent_path,
-            directory.name,
-            directory.updated_at
-        ])?;
-    }
-    Ok(())
-}
-
-pub(in super::super) fn upsert_directory_record(
-    connection: &Connection,
-    repo_id: &str,
-    path: &str,
-    parent_path: &str,
-    name: &str,
-) -> Result<(), rusqlite::Error> {
-    connection.execute(
-        r#"
-        INSERT INTO directories (repo_id, path, parent_path, name, updated_at)
-        VALUES (?1, ?2, ?3, ?4, ?5)
-        ON CONFLICT(repo_id, path)
-        DO UPDATE SET
-          parent_path = excluded.parent_path,
-          name = excluded.name,
-          updated_at = excluded.updated_at
-        "#,
-        params![repo_id, path, parent_path, name, now_rfc3339()],
-    )?;
-    Ok(())
-}
-
 pub(in super::super) fn load_netease_directory_cache(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     directory_path: &str,
 ) -> Result<Option<NeteaseDirectoryCacheRecord>, rusqlite::Error> {
     connection
@@ -176,7 +152,7 @@ pub(in super::super) fn load_netease_directory_cache(
 
 pub(in super::super) fn load_netease_directory_entries_page(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     directory_path: &str,
     offset: usize,
     limit: usize,
@@ -246,7 +222,7 @@ pub(in super::super) fn load_netease_directory_entries_page(
 
 pub(in super::super) fn clear_netease_directory_cache(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<(), rusqlite::Error> {
     connection.execute(
         "DELETE FROM netease_directory_entries WHERE repo_id = ?1",
@@ -261,7 +237,7 @@ pub(in super::super) fn clear_netease_directory_cache(
 
 pub(in super::super) fn clear_netease_directory_cache_for_directory(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     directory_path: &str,
 ) -> Result<(), rusqlite::Error> {
     connection.execute(
@@ -277,7 +253,7 @@ pub(in super::super) fn clear_netease_directory_cache_for_directory(
 
 pub(in super::super) fn replace_netease_directory_cache_page(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     directory_path: &str,
     offset: usize,
     entries: &[FileSystemEntry],
@@ -403,7 +379,7 @@ pub(in super::super) fn count_repository_directories(repo_root: &Path) -> Result
                 Err(error) => return Err(io_error(error)),
             };
             let name = entry.file_name().to_string_lossy().to_string();
-            if is_internal_repository_dir(&name) {
+            if is_unlisted_name(&name) {
                 continue;
             }
 

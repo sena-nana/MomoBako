@@ -12,15 +12,16 @@ use super::buffer::{
 };
 use super::decoder::{
     AudioChunk, AudioFormat, AudioRead, FrameWanted, MediaInfo, StreamDecoder, StreamFrame,
-    VideoRead,
+    SubtitleState, VideoRead,
 };
 use super::output::{AudioOutput, OpenOutput};
-use super::{StreamHandle, StreamParts};
+use super::{StreamHandle, StreamParts, TrackName, TrackPick, Tracks};
 use crate::host_api::PlaybackMediaPlugin;
 
 mod files;
 mod session;
 mod shell;
+mod switching;
 
 const FORMAT: AudioFormat = AudioFormat {
     sample_rate: 1_000,
@@ -53,6 +54,14 @@ struct Script {
     /// 为真时跳转停在里面不返回，模拟慢速磁盘。
     hold_seek: AtomicBool,
     seeks: Mutex<Vec<u64>>,
+    /// 画面单独重来过的位置。
+    repaints: Mutex<Vec<u64>>,
+    /// 选中的字幕的情况，选了以后才报。
+    subtitle: Mutex<Option<SubtitleState>>,
+    /// 一换字幕就报好了。先写进 `subtitle` 的话，可能在换以前就被取走。
+    ready_at_once: bool,
+    tracks: Tracks,
+    selected: Mutex<Vec<Tracks>>,
     audio_reads: AtomicU32,
 }
 
@@ -82,6 +91,7 @@ impl FakeDecoder {
                 duration_us: Some(script.length_us),
                 audio: script.audio.then_some(FORMAT),
                 video: script.video,
+                tracks: script.tracks.clone(),
             },
             script,
             audio_at: 0,
@@ -134,7 +144,10 @@ impl StreamDecoder for FakeDecoder {
         if end_us <= wanted.from_us {
             return Ok(VideoRead::Skipped);
         }
-        Ok(VideoRead::Frame(frame(start_us, 8)))
+        let mut frame = frame(start_us, 8);
+        // 第二个字节是选过几次，认得出画面换没换。
+        frame.rgba[1] = self.script.selected.lock().expect("记录").len() as u8;
+        Ok(VideoRead::Frame(frame))
     }
 
     fn seek(&mut self, position_us: u64) -> Result<(), String> {
@@ -147,6 +160,30 @@ impl StreamDecoder for FakeDecoder {
         self.video_at = position_us / 1_000_000 * 1_000_000;
         Ok(())
     }
+
+    fn select(&mut self, tracks: &Tracks) {
+        let mut selected = self.script.selected.lock().expect("记录");
+        selected.push(tracks.clone());
+        if self.script.ready_at_once {
+            *self.script.subtitle.lock().expect("状态") = Some(SubtitleState::Ready);
+        }
+    }
+
+    fn subtitle(&mut self) -> SubtitleState {
+        if self.script.selected.lock().expect("记录").is_empty() {
+            return SubtitleState::Settled;
+        }
+        let mut subtitle = self.script.subtitle.lock().expect("状态");
+        match *subtitle {
+            Some(SubtitleState::Preparing) => SubtitleState::Preparing,
+            _ => subtitle.take().unwrap_or(SubtitleState::Settled),
+        }
+    }
+
+    fn restart_picture(&mut self, position_us: u64) {
+        self.script.repaints.lock().expect("记录").push(position_us);
+        self.video_at = position_us / FRAME_US * FRAME_US;
+    }
 }
 
 fn frame(start_us: u64, bytes: usize) -> StreamFrame {
@@ -155,6 +192,7 @@ fn frame(start_us: u64, bytes: usize) -> StreamFrame {
         *first = (start_us / FRAME_US % 256) as u8;
     }
     StreamFrame {
+        edition: 0,
         start_us,
         end_us: start_us + FRAME_US,
         width: 2,

@@ -1,16 +1,11 @@
 //! 文件页对话框投影的单测：取值、同一状态两次投影相等，以及哪些消息改投影、哪些不改。
 
-use super::export::ExportView;
 use super::{HardlinkView, TextDialogView};
 use crate::shell::files::{FileDialog, FilesMessage, HardlinkPrompt};
 use crate::shell::{ShellMessage, ShellViewModel};
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 不改文件页对话框的消息：播放音量和标题栏搜索。
@@ -19,7 +14,7 @@ fn unrelated(model: &mut ShellViewModel) {
         crate::shell::player::PlayerMessage::SetVolume(0.2),
     ));
     model.reduce(ShellMessage::Inspect(
-        crate::shell::InspectMessage::SetQuery("封面".into()),
+        crate::shell::InspectMessage::ToggleFacetValues("封面".into()),
     ));
 }
 
@@ -85,34 +80,4 @@ fn hardlink_projection_moves_to_the_next_prompt() {
         None,
         "跳过最后一条后对话框关掉"
     );
-}
-
-#[test]
-fn export_projection_follows_the_target_and_busy_state() {
-    let mut model = scene("export-dialog");
-    let view = ExportView::project(&model).expect("导出对话框开着");
-    assert!(view.archive && !view.busy && !view.encrypt);
-    assert_eq!(
-        (view.format.as_str(), view.compression.as_str()),
-        ("zip", "balanced")
-    );
-    assert_eq!(view.repo_name, "默认资源库");
-    assert_eq!(ExportView::project(&model), Some(view.clone()));
-    unrelated(&mut model);
-    assert_eq!(
-        ExportView::project(&model),
-        Some(view),
-        "无关消息不该改投影"
-    );
-
-    model.reduce(ShellMessage::Files(FilesMessage::SetExportField {
-        field: "target".into(),
-        value: "git".into(),
-    }));
-    assert!(
-        !ExportView::project(&model).expect("导出对话框开着").archive,
-        "切到 Git"
-    );
-    model.reduce(ShellMessage::Files(FilesMessage::CloseExport));
-    assert_eq!(ExportView::project(&model), None);
 }

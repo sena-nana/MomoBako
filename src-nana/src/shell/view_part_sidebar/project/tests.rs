@@ -7,11 +7,7 @@ use crate::shell::sidebar::SidebarTree;
 use crate::shell::{ShellMessage, ShellViewModel, SidebarMessage, ThumbnailFrame};
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 fn sidebar(message: SidebarMessage) -> ShellMessage {
@@ -210,7 +206,9 @@ fn unrelated_messages_leave_the_projection_alone() {
             rgba: vec![255; 16],
         }]),
         ShellMessage::Player(crate::shell::player::PlayerMessage::SetVolume(0.5)),
-        ShellMessage::Inspect(crate::shell::InspectMessage::SetQuery("封面".into())),
+        ShellMessage::Inspect(crate::shell::InspectMessage::ToggleFacetValues(
+            "封面".into(),
+        )),
     ];
     for message in unrelated {
         model.reduce(message);

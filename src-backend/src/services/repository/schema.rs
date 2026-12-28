@@ -7,7 +7,7 @@ pub(super) const REPO_TRASH_DIR: &str = "trash";
 pub(super) const REPO_TRASH_MANIFEST_FILE_NAME: &str = "trash.json";
 pub(super) const REPO_METADATA_FILE_NAME: &str = "repository.json";
 pub(super) const REPO_DB_FILE_NAME: &str = "metadata.db";
-pub(super) const REPO_SCHEMA_VERSION: i64 = 5;
+pub(super) const REPO_SCHEMA_VERSION: i64 = 6;
 pub(super) const THUMBNAIL_SIZE: u32 = 256;
 pub(super) const MAX_REMOTE_THUMBNAIL_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -23,10 +23,56 @@ CREATE TABLE IF NOT EXISTS repositories (
   updated_at TEXT NOT NULL
 );
 
+-- 原来的位置上现在是别的资源库，登记先收在这里，列和 `repositories` 一样，回来了再接上。
+CREATE TABLE IF NOT EXISTS displaced_repositories (
+  repo_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  path TEXT NOT NULL,
+  backend_plugin_id TEXT NOT NULL,
+  backend_config_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  library_id TEXT,
+  library_created_at TEXT,
+  library_db_created_at TEXT,
+  library_volume TEXT,
+  library_volume_path TEXT
+);
+
 CREATE TABLE IF NOT EXISTS schema_version (
   component TEXT PRIMARY KEY,
   version INTEGER NOT NULL
 );
+
+-- 盯着这台电脑上的哪些文件夹，有新文件就收进来。
+CREATE TABLE IF NOT EXISTS watch_rules (
+  rule_id TEXT PRIMARY KEY,
+  repo_id TEXT NOT NULL,
+  folder_id TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  tags_json TEXT NOT NULL,
+  move_original INTEGER NOT NULL,
+  paused INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+-- 收过的，和建规则时已经在那儿的（collected 是 0）。
+CREATE TABLE IF NOT EXISTS watch_seen (
+  rule_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  modified_at TEXT NOT NULL,
+  collected INTEGER NOT NULL,
+  -- 是库里的哪一件。
+  asset_id TEXT,
+  -- 收好了，原文件还没移走。
+  leaving INTEGER NOT NULL,
+  -- 收过以后又变，重收了几次。
+  rewrites INTEGER NOT NULL,
+  seen_at TEXT NOT NULL,
+  PRIMARY KEY (rule_id, path)
+) WITHOUT ROWID;
 
 INSERT INTO schema_version(component, version)
 VALUES ('registry', 1)
@@ -41,7 +87,15 @@ pub(super) const AUDIO_PLAYER_PLUGIN_ID: &str = "momobako.player.audio";
 pub(super) const LEGACY_AUDIO_PLAYER_PLUGIN_ID: &str = "momobako.preview.media";
 pub(super) const NETEASE_CLOUD_MUSIC_PROVIDER_ID: &str = "netease-cloud-music";
 pub(super) const PLUGIN_SDK_VERSION: &str = "2";
-pub(super) const MAX_PARALLEL_IMPORTS: usize = 4;
+
+/// 按内容找素材的索引，替掉只有哈希的那一个。
+///
+/// 大小和更新时间也排在里面：找「内容一样、最近改过的一件」时第一条就是，几万件内容相同也不用逐条看、再排序。
+pub(super) const ASSET_CONTENT_INDEX_SQL: &str = r#"
+DROP INDEX IF EXISTS idx_assets_repo_hash;
+CREATE INDEX IF NOT EXISTS idx_assets_repo_content
+ON assets(repo_id, hash, size_bytes, updated_at DESC);
+"#;
 
 pub(super) const REPOSITORY_SCHEMA_SQL: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -52,7 +106,9 @@ CREATE TABLE IF NOT EXISTS repositories (
   root_path TEXT NOT NULL UNIQUE,
   schema_version INTEGER NOT NULL,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  -- 整库同步第一次完整做完的时间，空着是从来没有做完过。
+  first_synced_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS assets (
@@ -75,13 +131,40 @@ CREATE TABLE IF NOT EXISTS assets (
   provider_item_id TEXT,
   source_payload_json TEXT,
   local_absolute_path TEXT,
+  -- 同步什么时候发现文件不见了；在程序里删掉的没有。认搬家要用（sync_moves）。
+  missing_since TEXT,
+  -- 默认元数据由谁补齐过，同步靠它认出不用再问插件的（sync_unchanged）。
+  defaults_from TEXT,
   FOREIGN KEY(repo_id) REFERENCES repositories(repo_id)
+);
+
+-- 文件夹编号：说明、规则、条件认它，不认路径。directories 是扫描结果，会整份重写。
+CREATE TABLE IF NOT EXISTS folder_ids (
+  folder_id TEXT PRIMARY KEY,
+  repo_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  missing_since TEXT,
+  FOREIGN KEY(repo_id) REFERENCES repositories(repo_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_folder_ids_present
+ON folder_ids(repo_id, path) WHERE missing_since IS NULL;
+CREATE INDEX IF NOT EXISTS idx_folder_ids_path ON folder_ids(repo_id, path);
+
+-- 「收进这个文件夹就加这些标签」，folder_id 为空的是资源库最外层。
+CREATE TABLE IF NOT EXISTS folder_tag_rules (
+  repo_id TEXT NOT NULL,
+  folder_id TEXT NOT NULL,
+  tags_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(repo_id, folder_id)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_assets_repo_path ON assets(repo_id, path);
 CREATE INDEX IF NOT EXISTS idx_assets_repo_filename ON assets(repo_id, filename);
 CREATE INDEX IF NOT EXISTS idx_assets_repo_status ON assets(repo_id, status);
-CREATE INDEX IF NOT EXISTS idx_assets_repo_hash ON assets(repo_id, hash);
+CREATE INDEX IF NOT EXISTS idx_assets_repo_size ON assets(repo_id, size_bytes);
 
 CREATE TABLE IF NOT EXISTS hardlink_groups (
   group_id TEXT PRIMARY KEY,
@@ -270,7 +353,11 @@ CREATE TABLE IF NOT EXISTS smart_folders (
   repo_id TEXT NOT NULL,
   parent_id TEXT,
   name TEXT NOT NULL,
+  -- 旧写法的条件，只在升级时留下来备查；现在用的是 query_json。
   filter_json TEXT NOT NULL,
+  query_json TEXT NOT NULL DEFAULT '{"version":2}',
+  inherits INTEGER NOT NULL DEFAULT 1,
+  detached_by_upgrade INTEGER NOT NULL DEFAULT 0,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -390,6 +477,9 @@ CREATE TABLE IF NOT EXISTS metadata (
   value_json TEXT NOT NULL,
   version INTEGER NOT NULL DEFAULT 1,
   updated_at TEXT NOT NULL,
+  -- 填这一项的插件，空着是用户填的或者说不清；stale 是文件变了、还没等到那个插件重读。
+  filled_by TEXT,
+  stale INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(asset_id, key),
   FOREIGN KEY(asset_id) REFERENCES assets(asset_id)
 );
@@ -412,27 +502,39 @@ CREATE TABLE IF NOT EXISTS asset_progress (
 CREATE INDEX IF NOT EXISTS idx_asset_progress_repo_opened
 ON asset_progress(repo_id, status, last_opened_at DESC);
 
--- 整理计划：先存好每个文件从哪到哪，执行时逐项改状态，中断后据此继续或退回。
-CREATE TABLE IF NOT EXISTS organize_plans (
-  plan_id TEXT PRIMARY KEY,
+-- 操作记录：先登记要做什么，执行时逐项改状态，中断后据此做完或退回，做完的能整件撤销、重做。
+-- undone_sequence：空的是没撤过，0 是撤过但不能再重做，其余越大越晚撤。
+CREATE TABLE IF NOT EXISTS operations (
+  operation_id TEXT PRIMARY KEY,
   repo_id TEXT NOT NULL,
-  template TEXT NOT NULL,
-  status TEXT NOT NULL,
+  sequence INTEGER NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  note TEXT,
+  detail TEXT,
+  actor TEXT NOT NULL,
+  session_id TEXT,
+  state TEXT NOT NULL,
+  undone_sequence INTEGER,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   FOREIGN KEY(repo_id) REFERENCES repositories(repo_id)
 );
 
-CREATE TABLE IF NOT EXISTS organize_steps (
-  plan_id TEXT NOT NULL,
-  step_index INTEGER NOT NULL,
-  asset_id TEXT NOT NULL,
-  from_path TEXT NOT NULL,
-  to_path TEXT NOT NULL,
-  status TEXT NOT NULL,
+CREATE INDEX IF NOT EXISTS idx_operations_state ON operations(repo_id, state, sequence DESC);
+
+CREATE TABLE IF NOT EXISTS operation_items (
+  operation_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  what TEXT NOT NULL,
+  target TEXT NOT NULL,
+  before_json TEXT,
+  after_json TEXT,
+  state TEXT NOT NULL,
   error TEXT,
-  PRIMARY KEY(plan_id, step_index),
-  FOREIGN KEY(plan_id) REFERENCES organize_plans(plan_id) ON DELETE CASCADE
+  contents_json TEXT,
+  PRIMARY KEY(operation_id, position),
+  FOREIGN KEY(operation_id) REFERENCES operations(operation_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS tags (
@@ -454,23 +556,13 @@ CREATE TABLE IF NOT EXISTS revisions (
   before_json TEXT,
   after_json TEXT,
   source TEXT NOT NULL,
+  -- 改之前和改之后每一项是谁填的。
+  filled_by_json TEXT,
   FOREIGN KEY(repo_id) REFERENCES repositories(repo_id),
   FOREIGN KEY(asset_id) REFERENCES assets(asset_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_revisions_asset_time ON revisions(asset_id, timestamp DESC);
-
--- The cursor separates the current revision from the append-only audit trail.
--- This keeps undo/redo deterministic after an action creates its own audit row.
-CREATE TABLE IF NOT EXISTS revision_cursors (
-  repo_id TEXT NOT NULL,
-  asset_id TEXT NOT NULL,
-  current_revision_id TEXT,
-  redo_revision_id TEXT,
-  PRIMARY KEY(repo_id, asset_id),
-  FOREIGN KEY(repo_id) REFERENCES repositories(repo_id),
-  FOREIGN KEY(asset_id) REFERENCES assets(asset_id)
-);
 
 CREATE TABLE IF NOT EXISTS events (
   event_id TEXT PRIMARY KEY,

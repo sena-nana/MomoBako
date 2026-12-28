@@ -8,10 +8,14 @@ use momobako_nana::backend::services::repository::{
 };
 use momobako_nana::theme_map::clear_matches_background;
 use momobako_nana::{
-    acceptance_document_at_width, acceptance_document_for,
+    AcceptanceModelHost, acceptance_document_at_width, acceptance_document_for,
     shell::{ShellMessage, ShellPage, ShellViewModel},
 };
-use nana_ui_devtools::agent::{AgentSession, RuntimeAgentSession, protocol::ThemeName};
+use nana_ui_devtools::agent::{
+    AgentSession, RuntimeAgentSession,
+    pixels::pixel_stats,
+    protocol::{PixelStats, ThemeName},
+};
 use nana_ui_devtools::offscreen;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -20,7 +24,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const NANA_REVISION: &str = "2c450e53a99c5152b9005f39c52b5338424dd328";
+const NANA_REVISION: &str = "478b9c4c9323a77dd204791392749284ae81c05b";
 const EVIDENCE_SCHEMA: &str = "momobako.nana.offscreen/v1";
 
 #[derive(Debug, Clone, Copy)]
@@ -56,7 +60,7 @@ const VIEWPORTS: [Viewport; 4] = [
         name: "dark-960x600",
     },
 ];
-const PAGES: [ShellPage; 15] = [
+const PAGES: [ShellPage; 16] = [
     ShellPage::Loading,
     ShellPage::EmptyRepository,
     ShellPage::Error,
@@ -71,6 +75,7 @@ const PAGES: [ShellPage; 15] = [
     ShellPage::UnsavedEdit,
     ShellPage::Settings,
     ShellPage::SettingsError,
+    ShellPage::Keys,
     ShellPage::Logs,
 ];
 
@@ -92,11 +97,7 @@ fn generates_versioned_offscreen_evidence() {
                     &root,
                     page_slug(&page),
                     page.clone(),
-                    acceptance_document_at_width(
-                        ShellViewModel::for_page(page.clone()),
-                        viewport.width as f32,
-                    )
-                    .map_err(|e| e.to_string()),
+                    &ShellViewModel::for_page(page.clone()),
                     viewport,
                 )
             })) {
@@ -116,9 +117,7 @@ fn generates_versioned_offscreen_evidence() {
         for viewport in VIEWPORTS {
             let page = model.page.clone();
             match catch_unwind(AssertUnwindSafe(|| {
-                let document = acceptance_document_at_width(model.clone(), viewport.width as f32)
-                    .map_err(|e| e.to_string());
-                render_case(&root, scene_id, page.clone(), document, viewport)
+                render_case(&root, scene_id, page.clone(), &model, viewport)
             })) {
                 Ok(Ok(scene)) => scenes.push(scene),
                 Ok(Err(error)) => failures.push(format!("{scene_id} {}: {error}", viewport.name)),
@@ -162,7 +161,6 @@ fn native_actions_are_reachable_through_runtime_hit_testing() {
     // 文件夹加号的可见内容是图标，`aria-label` 和 `title` 都是「在当前目录新建文件夹」。
     // 对话框标题才叫「新建文件夹」。命中测试点现在的无障碍名。布局是一个菜单。
     for label in [
-        "根目录",
         "在当前目录新建文件夹",
         "设置",
         "布局",
@@ -182,15 +180,86 @@ fn native_actions_are_reachable_through_runtime_hit_testing() {
     }
 }
 
+/// 各场景该有的字都在，不出图，先于十几分钟的截图证据查出期望和画面对不上的。
+#[test]
+fn every_scene_names_what_it_shows() {
+    if !offscreen::pixels_available() {
+        return;
+    }
+    let pages = PAGES
+        .iter()
+        .map(|page| (page_slug(page), ShellViewModel::for_page(page.clone())));
+    let mut failures = Vec::new();
+    for (scene_id, model) in pages.chain(special_models()) {
+        let page = model.page.clone();
+        for (width, height) in [(1200, 800), (960, 600)] {
+            let checked = acceptance_document_at_width(model.clone(), width as f32)
+                .map_err(|error| error.to_string())
+                .and_then(|document| {
+                    RuntimeAgentSession::new(document, width, height).map_err(|e| e.to_string())
+                })
+                .and_then(|session| {
+                    let nodes = session.accessibility_dump();
+                    let labels = expected_labels(scene_id, &page, width);
+                    assert_scene_drawn(&nodes, labels, scene_values(scene_id))
+                });
+            if let Err(error) = checked {
+                failures.push(format!("{scene_id} {width}: {error}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// 3D 模型的纹理只在画它的那台设备上有，所以先画模型，再用同一台画整张图。
+fn screenshot_with_model(
+    session: &mut RuntimeAgentSession,
+    model: &ShellViewModel,
+    png: &Path,
+    viewport: Viewport,
+) -> Result<PixelStats, String> {
+    // 刚装上的外观要排过一遍才进场景。
+    session.flush().map_err(|e| e.to_string())?;
+    let mut painter = offscreen::OffscreenSnapshots::new().map_err(|e| e.to_string())?;
+    let mut host = AcceptanceModelHost::default();
+    host.draw(model, &painter.gpu, session.host_textures());
+    let clear = session.clear_color();
+    let scene = session.document_mut().scene().clone();
+    let size = offscreen::Size::new(viewport.width, viewport.height);
+    let renderers = painter.default_gpu_renderers();
+    let pixels = painter
+        .paint_layers_scaled(
+            &[(&scene, true)],
+            size,
+            1.0,
+            clear,
+            Some(session.host_textures()),
+            Some(&renderers),
+        )
+        .map_err(|e| e.to_string())?;
+    offscreen::write_painter_png(png, size, &pixels).map_err(|e| e.to_string())?;
+    Ok(pixel_stats(size, &pixels, clear))
+}
+
+/// 这个宽度下场景该有的字。
+fn expected_labels(scene_id: &str, page: &ShellPage, width: u32) -> &'static [&'static str] {
+    match scene_id {
+        // 窄窗口的列表只留名称和大小两列。
+        "files-list-music" if width < 1200 => &["夜航.mp3", "名称", "大小"],
+        _ => scene_labels(scene_id, page),
+    }
+}
+
 fn render_case(
     root: &Path,
     scene_id: &str,
     page: ShellPage,
-    document: Result<nana_ui::runtime::RuntimeDocument, String>,
+    model: &ShellViewModel,
     viewport: Viewport,
 ) -> Result<serde_json::Value, String> {
     let stem = format!("{}-{}", scene_id, viewport.name);
-    let document = document?;
+    let document = acceptance_document_at_width(model.clone(), viewport.width as f32)
+        .map_err(|e| e.to_string())?;
     let mut session = RuntimeAgentSession::new(document, viewport.width, viewport.height)
         .map_err(|e| e.to_string())?;
     session
@@ -219,11 +288,7 @@ fn render_case(
     {
         return Err("missing MomoBako accessibility root".into());
     }
-    let labels = match scene_id {
-        // 窄窗口的列表只留名称和大小两列。
-        "files-list-music" if viewport.width < 1200 => &["夜航.mp3", "名称", "大小"],
-        _ => scene_labels(scene_id, &page),
-    };
+    let labels = expected_labels(scene_id, &page, viewport.width);
     assert_scene_drawn(&accessibility, labels, scene_values(scene_id))?;
     if scene_id == "unsaved-edit" {
         assert_no_unsaved_stamp(&accessibility)?;
@@ -239,7 +304,11 @@ fn render_case(
     let hits = session.hit_test(20.0, 20.0);
     settle_dialogs(&mut session)?;
     let png = root.join(format!("{stem}.png"));
-    let stats = session.screenshot_png(&png).map_err(|e| e.to_string())?;
+    let stats = if scene_id.starts_with("live-model") {
+        screenshot_with_model(&mut session, model, &png, viewport)?
+    } else {
+        session.screenshot_png(&png).map_err(|e| e.to_string())?
+    };
     if stats.width != viewport.width
         || stats.height != viewport.height
         || stats.nonclear_ratio <= 0.0
@@ -316,6 +385,7 @@ fn root_listing(model: &ShellViewModel, entries: Vec<FileBrowserEntry>) -> Shell
 /// 根目录下的一个文件条目。
 fn file_entry(name: &str) -> FileBrowserEntry {
     FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
@@ -459,7 +529,14 @@ fn assert_scene_drawn(
             .iter()
             .any(|node| node.label.as_deref() == Some(**label))
     }) {
-        return Err(format!("missing label {label}"));
+        // 挨着写出画面上的字，不用再截图就知道期望写错了还是真的没画。
+        let shown = nodes.iter().filter_map(|node| {
+            (node.bounds.x > 270.0 && node.bounds.y > 36.0)
+                .then_some(node.label.as_deref())
+                .flatten()
+        });
+        let shown = shown.collect::<Vec<_>>().join("|");
+        return Err(format!("missing label {label}；画面上有：{shown}"));
     }
     if let Some(value) = values.iter().find(|value| {
         !nodes
@@ -489,6 +566,14 @@ fn assert_no_unsaved_stamp(
 fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
     match scene_id {
         "extensions" => &["文件系统与插件"],
+        // 字表开着时右栏列的是哪一类字，不是素材的信息。
+        // 压缩包：墙上写装箱单和缺哪一卷，打开以后当文件夹看，要密码的先问密码。
+        "archive-wall" => &["laoxiangji.7z", "授权说明.pdf"],
+        "archive-open" => &["海雾素材包", "封面.png", "全部取出来"],
+        "archive-pick" => &["海雾素材包", "取出来"],
+        "archive-entry" => &["说明.txt", "取出来"],
+        "archive-locked" => &["胶片扫描.7z.004", "这个包有密码", "密码不对，再试一次。"],
+        "live-font-glyphs" => &["思源黑体", "看哪一类字"],
         // 拓展页的文件导入工具页：夹具仓库和根目录，对话框没开。
         "file-import" => &[
             "文件导入",
@@ -568,17 +653,17 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
             "netease-cloud-music://account/123456",
             "打开来源设置",
         ],
-        // 单击只选中、留在文件列表：右侧详情写出这个文件的路径和大小。
-        "live-files-selected" => &["notes/page.pdf", "1820 B"],
-        // 右侧详情读回 cover.png 的注释和链接。
-        "files-selected-metadata" => &["封面候选，等待确认配色。", "https://example.com/cover"],
-        // 右键菜单开在 cover.png 上，带复制和重命名。
-        "live-menu" => &["复制到…", "重命名"],
+        // 单击只选中、留在文件列表：右侧详情写出这个文件的大小和类型。
+        "live-files-selected" => &["notes", "1820 B，PDF"],
+        // 右侧详情读回 cover.png 的标签，注释和链接由 `scene_values` 检查。
+        "files-selected-metadata" => &["移除标签“封面”", "打开链接"],
+        // 右键菜单开在 cover.png 上，带复制和改名。
+        "live-menu" => &["复制到", "改名"],
         // 选中一个文件以后打开的命令面板。
         "command-palette" => &["命令面板"],
         "copy-dialog" => &["复制到文件夹", "目标目录"],
         // 单击 cover.png 后打开重命名：标题、字段和按钮，草稿仍是原来的文件名。
-        "rename-dialog" => &["重命名文件", "新名称", "取消", "保存"],
+        "rename-dialog" => &["改名", "新名称", "取消"],
         // 从文件夹导入：对话框打开，路径留空，不提交，不编造成功。
         "import-folder-dialog" => &["从文件夹导入", "多个路径用分号分隔", "取消", "导入"],
         // 从 ZIP 导入：对话框打开，路径留空，不提交，不编造成功。
@@ -589,11 +674,11 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "import-eagle-move-dialog" => &["从 Eagle 剪切导入", "Eagle 资源库路径", "取消", "导入"],
         // 目录树里的 assets 打开重命名，不提交。
         "folder-rename-dialog" => &[
-            "重命名文件夹",
-            "正在重命名 assets。",
+            "文件夹改名",
+            "正在给 assets 改名。",
             "文件夹名称",
             "取消",
-            "保存",
+            "改名",
         ],
         // 目录树里的 assets 打开处理确认：两个选项和取消，不写成已经删除。
         "folder-delete-dialog" => &[
@@ -601,27 +686,31 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
             "将处理文件夹“assets”。请选择内部内容的处理方式。",
             "转移到上级目录",
             "保留内部文件和子文件夹，只删除当前这一层目录。",
-            "移入回收站",
+            "删到回收站",
             "将该目录及其全部内容移入回收站，可在回收站中还原。",
             "取消",
         ],
         // 图片幻灯片读不到文件：播放条写「图片无法播放」，停留时长（NanaUI `RangeField`「停留」）照常可调。
         "still-playback" => &["图片无法播放", "停留"],
         // 音频预览解不开：预览框里写失败标题和原因，不再只画唱片。
-        "preview-audio-failed" => &["无法预览该音频", "没有原生解码器"],
+        "preview-audio-failed" => &["voice", "无法识别压缩音频，文件可能已损坏"],
         // 刷新文件夹树时仓库还在同步：侧栏状态区写第一步和百分比。
         "folder-tree-refresh" => &["扫描文件夹结构", "33%"],
-        "filter-bar" => &["筛选「默认资源库」", "格式筛选"],
-        // 三个条件生效，结果是命中的 cover.png。
-        "filter-bar-active" => &["3 个条件", "默认资源库 / cover.png"],
+        "filter-bar" => &["格式筛选", "收起更多条件"],
+        // 三个条件生效，都写在搜索框里，下面的网格是 cover.png。
+        "filter-bar-active" => &["去掉 png", "去掉 红色", "去掉 3 星以上", "cover.png"],
+        // 选了红色，正在打「参」：建议里有标签和照原文找，数量是后端数的。
+        "search-suggest" => &["去掉 红色", "标签 参考", "名字和信息里有「参」", "1 项"],
+        // 标题照条件写。
+        "search-conditions" => &["红色、评分 4 星以上的素材", "cover.png"],
         // 查询跑完没有命中：空状态写明全部资源库里没有匹配的文件。
         "search-empty" => &[
-            "全部资源库 · 查询「不存在的文件」",
+            "全部资源库 · 「不存在的文件」",
             "0 个文件",
             "没有匹配的文件",
         ],
         // 有资源库，搜索派发出去时领域服务没起来：只画交回的失败原因，不写命中。
-        "search-failed" => &["全部资源库 · 查询「封面」", "领域服务未启动"],
+        "search-failed" => &["全部资源库 · 「封面」", "领域服务未启动"],
         // 没有资源库时的日志：历史答空，写空文案（说明由 `scene_values` 检查），不写四条夹具日志。
         "logs-no-library" => &[
             "系统日志",
@@ -648,33 +737,107 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         ],
         // 没有资源库：写空状态标题和说明，不写仓库名、命中或查询。
         "search-no-library" => &["搜索结果", "还没有可搜索的资源库"],
-        // 「音乐」文件夹认成音乐库：艺术家先收着，命中按「首」数。
-        "filter-facets" => &["筛选「音乐」", "艺术家筛选", "全部 9 个", "10 首", "3:42"],
-        "filter-facets-expanded" => &["筛选「音乐」", "收起", "旧仓库  1"],
-        "filter-facets-loading" => &["筛选「音乐」", "正在统计可选的取值…"],
+        // 「音乐」文件夹认成音乐库：艺术家先收着。
+        "live-game" => &[
+            "开始玩",
+            "现在算",
+            "NightKeeper.exe",
+            "原声带",
+            "看完整说明",
+        ],
+        "live-game-full" => &["2 / 7"],
+        "live-game-text" => &["收起", "手柄也能用，在设置里换键位。"],
+        "live-game-broken" => &["里面有什么看不了：文件夹没有权限读", "重试"],
+        "live-software" => &[
+            "安装 3.2.1",
+            "2.9.4，Windows，64 位，NSIS 安装包",
+            "3.2.1 是库里最新的一版。旧的两版共 158 MB。",
+            "NSIS 安装包，86 MB",
+        ],
+        "live-project" => &[
+            "打开项目",
+            "VS Code",
+            "Rust 71%",
+            "先跑起来",
+            "最近一次提交",
+        ],
+        "gather-drop" => &["放在这里", "收进「夏日企划」，记住网址"],
+        "gather-done" => &[
+            "刚从剪贴板收进来 3 项，还有 1 项库里有了。",
+            "这张库里有了",
+            "在「角色与人物」，新网址记在它上面了",
+            "还是收",
+            "刚收进来",
+        ],
+        // 瀑布流以外的排法没有那张卡片，动作写在句子里。
+        "gather-done-grid" => &["换掉旧的", "去看它", "撤销"],
+        "gather-watch" => &[
+            "图片\\屏幕截图",
+            "里有新文件就收进来，加上标签",
+            "正在盯着，今天收了 6 项。程序没开时落下的，下次打开会补上",
+            "先停一停",
+        ],
+        "gather-watch-trouble" => &["新图.png：磁盘满了"],
+        "gather-folder-tags" => &["收进这里的都加上标签", "夏日、参考"],
+        "live-studio-wall" => &[
+            "6 个画板",
+            "在玩",
+            "便携版",
+            "3 个版本",
+            "2 稿",
+            "桌面上的一只钟，指针跟着附近港口的潮水走。",
+        ],
+        "live-design" => &["这是第 3 稿，", "看前两稿", "正片叠底", "库里没找到"],
+        "live-design-layer" => &["只看着「落日」，", "看整张", "收起"],
+        "live-design-boards" => &["三稿", "手提袋", "旁边导出的图"],
+        "live-design-boards-full" => &["包装展开图 v3", "贴纸"],
+        "filter-facets" => &["艺术家筛选", "全部 9 个"],
+        "filter-facets-expanded" => &["收起", "旧仓库  1"],
+        "filter-facets-loading" => &["正在统计可选的取值…"],
         // 统计派发出去时领域服务没起来。
-        "filter-facets-failed" => &["筛选「音乐」", "统计取值失败：领域服务未启动", "重试"],
+        "filter-facets-failed" => &["统计取值失败：领域服务未启动", "重试"],
         // 移动还没回来：文件列写「正在处理文件」，任务弹层的仓库操作行爬到上限。
         "file-operation-progress" => &["正在处理文件", "移动文件", "移动到目标文件夹", "88%"],
         // 换仓库停在启动页第 2 步，侧栏收起。
         "repo-switch-startup" => &["扫描资源库文件", "同步文件变化"],
         // 刷新时同步还没回来：状态区忙碌行和任务弹层的「加载资源库」。
         "repo-refresh-sync" => &["正在同步仓库状态", "加载资源库", "加载资源库摘要"],
-        // 没有视频播放插件：播放条第二行写原因。
-        "preview-no-player" => &["没有可用于播放此媒体的插件", "未选择播放内容"],
+        "live-asmr" => &["雨夜书店", "播放 02 屋檐下的雨，正在播放", "随机播放"],
+        "live-anime" => &[
+            "第 3 集，已看 2 集",
+            "缺第 4–5 集",
+            "蓝字来自 Bangumi 412207。",
+        ],
+        "live-anime-cards" => &["潮声车站 第二季", "标题写进整个系列"],
+        "image-full" => &["适合窗口", "原始大小"],
+        // 没有视频播放插件：原因写在画面上。
+        "preview-no-player" => &["没有可用于播放此媒体的插件"],
         // Shift 选出一段再 Ctrl 加一项：详情写多选摘要。
-        "rename-batch-dialog" => &["批量重命名", "名称模板", "2 个名称不能用"],
+        "rename-batch-dialog" => &["批量改名", "名称模板", "2 个名称不能用"],
         "continue-list"
         | "continue-books-empty"
         | "continue-empty"
         | "continue-loading"
         | "continue-failed"
         | "continue-menu" => &["继续"],
-        "organize-selected" => &["批量编辑 12 个文件", "按模板整理..."],
+        "organize-selected" => &["选了 12 项", "按模板整理"],
         "organize-dialog" => &["整理 12 个文件", "会移动 9", "缺字段 2", "移动 9 个文件"],
         "organize-unfinished" => &["上次的整理没有做完", "退回", "继续"],
         "organize-finished" => &["已移动 8 个文件", "整批退回"],
-        "files-multi-select" => &["4 个项目", "4 个文件", "批量编辑 4 个文件"],
+        "files-multi-select" => &[
+            "选了 4 项",
+            "共 2.3 MB，直接拖到别的软件里也行",
+            "合成一组",
+            "批量改名",
+        ],
+        "files-manual-group" => &["组 · 3 项", "拆开这一组"],
+        "live-take" => &["复制", "用平时的软件打开", "合成一组", "导出 3 项"],
+        "take-exporting" => &["正在导出 2/3，植物速写.png", "取消"],
+        "take-exported" => &["看看导出来的", "导出 3 项"],
+        "take-preparing" => &["正在备文件，晴天.mp3", "取消"],
+        "live-open-with" => &["用 Photoshop 打开", "找别的软件", "只用这一次"],
+        "export-dialog" => &["导出 1 项", "关闭"],
+        "export-library" => &["导出整个资源库"],
         "lookup-idle" => &[
             "在 MusicBrainz 查信息",
             "会发送标题、艺术家和专辑，不发送文件名和路径。",
@@ -693,73 +856,32 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         ],
         "lookup-not-found" => &["没有找到匹配的录音。改一下标题或艺术家再试。", "再查一次"],
         "lookup-network" => &["连不上 MusicBrainz。检查网络后重试。", "重试"],
-        "lookup-batch-done" => &["在 MusicBrainz 查信息", "12 个项目"],
+        "lookup-anime" => &[
+            "补全信息",
+            "在 Bangumi 查信息",
+            "会发送标题和季标题，不发送文件名和路径。",
+        ],
+        "lookup-batch-done" => &["在 MusicBrainz 查信息", "选了 12 项"],
         // 1200 宽的窗口里列表放不下「专辑」列，让给大小和修改时间。
         "files-list-music" => &["艺术家", "山谷合唱团", "修改时间"],
-        "files-history" => &["修改历史", "3 次", "修改 评分"],
+        "files-history" => &["撤销", "重做", "更多信息"],
         // 侧栏点回收站。夹具摘要里回收站是 0，目录读回来是空列表，不编已删除文件。
-        "trash" => &[
-            "回收站",
-            "还原所有项目",
-            "清空回收站",
-            "选择一个文件或文件夹",
-            "在中间列表中选择目标，然后可执行还原或彻底删除。",
-        ],
+        "trash" => &["回收站", "还原所有项目", "清空回收站"],
         // 侧栏点未分类。摘要里只有根目录的 cover.png 对得上，不编别的文件。
-        "uncategorized" => &[
-            "未分类共 1 项。",
-            "cover.png",
-            "文件管理",
-            "选择一个文件或文件夹",
-            "在中间列表中选择目标查看详情。",
-        ],
+        "uncategorized" => &["未分类", "1 项，排成", "cover.png"],
         // 两个夹具文件都没有标签。
-        "untagged" => &[
-            "未标签共 2 项。",
-            "cover.png",
-            "page.pdf",
-            "文件管理",
-            "选择一个文件或文件夹",
-        ],
+        "untagged" => &["未标签", "2 项，排成", "cover.png", "page.pdf"],
         // 夹具没有访问时间：列表是空的，仍是文件浏览面板。
-        "recent" => &[
-            "按最近访问时间排序，共 0 项。",
-            "清空记录",
-            "文件管理",
-            "选择一个文件或文件夹",
-            "在中间列表中选择目标查看详情。",
-        ],
+        "recent" => &["最近使用", "0 项，最近访问的在前，排成", "清空记录"],
         // 夹具没有导入动作：切到动作面板再答空列表。只写页头和空状态，不编动作名或运行结果。
         "repository-actions" => &["仓库动作", "动作", "0 项", "当前仓库没有导入动作。"],
-        // 进入夹具目录 assets：面包屑停在这一层，列表只有树里的子文件夹 covers。
-        // 右侧是目录摘要，不是「选择一个文件」。
-        "assets-directory" => &[
-            "根目录",
-            "assets",
-            "covers",
-            "直属文件",
-            "直属子文件夹",
-            "当前视图总条目",
-        ],
-        // 进入夹具目录 covers：这一层没有子项。面包屑是根目录 / assets / covers，
-        // 列表不编文件；右侧仍是目录摘要，计数是 0。
-        "covers-directory" => &[
-            "根目录",
-            "assets",
-            "covers",
-            "assets/covers",
-            "直属文件",
-            "直属子文件夹",
-            "当前视图总条目",
-            "0",
-        ],
-        // 夹具没有智能文件夹：打开后的结果页列表是空的，不写命中数。空文案是只读虚拟视图的详情。
-        "smart-folder" => &[
-            "智能文件夹",
-            "选择一个文件或文件夹",
-            "在中间列表中选择目标查看详情。",
-            "还没有智能文件夹。",
-        ],
+        // 进入夹具目录 assets：标题是这一层，列表只有树里的子文件夹 covers。
+        "assets-directory" => &["assets", "covers", "1 项，按"],
+        // 进入夹具目录 covers：这一层没有子项。标题是 covers，
+        // 句子里带着上级 assets，列表不编文件。
+        "covers-directory" => &["covers", "assets", "0 项，按"],
+        // 夹具没有智能文件夹：打开后的结果页列表是空的，不写命中数。
+        "smart-folder" => &["智能文件夹", "还没有智能文件夹。"],
         // 来源登录过期：单曲右键菜单里的来源动作禁用，后面一行写原因。
         "source-menu-unavailable" => &[
             "来源认证或本地缓存不可用",
@@ -768,10 +890,10 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         ],
         // 下载单曲到其他资源库、有两个候选：弹出选择，列出两个资源库。
         "source-download-target" => &["选择目标资源库", "下载到 第二资源库", "下载到 第三资源库"],
-        // 在线单曲的播放源还在准备：预览框是准备卡，写文件名和「准备音频」。
-        "online-preview-preparing" => &["文件预览", "晴天.mp3", "准备音频"],
-        // 在线单曲的播放源准备失败：预览框写失败标题、插件交回的原话和「重试」。
-        "online-preview-failed" => &["无法预览该音频", "网易云登录已失效，请重新登录", "重试"],
+        // 在线单曲的播放源还在准备：正在放的那一轨写「正在读取…」。
+        "online-preview-preparing" => &["晴天", "正在读取…"],
+        // 在线单曲的播放源准备失败：那一轨写插件交回的原话和「重试」。
+        "online-preview-failed" => &["晴天", "网易云登录已失效，请重新登录", "重试"],
         // 播放集里的在线单曲准备失败：播放条第二行写原话，「播放」可点。
         "online-playback-failed" => &[
             "我喜欢的音乐",
@@ -786,6 +908,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
 fn scene_values(scene_id: &str) -> &'static [&'static str] {
     match scene_id {
         "unsaved-edit" => &["第 2 页的表格还要核对。"],
+        "files-selected-metadata" => &["封面候选，等待确认配色。", "https://example.com/cover"],
         "conflict" => &["封面改用暖色版本。"],
         "rename-dialog" => &["cover.png"],
         "folder-rename-dialog" => &["assets"],
@@ -802,8 +925,8 @@ fn page_labels(page: &ShellPage) -> &'static [&'static str] {
         ShellPage::Loading => &["扫描资源库文件"],
         ShellPage::EmptyRepository => &["还没有可用资源库"],
         ShellPage::Error => &["加载失败"],
-        ShellPage::FileList => &["根目录"],
-        ShellPage::SelectedFile => &["文件预览"],
+        ShellPage::FileList => &["全部"],
+        ShellPage::SelectedFile => &["更多信息", "返回"],
         ShellPage::Playlists => &["选择一个播放集"],
         ShellPage::PluginSettings => &["文件系统与插件"],
         ShellPage::TaskRunning => &["扫描默认资源库"],
@@ -812,9 +935,10 @@ fn page_labels(page: &ShellPage) -> &'static [&'static str] {
         // 自动保存撞上服务器的新版本：冲突提示和采用服务器版本的入口。
         ShellPage::Conflict => &["版本冲突，未写入", "采用服务器版本"],
         // 右侧详情是选中的 notes/page.pdf，草稿由 `scene_values` 检查。
-        ShellPage::UnsavedEdit => &["notes/page.pdf"],
+        ShellPage::UnsavedEdit => &["notes", "1820 B，PDF"],
         ShellPage::Settings => &["管理仓库服务、插件、缓存与 API 契约。"],
         ShellPage::SettingsError => &["读取插件目录失败：拒绝访问。 (os error 5)"],
+        ShellPage::Keys => &["快捷键", "Ctrl+I 是「显示或隐藏详情」，再按一次就换过来"],
         ShellPage::Logs => &["系统日志"],
     }
 }
@@ -834,6 +958,7 @@ fn page_slug(page: &ShellPage) -> &'static str {
         ShellPage::UnsavedEdit => "unsaved-edit",
         ShellPage::Settings => "settings",
         ShellPage::SettingsError => "settings-error",
+        ShellPage::Keys => "keys",
         ShellPage::Logs => "logs",
     }
 }

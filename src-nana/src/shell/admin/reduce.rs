@@ -28,6 +28,9 @@ pub(crate) fn open_panel(model: &mut ShellViewModel, panel: WorkspacePanel) {
     if panel == WorkspacePanel::Logs {
         model.admin.begin_logs_load();
     }
+    if panel == WorkspacePanel::Clients {
+        model.clients.reload();
+    }
     if panel == WorkspacePanel::Extensions
         && model.admin.plugins.is_empty()
         && !model.admin.loading_settings
@@ -97,6 +100,7 @@ pub(crate) fn settings_loaded(
                 eprintln!("Nana {diagnostic}");
             }
             if current {
+                crate::shell::commands::report_problems(&settings);
                 model.settings = settings;
             } else {
                 eprintln!("Nana 读设置文件的这段时间里改过设置，读到的旧内容不换上");
@@ -122,6 +126,11 @@ pub(crate) fn set_theme(model: &mut ShellViewModel, theme: String) {
         return;
     }
     model.settings.theme = theme;
+    settings_changed(model);
+}
+
+/// 改了内存里的设置以后调用：写进设置文件。正在写时等它写完再写最新的。
+pub(crate) fn settings_changed(model: &mut ShellViewModel) {
     if model.admin.settings_sync.note_change() {
         model.admin.push_effect(AdminEffect::SaveSettings);
     }
@@ -270,17 +279,11 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: AdminMessage) {
         } => apply_bundle(model, plugins, api, external),
         AdminMessage::SetCornerStyle(style) => set_corner_style(model, &style),
         AdminMessage::SetCornerRadius(value) => set_corner_radius(model, &value),
-        AdminMessage::CopyExternal { label, value } => copy_external(model, &label, &value),
-        AdminMessage::ExportExternal => export_external(model),
-        AdminMessage::CompleteExport(path) => complete_export(model, path),
-        AdminMessage::WriteFinished(Ok(())) => {
-            model.admin.external_error.clear();
-            model.admin.external_message = "external-api.json 已导出。".into();
-        }
-        AdminMessage::WriteFinished(Err(error)) => {
-            eprintln!("Nana 外部连接导出失败：{error}");
-            model.admin.external_message.clear();
-            model.admin.external_error = format!("导出失败：{error}");
+        AdminMessage::CopyFailed(error) => {
+            model.clients.copy_failed();
+            model
+                .status
+                .fail(FailureSource::Settings, format!("复制失败：{error}"));
         }
         AdminMessage::SetAudioPlayer(plugin_id) => model.set_audio_preference(plugin_id),
         AdminMessage::ToggleLogLevel(level) => {

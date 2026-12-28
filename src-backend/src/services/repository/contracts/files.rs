@@ -24,38 +24,6 @@ pub struct FileCreateRequest {
     pub name: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FileImportRequest {
-    pub repo_id: String,
-    pub parent_path: Option<String>,
-    pub source_paths: Vec<String>,
-    /// 目标文件夹里已有同名条目（或同一批里名字重复）时跳过它、照常导入其余的，已有的文件不覆盖。
-    /// 不传或为假时照旧整批拒绝（`entry already exists`），一个都不导入。
-    #[serde(default)]
-    pub skip_existing: bool,
-}
-
-/// 导入的结果：导入以后目标文件夹的目录快照，加上因为同名跳过的条目。快照的字段摊平在同一层，只认目录快照的
-/// 调用方照旧能读。
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct FileImportResponse {
-    #[serde(flatten)]
-    pub snapshot: FileBrowserSnapshot,
-    /// `skipExisting` 时跳过的条目，写成它们在目标资源库里的相对路径；没有跳过时不写这个键。
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub skipped_entries: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct FileArchiveImportRequest {
-    pub repo_id: String,
-    pub parent_path: Option<String>,
-    pub archive_path: String,
-}
-
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct EagleLibraryImportRequest {
@@ -110,25 +78,10 @@ pub struct EagleLibraryImportWarning {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct EagleLibraryPluginImportResponse {
-    pub summary: EagleLibraryImportSummary,
-    pub warnings: Vec<EagleLibraryImportWarning>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
 pub struct EagleLibraryImportResponse {
     pub snapshot: FileBrowserSnapshot,
     pub summary: EagleLibraryImportSummary,
     pub warnings: Vec<EagleLibraryImportWarning>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalAddAssetClient {
-    pub id: Option<String>,
-    pub name: Option<String>,
-    pub version: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -137,6 +90,9 @@ pub struct ExternalAddAssetItem {
     pub kind: String,
     pub url: Option<String>,
     pub filename: Option<String>,
+    /// 在哪个网页上看到的，和它在网页里的哪个框架中。决定能不能去内网取；网页也当来历记下。
+    pub page_url: Option<String>,
+    pub frame_url: Option<String>,
     pub headers: Option<BTreeMap<String, String>>,
     pub metadata: Option<BTreeMap<String, serde_json::Value>>,
 }
@@ -144,9 +100,10 @@ pub struct ExternalAddAssetItem {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalAddAssetRequest {
+    /// 外部程序自己起的编号，重复提交时认得出是同一次。
+    pub request_id: Option<String>,
     pub repo_id: String,
     pub parent_path: Option<String>,
-    pub client: Option<ExternalAddAssetClient>,
     pub items: Vec<ExternalAddAssetItem>,
 }
 
@@ -156,6 +113,9 @@ pub struct ExternalImportedAsset {
     pub item_index: usize,
     pub asset_id: Option<String>,
     pub path: String,
+    /// 库里本来就有，`path` 是已有的那件；没有再收一份。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub duplicate: bool,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -187,6 +147,15 @@ pub struct ExternalAddAssetResponse {
     pub summary: ExternalAddAssetSummary,
 }
 
+/// 请求里的一条路径，调用方以为它是哪一件。动手以前核对，对不上就不动，见 `docs/api-design.md` 的「Acting on a list」。
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedEntry {
+    /// 和请求里写的一样；代表整个文件夹的是那个文件夹。
+    pub path: String,
+    pub asset_id: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileCopyRequest {
@@ -194,6 +163,8 @@ pub struct FileCopyRequest {
     pub source_paths: Vec<String>,
     pub parent_path: Option<String>,
     pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -239,6 +210,8 @@ pub struct FileRenameRequest {
     pub repo_id: String,
     pub path: String,
     pub new_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 /// 批量重命名：每个文件各给一个新名字，留在原来的目录。
@@ -247,6 +220,8 @@ pub struct FileRenameRequest {
 pub struct FileBatchRenameRequest {
     pub repo_id: String,
     pub items: Vec<FileRenameItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -262,6 +237,9 @@ pub struct FileBatchRenameResponse {
     pub repo_id: String,
     pub renamed: Vec<FileRenamed>,
     pub failures: Vec<FileRenameFailure>,
+    /// 这一批在操作记录里的编号，撤销用；一个也没改成时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,6 +262,8 @@ pub struct FileMoveRequest {
     pub repo_id: String,
     pub source_paths: Vec<String>,
     pub parent_path: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -313,6 +293,9 @@ pub(in super::super) struct TrashManifest {
 pub(in super::super) struct TrashManifestEntry {
     pub(in super::super) original_path: String,
     pub(in super::super) trash_path: String,
+    /// 当时所在文件夹的编号，放回时跟着它走。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in super::super) folder_id: Option<String>,
     pub(in super::super) deleted_at: String,
     pub(in super::super) kind: String,
 }
@@ -323,7 +306,7 @@ pub(in super::super) struct ThumbnailRecord {
     pub(in super::super) custom: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in super::super) struct DirectoryRecord {
     pub(in super::super) path: String,
     pub(in super::super) parent_path: String,
@@ -379,6 +362,13 @@ pub(in super::super) struct ExistingAssetRecord {
     pub(in super::super) provider_item_id: Option<String>,
     pub(in super::super) source_payload: Option<serde_json::Value>,
     pub(in super::super) local_absolute_path: Option<String>,
+    /// 同步什么时候发现它不见了；在程序里删掉的没有。
+    pub(in super::super) missing_since: Option<String>,
+    pub(in super::super) filename: String,
+    pub(in super::super) extension: String,
+    pub(in super::super) version: i64,
+    /// 默认元数据补齐到哪里，见 `sync_unchanged.rs`。
+    pub(in super::super) defaults_from: Option<String>,
 }
 
 #[derive(Debug, Clone)]

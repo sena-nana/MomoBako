@@ -28,6 +28,7 @@ const REPO: &str = "repo-a";
 
 pub(super) fn summary(repo_id: &str, status: &str) -> RepositorySummary {
     RepositorySummary {
+        synced: false,
         repo_id: repo_id.into(),
         name: format!("仓库 {repo_id}"),
         path: format!("C:/{repo_id}"),
@@ -41,6 +42,7 @@ pub(super) fn summary(repo_id: &str, status: &str) -> RepositorySummary {
         asset_count: 0,
         updated_at: String::new(),
         local_cache: None,
+        library: None,
         authentication: None,
     }
 }
@@ -206,11 +208,8 @@ pub(super) fn bundle(plugins: Vec<PluginManifest>) -> ShellMessage {
         }),
         external: Ok(ExternalApiConnectionStatus {
             base_url: "http://127.0.0.1:1".into(),
-            token: "token".into(),
             version: "0".into(),
-            started_at: String::new(),
             ready: true,
-            connection_file_path: String::new(),
         }),
     })
 }

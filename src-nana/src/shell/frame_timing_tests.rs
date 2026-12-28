@@ -13,7 +13,7 @@ use crate::frame_clock::{FrameClock, FrameStep};
 use crate::window_host::{next_timer_in_ms, pass_timer_time, prepare_motion, run_timers};
 
 use super::{
-    InspectEffect, InspectMessage, ShellMessage, ShellPage, ShellViewModel, SidebarMessage,
+    FinderMessage, InspectEffect, ShellMessage, ShellPage, ShellViewModel, SidebarMessage,
 };
 
 /// 用户操作之前闲着的时间。
@@ -47,7 +47,7 @@ fn searched(model: &mut ShellViewModel) -> bool {
         .inspect
         .take_effects()
         .iter()
-        .any(|effect| matches!(effect, InspectEffect::Search { .. }))
+        .any(|effect| matches!(effect, InspectEffect::CountText { .. }))
 }
 
 /// 闲 `IDLE_MS` 以后做两个操作，再按 `drive` 走到最后一个时刻（从操作起算的毫秒），每个时刻取一次状态。
@@ -59,9 +59,7 @@ fn run(drive: Drive, checkpoints_ms: &[u64]) -> Run {
     clock.sync_timers(start);
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
     pass_timer_time(&mut model, clock.sync_timers(at(0)));
-    model.reduce(ShellMessage::Inspect(InspectMessage::SetQuery(
-        "cover".into(),
-    )));
+    model.reduce(ShellMessage::Finder(FinderMessage::SetText("cover".into())));
     model.reduce(ShellMessage::Sidebar(SidebarMessage::RefreshFolderTree));
     let _ = model.inspect.take_effects();
     let mut window = ApplicationWindow::new();
@@ -118,8 +116,8 @@ fn run(drive: Drive, checkpoints_ms: &[u64]) -> Run {
     Run { samples, wakes }
 }
 
-/// 同样走 1 秒：只靠叫醒和 30 帧、120 帧一直画，在 200ms、300ms 和 1000ms 的仓库操作进度和搜索是否已跑完全一样，
-/// 而且和真实时间对得上；闲着的 5 秒不算进搜索延时和爬升间隔。叫醒只发生在到期的时刻：250ms 的搜索一次，
+/// 同样走 1 秒：只靠叫醒和 30 帧、120 帧一直画，在 200ms、300ms 和 1000ms 的仓库操作进度和搜索建议的数量问没问全一样，
+/// 而且和真实时间对得上；闲着的 5 秒不算进搜索延时和爬升间隔。叫醒只发生在到期的时刻：250ms 的数量一次，
 /// 220、440、660、880ms 的爬升各一次。
 #[test]
 fn wakeups_and_frames_reach_the_same_state_in_the_same_real_time() {

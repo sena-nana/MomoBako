@@ -33,7 +33,15 @@ pub const PLUGIN_LOG_EVENT: &str = "momobako.plugin.log";
 static EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 pub mod candidates;
+pub mod disk;
+mod owed;
+pub mod pages;
+pub mod paths;
 pub mod process;
+pub mod season;
+pub mod similarity;
+pub mod state;
+mod wire;
 
 thread_local! {
     static PENDING_EVENTS: RefCell<Vec<DomainEvent>> = const { RefCell::new(Vec::new()) };
@@ -218,6 +226,9 @@ impl Runner for MomoPluginRunner {
                     .unwrap_or(task.protocol_id.as_str())
                     .to_string();
                 PENDING_EVENTS.with(|events| events.borrow_mut().clear());
+                disk::forget();
+                pages::forget_stale();
+                state::forget_stale();
                 let response = (self.handler)(PluginCallEnvelope {
                     method,
                     payload: task.payload.as_value().clone(),
@@ -257,7 +268,15 @@ impl Runner for MomoPluginRunner {
                 }
             })
             .collect();
-        Ok(CompletionBatch::from_results(&batch, results))
+        let completion = CompletionBatch::from_results(&batch, results);
+        Ok(wire::refuse_oversized(
+            completion,
+            &self.runtime.plugin_id,
+            |index| match batch.payload_task(index) {
+                Ok(task) => task.protocol_id.trim_start_matches("momobako.").to_string(),
+                Err(_) => "这次调用".to_string(),
+            },
+        ))
     }
 }
 

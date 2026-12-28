@@ -33,10 +33,16 @@
   - `events`
   - `schema_version`
 
+- 数据库结构版本比程序认识的新时拒绝打开，文件一个字节都不改；资源库仍留在列表里，提示先更新程序。
+
+- `assets`、`metadata`、`tags` 只由 `asset_store` 写，`directories` 和 `folder_ids` 只由 `folders` 写。`directories` 是扫描结果，会整份重写；用户给文件夹加的东西认 `folder_ids` 里的编号
+- 素材的 `modified_at` 是文件自己的修改时间，改元数据只动 `updated_at` 和版本
+
 ## Sync Model
 
 - Full scan walks repository files excluding `.momo`
 - Existing asset paths are reconciled against disk
+- 旧路径没了、新路径多出来时先认搬家（`sync_moves`）：大小和内容哈希恰好一对一的，素材编号不变；过半文件到了同一个新文件夹的，算整个文件夹搬走，文件夹编号和里面的小文件一起跟过去。改名的两半分两批报来时，旧路径先报的十分钟内仍认得；新路径先报的认不出，算新文件。在程序里删掉的不参与
 - Missing files are marked `deleted`
 - New files create:
   - asset row
@@ -76,7 +82,7 @@
 
 - Caches are files on disk under each repository's `.momo/`: `thumbnails/` and the subdirectories of `cache/` (Office preview PDFs, 网易云 playback cache, download staging). Metadata and queries are read from SQLite each time; there is no in-memory LRU.
 - The Settings page shows the active repository's cache usage (file count and bytes per cache directory), measured on disk by `cache_usage.rs`.
-- Thumbnail cache files use sha256 hex filenames. The backend generates thumbnails for images, videos and audio covers; custom thumbnails (local file, remote URL or image bytes) are saved through the thumbnail API.
+- Thumbnail cache files use sha256 hex filenames. The backend generates thumbnails for images, videos and audio covers. An audio cover is the picture inside the file, read with lofty (`services/audio_tags.rs`), else a `cover`, `folder`, `front`, `albumart` or `album` picture in the same folder; no external tool is involved. Every image decode, thumbnail or desktop preview, goes through `services/image_codec`: `image` for bitmaps and an SVG rasterizer the desktop registers at startup. Formats it cannot open go to a process plugin that declares `contributes.imageDecoder` (`mutsuki_host/image_decoder.rs`), which writes an ordinary image file for `image_codec` to read; decoders that can crash the process therefore never run in the host. It applies orientation, reports a corrupt file as an error instead of panicking, and lays transparent pixels on a light or dark ground picked from the content, because thumbnails are JPEG and the full-screen viewer is always dark. Moving pictures are read frame by frame by `image_codec/animation.rs`: the frame table comes from the dependency-free crate `src-motion/` (`momobako-motion`, also used by `parser-image` to count frames), pixels from `gif`, `png` and `image-webp`, and one canvas composes them. Custom thumbnails (local file, remote URL or image bytes) are saved through the thumbnail API.
 - Prepared preview and playback sources are local files; the Nana host reads their bytes in process through the query service (`RepositoryQueryService`), except audio and video, which playback opens by path (see [Streaming playback](#streaming-playback)). The runtime serves no preview URLs.
 
 ## Plugin Architecture
@@ -109,18 +115,24 @@
 
 ### Online lookup
 
-- An online provider plugin turns a few metadata values into one request and classifies the answer. Everything else is host work, in `src-backend/src/services/repository/lookup.rs` and its submodules: which manifests register (`contribution.rs`), which values may leave (`query.rs`), pacing and throttle waits (`pace.rs`), the 30-day answer cache in the plugin's data directory (`cache.rs`), retries, cancellation and storing.
+- An online provider plugin turns a few metadata values into one request (a few when the service needs a search and then the details) and classifies the answer. Everything else is host work, in `src-backend/src/services/repository/lookup.rs` and its submodules: which manifests register (`contribution.rs`), which values may leave (`query.rs`), pacing and throttle waits (`pace.rs`), the 30-day answer cache in the plugin's data directory (`cache.rs`), retries, cancellation and storing.
 - The host hands the plugin only the values of the declared fields. Paths, filenames and library names never cross that boundary. Because import seeds `title` with the filename, a title nobody has written counts as missing.
 - Results are ordinary candidates in `providerCandidates`, so adoption, revisions and undo are the existing ones. Several candidates of one source are alternatives: batch adoption uses the first and never fills gaps from the others.
 - The lookup is the built-in task `momobako.metadata.lookup`. It holds no write lock while asking and takes it once per file to store. Unlike the other tasks it publishes progress while it runs, through the report callback the task runtime gives the executor.
 - Contracts: [API 设计](./api-design.md), `assets:lookupMetadata` and Plugin API. Desktop: `src-nana/src/shell/lookup.rs` (state and reducer), `shell/files_view/lookup.rs` (view), `dispatch/lookup.rs` (service calls).
+
+### Gathering
+
+- Everything that enters a library goes through `src-backend/src/services/repository/gather.rs` and its submodules: `take` (bring one source to staging), `net` (downloads), `address` (which addresses may be reached), `page` (addresses in a dropped HTML fragment), `duplicates`, `naming`, `rules` (tags a folder gives), `commit` (put everything in place under the write lock), `origin` (what is written about where it came from), `staging` (the folder, its lock and the plan) and `watch` (folders outside the library: `worker` one round, `listen` the background thread, `scan` which files are ready, `nesting` rules and libraries inside each other, `take_away` when an original may go). The external API (`external_assets.rs`), Eagle import, archives, downloads into a library and copies inside a library build a `Job` for the same pipeline; none of them writes files itself.
+- Taking holds no lock and leaves nothing behind when it is cancelled. Committing writes the plan first and then renames; it can be run again from any point, which is how a crash is finished on the next start.
+- Contracts: [API 设计](./api-design.md), Gather API. Desktop: `src-nana/src/shell/gather.rs` (what was offered, what came back), `shell/watch.rs` (rules of a folder), `dispatch/gather.rs` and `dispatch/watch.rs` (service calls), `screenshot.rs` and `global_keys.rs` (Windows only; elsewhere they say so).
 
 ### Cooperative cancellation for long tasks
 
 - MomoBako's built-in long-task runner uses the Host-owned `NativeRunner` cancellation probe. Repository code only sees a read-only domain cancellation interface; no cancellation handle or registry is added to the wire schema.
 - "Cancellation requested" means the probe is set. The worker may still be waiting for a repository write lock, finishing the current atomic batch item, synchronizing the watcher/index, or returning from an external plugin call.
 - "Worker finalizing" is non-terminal. Core publishes the cancelled terminal state only after the worker has stopped and discards any result or progress events produced after cancellation was requested. The exception is `momobako.metadata.lookup`: a cancelled lookup completes with its normal result, marked `cancelled`, because what it found is already stored and the desktop has to show it.
-- Batch operations use one item as the atomic boundary. Completed items remain on disk and in the index, while unstarted items have no side effects. File copies and archive extraction write to temporary siblings and publish with a rename only after the complete file is written.
+- Batch operations use one item as the atomic boundary. Completed items remain on disk and in the index, while unstarted items have no side effects. Collecting files is one unit: nothing is in the library until all of it has been taken, and what was taken is renamed into place.
 - Native filesystem loops check cancellation between items and I/O chunks. External plugin calls cannot be interrupted in-process; cancellation is observed as soon as the call returns, after any required repository consistency cleanup.
 - Hosts request cancellation through `TaskService::cancel` and wait for the real terminal outcome. The Nana task popover shows a cancel button on every task whose snapshot is `cancellable`.
 
@@ -144,7 +156,14 @@ Audio and video are decoded while they play (`src-nana/src/shell/player/stream.r
 
 - **Session**: `StreamHandle` is all the UI holds. It sends play, pause, seek and volume, and reads position, duration and the current frame; each call only takes a short lock. The handle is opened in a service task, which waits until the first audio or frame is decoded, so a damaged file fails at load time.
 - **Threads**: the decode thread owns the decoder and fills the buffers. Files with audio get a second thread that feeds the sound device. No lock is held while decoding or writing to the device. Dropping the last handle signals both threads and does not wait for them.
-- **Decoders** (`decoder.rs`, trait `StreamDecoder`): WAV with the built-in parser, MP3 / FLAC / Ogg with symphonia, everything else with Windows Media Foundation, all reading from the file path. Video frames are scaled to the size the preview is painted at.
+- **Decoders** (`decoder.rs`, trait `StreamDecoder`): WAV with the built-in parser; MP3, FLAC, Ogg, Opus, M4A (AAC and ALAC), AAC, AIFF and MKA with symphonia (Opus through `symphonia-opus`); WMA with Windows Media Foundation; video with Media Foundation or ffmpeg, all reading from the file path. For M4A, AAC, Opus and MKA Media Foundation goes first where it exists, because it decodes HE-AAC and multichannel AAC; symphonia is the fallback and handles mono and stereo AAC-LC only. The extension lists live in `shell/media_formats.rs`. A seek after the end reopens the file, because the MP4 reader yields no packets once it has reached the end. Video frames are scaled to the size the preview is painted at.
+- **Video and subtitles** (`stream/ffmpeg.rs`, `stream/ffmpeg/`): Media Foundation draws no subtitles and cannot decode 10-bit H.264, so files with subtitles or more than one audio track and those files go to ffmpeg; other video stays with Media Foundation, and ffmpeg is the fallback. When ffmpeg has not been downloaded yet, whatever Media Foundation can play starts at once while the download runs in the background; only files it cannot play wait for it.
+  - Picture and sound come from one ffmpeg process each, as raw RGBA at a fixed frame rate and 48 kHz stereo on standard output, so the frame count is the timestamp. Seeking, a larger display size and a new subtitle restart the process at the right position. Dropping the decoder kills the processes and waits for them, which also closes the file.
+  - The subtitle is burned into the picture by libass. Text subtitles and attached fonts are extracted once into a temporary folder (reading them from the video would rescan the whole file on every seek); playback does not wait for that beyond 300 ms, and the picture switches over when it is done. That folder is the working directory, so filters only see short safe names. Files with the same name next to the video are converted to UTF-8 first. Bitmap subtitles are overlaid.
+  - The choice is simplified Chinese, Chinese of unknown script, traditional Chinese, the default track, then the first; a file next to the video wins over a track of the same language, and signs-only (forced) tracks come last. With a Chinese dub only a default track or a file next to the video is shown.
+  - Subtitles and audio tracks can be switched while playing (`stream/tracks.rs`, names in `ffmpeg/names.rs`). The selection lives in the shared state with a counter; the decode thread passes it to the decoder. A new subtitle only restarts the picture at the current position, so the sound keeps going and the last frame stays until the new one is ready; a text track that has not been extracted yet keeps the old subtitle until it is. A new audio track seeks to the current position. A subtitle that cannot be read is turned off and marked in the list. `player/tracks.rs` keeps the user's choice for the next files in the same folder during this run; it is not saved.
+  - Track lists come from `backend::services::media_probe`, which reads what `ffmpeg -i` prints, so `ffprobe` is not needed; the thumbnail generator uses it for the duration and takes the picture one fifth into the film.
+  - Tests and the offscreen acceptance build do not use ffmpeg unless a test asks for it.
 - **Clock** (`clock.rs`): the number of samples the device has played is the master clock. Without an audio track or a device, and after the audio track ends, system time takes over from the current position.
 - **Sound** (`output.rs`, trait `AudioOutput`): WASAPI shared mode on Windows (`wasapi.rs`). A removed device or a changed default device closes the stream and opens a new one. Other platforms have no output, and test builds never open a device.
 - **Buffers** (`buffer.rs`): at most 2 s of audio, and 1 s or 128 MiB of video, whichever is reached first. Every seek starts a new generation and clears the buffers; results of an older seek are dropped.

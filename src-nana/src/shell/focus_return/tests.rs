@@ -24,11 +24,7 @@ const HEADER: &str = "资源库 · 默认资源库";
 const FORM_BACKEND: &str = "WebDAV 测试";
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 焦点放到无障碍名是 `label` 的控件上，按一下 `key`。
@@ -87,7 +83,7 @@ fn a_dialog_from_the_entry_menu_returns_focus_to_the_entry() {
     let mut harness = ShellHarness::mount(scene("live-files-plain"));
     let card = harness.node("cover.png");
     press_on(&mut harness, "cover.png", "ContextMenu");
-    walk_to(&mut harness, "复制到…");
+    walk_to(&mut harness, "复制到");
     harness.press_key("Enter");
     assert_eq!(harness.model.files.dialog, FileDialog::Copy);
     harness.finish_motion();
@@ -109,9 +105,9 @@ fn a_dialog_from_the_entry_menu_returns_focus_to_the_entry() {
         .nodes()
         .into_iter()
         .find(|node| {
-            node.role == AccessibilityRole::MenuItem && node.label.as_deref() == Some("复制到…")
+            node.role == AccessibilityRole::MenuItem && node.label.as_deref() == Some("复制到")
         })
-        .expect("菜单里没有「复制到…」")
+        .expect("菜单里没有「复制到」")
         .id;
     let (x, y) = harness.center(item);
     let clicked = harness.click_messages(x, y);
@@ -171,7 +167,7 @@ fn an_import_dialog_returns_focus_to_the_import_button() {
     );
 
     press_on(&mut harness, "添加", "Enter");
-    for _ in 0..3 {
+    for _ in 0..4 {
         harness.press_key("ArrowDown");
     }
     assert_eq!(harness.focused_label().as_deref(), Some("从文件夹导入"));
@@ -274,7 +270,7 @@ fn a_dialog_from_the_folder_menu_returns_focus_to_the_folder_row() {
     let row = harness.keyed(&folder_row_key("assets")).expect("文件夹行");
     harness.right_click(row);
     assert!(harness.model.sidebar.folder_menu.is_some());
-    harness.click_label("重命名");
+    harness.click_label("改名");
     harness.finish_motion();
     assert!(harness.model.sidebar.folder_dialog.open);
     escape(&mut harness);
@@ -293,14 +289,14 @@ fn a_deleted_folder_hands_focus_to_its_tree() {
     harness.focus(covers);
     harness.press_key("ContextMenu");
     harness.press_key("ArrowUp");
-    assert_eq!(harness.focused_label().as_deref(), Some("删除"));
+    assert_eq!(harness.focused_label().as_deref(), Some("删除文件夹"));
     harness.press_key("Enter");
     harness.finish_motion();
     assert!(
         harness.model.sidebar.folder_delete_open(),
         "处理文件夹的对话框打开"
     );
-    harness.click_label("移入回收站");
+    harness.click_label("删到回收站");
     assert!(harness.model.files.mutating, "交给文件服务删除");
     harness.apply(ShellMessage::Files(FilesMessage::MutationSnapshot {
         repo_id: REPO.into(),
@@ -342,14 +338,17 @@ fn a_deleted_folder_hands_focus_to_its_tree() {
 fn a_renamed_entry_hands_focus_to_the_file_list() {
     let mut harness = ShellHarness::mount(scene("live-files-plain"));
     press_on(&mut harness, "cover.png", "ContextMenu");
-    walk_to(&mut harness, "重命名");
+    walk_to(&mut harness, "改名");
     harness.press_key("Enter");
     harness.finish_motion();
     assert_eq!(harness.model.files.dialog, FileDialog::Rename);
     harness.apply(ShellMessage::Files(FilesMessage::DraftChanged(
         "poster.png".into(),
     )));
-    harness.click_label("保存");
+    let submit = harness.keyed("file-dialog-submit").expect("改名按钮");
+    let (x, y) = harness.center(submit);
+    let clicks = harness.click_messages(x, y);
+    harness.settle(clicks);
     assert!(harness.model.files.mutating, "交给文件服务改名");
     let mut renamed = root_snapshot();
     renamed.entries = vec![
@@ -379,6 +378,7 @@ fn entry(path: &str, kind: &str) -> FileBrowserEntry {
     let name = path.rsplit('/').next().unwrap_or(path).to_string();
     let file = kind == "file";
     FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
@@ -441,7 +441,9 @@ fn smart(names: &[&str]) -> Vec<SidebarSmartFolder> {
             id: name.to_string(),
             parent_id: None,
             name: name.to_string(),
-            filter: Default::default(),
+            query: Default::default(),
+            inherits: true,
+            detached_by_upgrade: false,
             children: Vec::new(),
         })
         .collect()

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::ShellViewModel;
+use super::conditions::{items_of, only_kind};
 use super::files::{FileContext, fold};
 use super::plugin_ui::{KindSource, LoadedUi};
 use super::workspace::WorkspacePanel;
@@ -84,10 +85,10 @@ pub(super) fn active(model: &ShellViewModel) -> Option<(Arc<LoadedUi>, Option<Va
             let rows = model.files.listed_rows(&ctx);
             json!({
                 "kind": kind,
-                "name": model.sidebar.smart_title(),
+                "name": model.smart_view_title(),
                 "count": rows.len(),
                 "groups": fold(rows, true).len(),
-                "filter": result.filter,
+                "query": result.query,
             })
         });
     Some((ui, query))
@@ -99,12 +100,9 @@ fn single_kind(model: &ShellViewModel) -> Option<String> {
         return None;
     }
     if let Some(view) = model.sidebar.filter_view() {
-        return match view.request.asset_kinds.as_slice() {
-            [kind] => Some(kind.clone()),
-            _ => None,
-        };
+        return only_kind(&items_of(view.request.query.condition.clone()));
     }
-    model.sidebar.shown_result()?.kind.clone()
+    model.sidebar.shown_result()?.only_kind()
 }
 
 /// 这种类型现在用的视图：用户选过的，没选过或选的已经卸载时是官方的第一个。
@@ -122,15 +120,12 @@ fn chosen<'a>(model: &'a ShellViewModel, kind: &str) -> Option<&'a KindSource> {
     sources.iter().find(|source| source.official)
 }
 
-/// 按条件看网格时的一句话：「38 个系列」，后面接上别的条件。查询还没回来时为空。
+/// 按条件看网格时的一句话：「38 个系列」，几种类型混在一起时写「214 项，各种类型都在」。条件写在标题里，
+/// 这里不重复。查询还没回来时为空。
 pub(super) fn filter_subline(model: &ShellViewModel) -> String {
-    let Some(result) = model
-        .sidebar
-        .shown_result()
-        .filter(|_| !model.sidebar.smart_loading)
-    else {
+    if model.sidebar.smart_loading || model.sidebar.shown_result().is_none() {
         return String::new();
-    };
+    }
     let ctx = FileContext::from_model(model);
     let rows = model.files.listed_rows(&ctx);
     // 只看一种类型时，没凑成组的单个文件也算一个系列。
@@ -139,27 +134,20 @@ pub(super) fn filter_subline(model: &ShellViewModel) -> String {
         .find_map(|row| row.asset_group.as_ref())
         .map(|group| group.label.as_str())
         .filter(|_| single_kind(model).is_some() && model.files.folds_groups());
-    let count = match label {
+    let kinds = rows
+        .iter()
+        .filter(|row| row.kind != "directory")
+        .map(|row| row.asset_kind.as_deref())
+        .collect::<std::collections::HashSet<_>>();
+    match label {
         Some(label) => format!("{} 个{label}", fold(rows.iter().copied(), true).len()),
+        None if kinds.len() > 1 => format!("{} 项，各种类型都在", rows.len()),
         None => format!("{} 项", rows.len()),
-    };
-    format!("{count}{}", result.conditions)
-}
-
-/// 筛选里的类型，编号和名字。
-pub(super) fn filter_kinds(model: &ShellViewModel) -> Vec<(String, String)> {
-    let view = model
-        .sidebar
-        .filter_view()
-        .filter(|_| model.workspace.panel == WorkspacePanel::SmartFolder);
-    view.into_iter()
-        .flat_map(|view| &view.request.asset_kinds)
-        .map(|kind| (kind.clone(), kind_label(&model.admin.plugins, kind)))
-        .collect()
+    }
 }
 
 /// 启用插件声明的类型名，没有时用编号。
-fn kind_label(plugins: &[PluginManifest], kind: &str) -> String {
+pub(super) fn kind_label(plugins: &[PluginManifest], kind: &str) -> String {
     declared(plugins, kind)
         .and_then(|declared| declared.get("label")?.as_str())
         .unwrap_or(kind)

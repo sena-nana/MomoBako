@@ -1,4 +1,4 @@
-//! 仓库状态的文件条目操作、硬链接复制记录与修订撤销重做入口。
+//! 仓库状态的文件条目操作、硬链接复制记录与操作记录入口。
 
 use super::*;
 
@@ -14,48 +14,19 @@ impl RepositoryState {
         browser::create_file(self, request)
     }
 
-    pub fn import_entries(&self, request: FileImportRequest) -> Result<FileImportResponse, String> {
-        browser::import_entries_cancellable(self, request, &NeverCancelled)
-    }
-
-    pub(crate) fn import_entries_cancellable(
-        &self,
-        request: FileImportRequest,
-        cancellation: &dyn CancellationCheck,
-    ) -> Result<FileImportResponse, String> {
-        browser::import_entries_cancellable(self, request, cancellation)
-    }
-
-    pub(crate) fn import_archive_entries_cancellable(
-        &self,
-        request: FileArchiveImportRequest,
-        cancellation: &dyn CancellationCheck,
-    ) -> Result<FileBrowserSnapshot, String> {
-        importing::import_archive_entries_cancellable(self, request, cancellation)
-    }
-
-    pub(crate) fn import_eagle_library_cancellable(
-        &self,
-        request: EagleLibraryImportRequest,
-        cancellation: &dyn CancellationCheck,
-    ) -> Result<EagleLibraryImportResponse, String> {
-        importing::import_eagle_library_cancellable(self, request, cancellation)
-    }
-
-    pub fn add_external_assets(
+    /// 把外部程序给的地址下载好、收进库。下载不占写锁，途中和入库前都问 `gate`。
+    pub(crate) fn add_external_assets<Gate: ExternalGate>(
         &self,
         request_id: String,
         request: ExternalAddAssetRequest,
+        gate: &Gate,
     ) -> ExternalAddAssetResponse {
-        external_assets::add_external_assets(self, request_id, request)
+        external_assets::add_external_assets(self, request_id, request, gate)
     }
 
-    pub(crate) fn copy_entries_cancellable(
-        &self,
-        request: FileCopyRequest,
-        cancellation: &dyn CancellationCheck,
-    ) -> Result<FileBrowserSnapshot, String> {
-        browser::copy_entries_cancellable(self, request, cancellation)
+    /// 清掉旧版本没下载完就被结束的外部下载。
+    pub(crate) fn clear_external_staging(&self) -> Result<(), String> {
+        external_assets::clear_external_staging(&self.root)
     }
 
     pub(crate) fn move_entries_cancellable(
@@ -64,28 +35,6 @@ impl RepositoryState {
         cancellation: &dyn CancellationCheck,
     ) -> Result<FileBrowserSnapshot, String> {
         browser::move_entries_cancellable(self, request, cancellation)
-    }
-
-    pub(in super::super) fn finish_file_copy_operation(
-        &self,
-        repo_id: &str,
-        parent_path: String,
-        include_tree: bool,
-        outcomes: Vec<HardlinkCopyOutcome>,
-    ) -> Result<FileBrowserSnapshot, String> {
-        let skip_candidate_paths = hardlink_outcome_target_paths(&outcomes);
-        self.sync_repository_with_candidate_skips(repo_id, &skip_candidate_paths)?;
-        self.record_hardlink_copy_outcomes(repo_id, outcomes)?;
-
-        self.load_file_browser(FileBrowserRequest {
-            repo_id: repo_id.to_string(),
-            directory_path: Some(parent_path),
-            include_tree: Some(include_tree),
-            special_location: None,
-            offset: None,
-            limit: None,
-            sort: None,
-        })
     }
 
     pub(in super::super) fn record_hardlink_copy_outcomes(
@@ -97,22 +46,18 @@ impl RepositoryState {
             return Ok(());
         }
         let repo = self.load_repository_record(repo_id)?;
-        let mut connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
+        let mut connection = self.open_repository_connection(&repo)?;
         let tx = connection.transaction().map_err(db_error)?;
         for outcome in outcomes {
             let Some(target_asset) =
-                load_hardlink_asset_for_path(&tx, repo_id, &outcome.target_path)
+                load_hardlink_asset_for_path(&tx, &repo.library, &outcome.target_path)
                     .map_err(db_error)?
             else {
                 continue;
             };
             upsert_hardlink_member(
                 &tx,
-                repo_id,
+                &repo.library,
                 &target_asset.asset_id,
                 &outcome.target_path,
                 &target_asset.content_hash,
@@ -126,7 +71,8 @@ impl RepositoryState {
                     continue;
                 };
                 let Some(source_asset) =
-                    load_hardlink_asset_for_path(&tx, repo_id, source_path).map_err(db_error)?
+                    load_hardlink_asset_for_path(&tx, &repo.library, source_path)
+                        .map_err(db_error)?
                 else {
                     continue;
                 };
@@ -135,7 +81,7 @@ impl RepositoryState {
                 {
                     upsert_hardlink_member(
                         &tx,
-                        repo_id,
+                        &repo.library,
                         &source_asset.asset_id,
                         source_path,
                         &target_asset.content_hash,
@@ -162,7 +108,33 @@ impl RepositoryState {
     }
 
     pub fn delete_entry(&self, request: FileDeleteRequest) -> Result<FileBrowserSnapshot, String> {
-        browser::delete_entry(self, request)
+        browser::delete_entries(
+            self,
+            &request.repo_id,
+            &[request.path],
+            request.mode.as_deref(),
+            &NeverCancelled,
+        )
+    }
+
+    /// 要动的文件和调用方看到的还是不是同一件，见 `browser/expected.rs`。
+    pub(crate) fn ensure_unchanged(
+        &self,
+        repo_id: &str,
+        expected: &[ExpectedEntry],
+    ) -> Result<(), String> {
+        browser::ensure_unchanged(self, repo_id, expected)
+    }
+
+    /// 删除一批，算一件事。
+    pub(crate) fn delete_entries(
+        &self,
+        repo_id: &str,
+        paths: &[String],
+        mode: Option<&str>,
+        cancellation: &dyn CancellationCheck,
+    ) -> Result<FileBrowserSnapshot, String> {
+        browser::delete_entries(self, repo_id, paths, mode, cancellation)
     }
 
     pub fn mutate_trash(
@@ -170,20 +142,6 @@ impl RepositoryState {
         request: TrashMutationRequest,
     ) -> Result<FileBrowserSnapshot, String> {
         browser::mutate_trash(self, request)
-    }
-
-    pub fn undo_last_revision(
-        &self,
-        request: RevisionActionRequest,
-    ) -> Result<RevisionActionResponse, String> {
-        revision::undo_last_revision(self, request)
-    }
-
-    pub fn redo_last_revision(
-        &self,
-        request: RevisionActionRequest,
-    ) -> Result<RevisionActionResponse, String> {
-        revision::redo_last_revision(self, request)
     }
 
     pub fn restore_revision(
@@ -225,11 +183,76 @@ impl RepositoryState {
         lookup::store_lookup(self, repo_id, asset_id, candidates)
     }
 
-    pub fn undo_metadata_batch(
+    /// 存一段剪贴板图片或截屏，交回收它用的名字。
+    pub fn stage_bytes(&self, extension: &str, bytes: &[u8]) -> Result<String, String> {
+        gather::stage_bytes(&self.root, extension, bytes)
+    }
+
+    /// 清掉存了很久没收的剪贴板图片和截屏。
+    pub(crate) fn clear_old_bytes(&self) {
+        gather::clear_old_bytes(&self.root);
+    }
+
+    /// 接着收完上次断掉的。拿着写锁调用。
+    pub(crate) fn recover_gathering(&self, repo_id: &str) -> Result<(), String> {
+        gather::recover_unfinished(self, repo_id)
+    }
+
+    /// 收进这个文件夹就加的标签。
+    pub fn folder_tags(&self, repo_id: &str, path: &str) -> Result<Vec<String>, String> {
+        gather::folder_tags(self, repo_id, path)
+    }
+
+    pub fn set_folder_tags(&self, request: FolderTagsRequest) -> Result<Vec<String>, String> {
+        gather::set_folder_tags(self, request)
+    }
+
+    /// 盯着库外文件夹的规则。
+    pub fn list_watch_rules(&self, repo_id: &str) -> Result<Vec<WatchRule>, String> {
+        gather::list_watch_rules(self, repo_id)
+    }
+
+    /// 新建或改一条，交回它的编号。
+    pub fn save_watch_rule(&self, request: WatchRuleRequest) -> Result<String, String> {
+        gather::save_watch_rule(self, request)
+    }
+
+    pub fn delete_watch_rule(&self, rule_id: &str) -> Result<(), String> {
+        gather::delete_watch_rule(self, rule_id)
+    }
+
+    /// 不再盯着文件夹，等后台线程走完才返回。程序退出前调用。
+    pub(crate) fn stop_watching(&self) {
+        self.watching.stop();
+    }
+
+    /// 撤销或重做一件事；不说是哪一件时按这个窗口自己做的先后。
+    pub(crate) fn apply_operation(
         &self,
-        request: MetadataBatchUndoRequest,
-    ) -> Result<MetadataBatchResponse, String> {
-        revision::undo_metadata_batch(self, request)
+        request: OperationRequest,
+        cancellation: &dyn CancellationCheck,
+        emit: &mut dyn FnMut(OperationProgress) -> Result<(), String>,
+    ) -> Result<OperationOutcome, String> {
+        operation::apply_operation(self, request, cancellation, emit)
+    }
+
+    /// 这个窗口接下来会撤销或重做哪一件；没有时为空。
+    pub fn peek_operation(
+        &self,
+        repo_id: &str,
+        action: OperationAction,
+    ) -> Result<Option<OperationSummary>, String> {
+        operation::peek_operation(self, repo_id, action)
+    }
+
+    /// 「最近做过的事」，新的在前。
+    pub fn list_operations(&self, repo_id: &str) -> Result<Vec<OperationSummary>, String> {
+        operation::list_operations(self, repo_id)
+    }
+
+    /// 打开资源库时把上次断掉的事收拾好；整理计划除外，那个要问用户。
+    pub fn recover_operations(&self, repo_id: &str) -> Result<(), String> {
+        operation::recover_operations(self, repo_id)
     }
 
     /// 按模板算出每个文件的新位置，不移动。
@@ -245,7 +268,7 @@ impl RepositoryState {
         &self,
         request: OrganizeRunRequest,
         cancellation: &dyn CancellationCheck,
-        emit: &mut dyn FnMut(OrganizeProgress) -> Result<(), String>,
+        emit: &mut dyn FnMut(OperationProgress) -> Result<(), String>,
     ) -> Result<OrganizeResult, String> {
         organize::run_organize(self, request, cancellation, emit)
     }
@@ -255,7 +278,7 @@ impl RepositoryState {
         &self,
         request: OrganizePlanRequest,
         cancellation: &dyn CancellationCheck,
-        emit: &mut dyn FnMut(OrganizeProgress) -> Result<(), String>,
+        emit: &mut dyn FnMut(OperationProgress) -> Result<(), String>,
     ) -> Result<OrganizeResult, String> {
         organize::run_organize_plan(self, request, cancellation, emit)
     }

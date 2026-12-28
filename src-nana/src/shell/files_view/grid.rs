@@ -9,7 +9,7 @@
 //! 带上内容身份，所以换目录回到顶部；同一内容里滚动区一直留着，滚动位置自然保持。段的有无用
 //! `.visible`，「滚动继续加载」的字、图标和可点按字段绑定。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -24,6 +24,7 @@ use nana_ui::runtime::{
 };
 use nana_ui_core::{Icon, SpacingStep, StatusTone, TextWeight};
 
+use super::super::archive_page::{self, LockSignals};
 use super::super::field_bind::ButtonIcon;
 use super::super::files::{FileContext, FilesMessage};
 use super::super::hot::HotSignals;
@@ -41,14 +42,45 @@ use super::virtual_rows::{self, GAP_STEP};
 use crate::theme_map::tiers::{self, Edge, Hairline};
 
 /// 列表区左右内边距的档。
-const LIST_PADDING_STEP: SpacingStep = SpacingStep::PageTight;
+pub(super) const LIST_PADDING_STEP: SpacingStep = SpacingStep::Md;
 /// 列表区左右内边距（默认主题）。
 pub(super) const LIST_PADDING_X: f32 = tiers::space_px(LIST_PADDING_STEP);
 /// 续读的提前量：哨兵进入视口下沿再往外这么远就续读。
 const LOAD_MORE_MARGIN: f32 = 320.0;
 
 thread_local! {
-    static LAST_ROW_CLICK: RefCell<Option<(String, Instant)>> = const { RefCell::new(None) };
+    static LAST_ROW_CLICK: RefCell<Option<RowClick>> = const { RefCell::new(None) };
+    /// 主键最近一次按下：第几次、在哪。
+    static LAST_PRESS: Cell<(u64, f32, f32)> = const { Cell::new((0, 0.0, 0.0)) };
+    /// 点按钮打开的菜单放在哪：鼠标点的是按下的位置，键盘按的是有焦点的控件下沿。
+    static MENU_SPOT: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
+}
+
+/// 列表里点过的一下。
+struct RowClick {
+    target: String,
+    at: Instant,
+    press: (u64, f32, f32),
+}
+
+/// 两次按下离得多近还算点在同一处。
+const SAME_SPOT: f32 = 4.0;
+
+/// 记下主键按在哪。点一下以后右边的详情会出来，卡片跟着重新分列，双击的第二下可能落在另一张上，
+/// 要靠位置认出是同一处点了两次。
+pub(crate) fn note_press(x: f32, y: f32) {
+    LAST_PRESS.with(|press| press.set((press.get().0.wrapping_add(1), x, y)));
+    note_menu_spot(x, y);
+}
+
+/// 记下按钮打开的菜单该放在哪。
+pub(crate) fn note_menu_spot(x: f32, y: f32) {
+    MENU_SPOT.with(|spot| spot.set((x, y)));
+}
+
+/// 点按钮打开的菜单放在哪。
+pub(in crate::shell) fn menu_spot() -> (f32, f32) {
+    MENU_SPOT.with(Cell::get)
 }
 
 /// 清掉离屏场景构造期间遗留的点击手势状态，避免一个场景的拖动影响另一个场景。
@@ -57,25 +89,32 @@ pub(crate) fn reset_row_click_state() {
     LAST_ROW_CLICK.with(|slot| *slot.borrow_mut() = None);
 }
 
-/// 记下这次点的是谁，返回是不是 400 毫秒内又点了同一个。
-pub(super) fn second_click(target: &str) -> bool {
+/// 记下这次点的是谁。400 毫秒内又点了同一个，或者又在同一处按了一下，算双击，返回第一下点的那个。
+pub(super) fn second_click(target: &str) -> Option<String> {
+    let press = LAST_PRESS.with(Cell::get);
     LAST_ROW_CLICK.with(|slot| {
         let mut slot = slot.borrow_mut();
         let now = Instant::now();
-        let again = slot.as_ref().is_some_and(|(previous, at)| {
-            previous == target && now.duration_since(*at).as_millis() < 400
+        let first = slot.take().filter(|last| {
+            let same_spot = last.press.0 != press.0
+                && (last.press.1 - press.1).hypot(last.press.2 - press.2) <= SAME_SPOT;
+            now.duration_since(last.at).as_millis() < 400 && (last.target == target || same_spot)
         });
-        *slot = Some((target.to_string(), now));
-        again
+        let first = first.map(|last| last.target);
+        *slot = Some(RowClick {
+            target: first.clone().unwrap_or_else(|| target.to_string()),
+            at: now,
+            press,
+        });
+        first
     })
 }
 
 /// 400 毫秒内连点同一条算双击，第二次才进入目录或打开预览。
 pub(super) fn row_activation(path: &str) -> FilesMessage {
-    if second_click(path) {
-        FilesMessage::OpenRow(path.to_string())
-    } else {
-        FilesMessage::ActivateRow(path.to_string())
+    match second_click(path) {
+        Some(first) => FilesMessage::OpenRow(first),
+        None => FilesMessage::ActivateRow(path.to_string()),
     }
 }
 
@@ -96,6 +135,8 @@ enum ListFrame {
     Groups { scroll: String },
     /// 时间线视图。
     Timeline { scroll: String },
+    /// 要密码的压缩包。
+    Locked,
 }
 
 /// 列表里各段有没有，以及「滚动继续加载」的样子。
@@ -120,6 +161,7 @@ pub(super) struct ListSignals {
     board: BoardSignals,
     groups: GroupSignals,
     timeline: TimelineSignals,
+    lock: LockSignals,
 }
 
 impl ListSignals {
@@ -133,6 +175,7 @@ impl ListSignals {
             board,
             groups: GroupSignals::new(model),
             timeline: TimelineSignals::new(model),
+            lock: LockSignals::new(model),
         }
     }
 
@@ -141,6 +184,7 @@ impl ListSignals {
         let groups = self.board.write(model);
         self.groups.write(model);
         self.timeline.write(model);
+        self.lock.write(model);
         self.frame.try_set_if_changed(frame(model));
         self.sections.try_set_if_changed(sections(model, groups));
     }
@@ -185,6 +229,9 @@ fn frame(model: &ShellViewModel) -> ListFrame {
             spinner: true,
             retry: false,
         };
+    }
+    if archive_page::locked(model) {
+        return ListFrame::Locked;
     }
     let scroll = list_scroll_key(model);
     match model.library_views.body() {
@@ -280,6 +327,7 @@ pub(super) fn body(signals: ListSignals, hot: HotSignals) -> AnyView {
             .into_any()
         }
         ListFrame::Timeline { scroll } => timeline_frame(scroll, signals, hot),
+        ListFrame::Locked => archive_page::lock_page(signals.lock),
     })
     .css(fill_container())
     .into_any()
@@ -473,7 +521,7 @@ fn scroll_area(
         }
     })
     .into_any();
-    super::super::files_selection_box::overlay(area, hot.selection_box)
+    super::super::files_selection_box::overlay(area, hot.selection_box, hot.drop_tip)
 }
 
 /// 列表滚到「滚动继续加载」附近时给出续读消息。同一段靠近只给一次，滚开以后才能再给，
@@ -644,7 +692,6 @@ mod tests {
             trash: false,
             smart_folder: false,
             backend_kind: "filesystem".into(),
-            repo_root: "C:\\repo".into(),
             hover_folder: None,
             over_browser: true,
         }));

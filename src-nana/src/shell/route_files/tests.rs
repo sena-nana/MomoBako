@@ -1,5 +1,5 @@
 //! 常驻文件路由的回归：五千条目录里缩略图到达、选中和后台消息只改该改的那一张卡片，别的卡片节点和
-//! 滚动位置都不动；元数据输入框和筛选栏输入框在组合输入中不被别的更新打断；一串更新以后的文档和
+//! 滚动位置都不动；元数据输入框和更多条件输入框在组合输入中不被别的更新打断；一串更新以后的文档和
 //! 同一 ViewModel 新挂的一样（`assert_same_as_fresh_mount` 比无障碍树，也比组装路径、整份样式和选中
 //! 禁用等状态）；外部拖放按归约时的面板决定；列表不因为自己量出的宽度反复重建。
 
@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use nana_ui::runtime::{Entity, ScrollOffset, ScrollView, StableNodeId};
 use nana_ui::{FileDragInput, FileDragKind, HeadlessInput, InputModifiers, InputPayload};
+use nana_ui_core::SpacingStep;
 
 use crate::backend::services::repository::{
     FileBrowserEntry, SystemLogLocation, SystemLogRecord, SystemLogSource,
@@ -17,20 +18,20 @@ use crate::shell::files::{DisplayMode, FileRow, FilesEffect, FilesMessage};
 use crate::shell::host_events::HostMessage;
 use crate::shell::player::PlayerMessage;
 use crate::shell::view_harness::ShellHarness;
-use crate::shell::{InspectMessage, ShellMessage, ShellViewModel, ThumbnailFrame, WorkspacePanel};
+use crate::shell::{
+    FinderMessage, InspectMessage, ShellMessage, ShellViewModel, ThumbnailFrame, WorkspacePanel,
+};
+use crate::theme_map::tiers;
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// `index` 号文件，带一张还没解码的缩略图。名字带五位序号。
 fn numbered_file(index: usize) -> FileRow {
     let name = format!("file-{index:05}.png");
     FileRow::from_entry(&FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
@@ -247,6 +248,11 @@ fn uncategorized_cards_show_the_decoded_thumbnail() {
 #[test]
 fn five_thousand_rows_keep_their_nodes_and_scroll_through_updates() {
     let mut harness = ShellHarness::mount(bulk_model(DisplayMode::Grid, 5000));
+    settle(&mut harness);
+    // 先选着一项：详情已经在右边，后面换选中的不会改列数。
+    harness.apply(ShellMessage::Files(FilesMessage::ActivateRow(
+        "file-00000.png".into(),
+    )));
     settle(&mut harness);
     let scroll = list_scroll(&harness);
     harness
@@ -465,17 +471,16 @@ fn metadata_draft_survives_a_background_message_ahead_of_its_keystroke() {
     assert_eq!(harness.input_within("inspect-comment"), comment);
 }
 
-/// 文件页上的常驻筛选栏：颜色输入框组合输入中，后台消息、缩略图和音量都不换输入框、不断预编辑，
+/// 文件页上开着更多条件：搜索框组合输入中，后台消息、缩略图和音量都不换输入框、不断预编辑，
 /// 主区一次都不重挂；提交后字落在原节点上。改筛选条件会切到搜索面板，那是换路由，不在这里。
 #[test]
 fn filter_bar_on_the_files_route_keeps_its_input_through_updates() {
     let mut harness = ShellHarness::mount(scene("live-files-plain"));
     settle(&mut harness);
-    harness.apply(ShellMessage::Inspect(InspectMessage::ToggleFilterBar));
-    harness.apply(ShellMessage::Inspect(InspectMessage::ToggleMoreFilters));
+    harness.apply(ShellMessage::Finder(FinderMessage::OpenMore));
     settle(&mut harness);
-    let bar = harness.keyed("workspace-filter-bar").expect("筛选栏");
-    let input = harness.input("输入文件颜色");
+    let bar = harness.keyed("workspace-filter-bar").expect("更多条件");
+    let input = harness.input("全局搜索");
     harness.focus(input);
     harness.compose("hong");
     let remounts = harness.view_stats().remounts;
@@ -487,27 +492,23 @@ fn filter_bar_on_the_files_route_keeps_its_input_through_updates() {
     for message in updates {
         harness.apply(message);
         harness.flush();
-        assert_eq!(
-            harness.input("输入文件颜色"),
-            input,
-            "更新换掉了筛选栏的颜色输入框"
-        );
+        assert_eq!(harness.input("全局搜索"), input, "更新换掉了搜索框");
         assert_eq!(
             harness.preedit(input).as_deref(),
             Some("hong"),
             "更新打断了预编辑"
         );
-        assert_eq!(harness.focused(), Some(input), "更新让颜色输入框失焦");
+        assert_eq!(harness.focused(), Some(input), "更新让搜索框失焦");
     }
     assert_eq!(
         harness.keyed("workspace-filter-bar"),
         Some(bar),
-        "筛选栏不该重建"
+        "更多条件不该重建"
     );
     assert_eq!(
         harness.view_stats().remounts,
         remounts,
-        "常驻筛选栏不该让主区重挂"
+        "更多条件不该让主区重挂"
     );
     harness.commit("红");
     for message in harness.take_messages() {
@@ -518,7 +519,7 @@ fn filter_bar_on_the_files_route_keeps_its_input_through_updates() {
         crate::shell::view_part_primary::RouteKey::of(&harness.model),
         crate::shell::view_part_primary::RouteKey::Files
     );
-    assert_eq!(harness.input("输入文件颜色"), input);
+    assert_eq!(harness.input("全局搜索"), input);
     assert_eq!(harness.value(input), "红");
     harness.assert_same_as_fresh_mount();
 }
@@ -529,7 +530,7 @@ enum Step {
     Edit(fn(&mut ShellViewModel)),
 }
 
-/// 一串文件页上的操作：换展示方式、选中、评分、换目录、进回收站、打开预览再返回、编辑元数据、开关筛选栏和
+/// 一串文件页上的操作：换展示方式、选中、评分、换目录、进回收站、打开预览再返回、编辑元数据、开关更多条件和
 /// 导入菜单，以及拖动中的放置态、加载更多和窄窗口这些绑在样式、图标和禁用上的状态。每一步之后
 /// 增量同步的文档都和同一 ViewModel 新挂的一样。
 #[test]
@@ -568,8 +569,8 @@ fn incremental_files_route_matches_a_fresh_mount_step_by_step() {
         ))),
         Step::Message(ShellMessage::Files(FilesMessage::ImportMenuToggled(true))),
         Step::Message(ShellMessage::Files(FilesMessage::ImportMenuToggled(false))),
-        Step::Message(ShellMessage::Inspect(InspectMessage::ToggleFilterBar)),
-        Step::Message(ShellMessage::Inspect(InspectMessage::ToggleFilterBar)),
+        Step::Message(ShellMessage::Finder(FinderMessage::OpenMore)),
+        Step::Message(ShellMessage::Finder(FinderMessage::Close)),
         Step::Edit(|model| {
             model.set_viewport_width(880.0);
         }),
@@ -597,12 +598,21 @@ fn incremental_files_route_matches_a_fresh_mount_step_by_step() {
             }
         }
         settle(&mut harness);
+        // 滚动位置是界面状态，新挂的文档在顶上。
+        if !crate::shell::files_view::previewing(&harness.model) {
+            let scroll = list_scroll(&harness);
+            let context = harness.window.document.context_mut();
+            context
+                .scroll_to(scroll, ScrollOffset { x: 0.0, y: 0.0 })
+                .expect("滚回顶上");
+            settle(&mut harness);
+        }
         eprintln!("Nana 逐步对照第 {index} 步");
         harness.assert_same_as_fresh_mount();
     }
 }
 
-/// 外部文件拖到文件列上：悬停时露出拖放提示，放下时导入。能不能放按归约时的面板算：
+/// 外部文件拖到文件列上：悬停时露出放下的位置，放下时导入。能不能放按归约时的面板算：
 /// 进回收站（文件列常驻、不重建）以后悬停不进拖入状态，放下也不导入。
 #[test]
 fn external_file_drops_follow_the_current_panel() {
@@ -638,7 +648,7 @@ fn external_file_drops_follow_the_current_panel() {
         input
             .route(harness.window.document.context_mut(), payload)
             .expect("拖放事件");
-        // 上一步刷新时的布局回报（拖入时卡片多一圈描边，列表宽度跟着变）也在这里一起归约。
+        // 上一步刷新时的布局回报也在这里一起归约。
         let messages = harness.take_messages();
         assert!(
             messages
@@ -654,23 +664,13 @@ fn external_file_drops_follow_the_current_panel() {
     harness.model.files.take_effects();
     drag(&mut harness, FileDragKind::Hover);
     assert!(harness.model.input.dragging_files, "悬停时进入拖入状态");
-    assert!(
-        harness.find("拖放到此处添加").is_some(),
-        "悬停时露出拖放提示"
-    );
+    assert!(harness.find("放在这里").is_some(), "悬停时露出放下的位置");
     drag(&mut harness, FileDragKind::Drop);
     assert!(!harness.model.input.dragging_files, "放下后退出拖入状态");
-    assert!(
-        harness.find("拖放到此处添加").is_none(),
-        "放下后藏起拖放提示"
-    );
-    let imported = harness
-        .model
-        .files
-        .take_effects()
-        .into_iter()
-        .any(|effect| matches!(effect, FilesEffect::Import { sources, .. } if sources == ["D:\\other\\c.png"]));
-    assert!(imported, "放下时导入拖进来的文件");
+    assert!(harness.find("放在这里").is_none(), "放下后藏起放下的位置");
+    let dropped = || vec!["D:\\other\\c.png".to_string()];
+    let gathered = harness.model.gather.take_paths();
+    assert_eq!(gathered.map(|(_, paths)| paths), Some(dropped()));
 
     harness.apply(ShellMessage::SetWorkspacePanel(WorkspacePanel::Trash));
     settle(&mut harness);
@@ -687,8 +687,8 @@ fn external_file_drops_follow_the_current_panel() {
     );
     drag(&mut harness, FileDragKind::Drop);
     assert!(
-        harness.model.files.take_effects().is_empty(),
-        "回收站里放下不导入"
+        harness.model.gather.effects().is_empty(),
+        "回收站里放下不收"
     );
 }
 
@@ -726,24 +726,18 @@ fn folder_imports_external_drop_into_the_directory() {
     assert_eq!(harness.model.input.hover_folder, None);
 
     drop_at(&mut harness, &mut input, assets);
-    let into_folder = harness.model.files.take_effects();
-    assert!(
-        into_folder.iter().any(|effect| matches!(
-            effect,
-            FilesEffect::Import { parent, sources, .. }
-                if parent.as_deref() == Some("assets") && sources == &["D:\\other\\c.png".to_string()]
-        )),
-        "拖到文件夹应导入进该目录：{into_folder:?}"
+    let dropped = || vec!["D:\\other\\c.png".to_string()];
+    assert_eq!(
+        harness.model.gather.take_paths(),
+        Some((Some("assets".into()), dropped())),
+        "拖到文件夹应收进该目录"
     );
 
     drop_at(&mut harness, &mut input, cover);
-    let into_current = harness.model.files.take_effects();
-    assert!(
-        into_current.iter().any(|effect| matches!(
-            effect,
-            FilesEffect::Import { parent: None, sources, .. } if sources == &["D:\\other\\c.png".to_string()]
-        )),
-        "拖到普通文件应导入进当前目录：{into_current:?}"
+    assert_eq!(
+        harness.model.gather.take_paths(),
+        Some((None, dropped())),
+        "拖到普通文件应收进当前目录"
     );
 
     fn card_center(harness: &ShellHarness, key: &str) -> (f32, f32) {
@@ -813,12 +807,12 @@ fn opening_a_preview_keeps_the_resident_column() {
         "打开预览换掉了文件列"
     );
     assert_eq!(harness.route_branch(), branch, "打开预览重挂了主区分支");
-    assert!(harness.find("文件预览").is_some(), "预览页没有露出来");
+    assert!(harness.find("返回").is_some(), "预览页没有露出来");
     harness.assert_same_as_fresh_mount();
     harness.apply(ShellMessage::OpenDirectory(String::new()));
     settle(&mut harness);
     assert_eq!(harness.keyed("file-column"), Some(column));
-    assert!(harness.find("文件预览").is_none(), "返回后预览页应藏起来");
+    assert!(harness.find("返回").is_none(), "返回后预览页应藏起来");
     harness.assert_same_as_fresh_mount();
 }
 
@@ -834,73 +828,8 @@ fn bounds(harness: &ShellHarness, key: &str) -> (f32, f32, f32, f32) {
     (bounds.x, bounds.y, bounds.width, bounds.height)
 }
 
-/// 1200×800 的文件页（侧栏和右侧详情都在）：播放条卡片宽 556（两列间距是 `PageTight`），窗口宽于 1120，不拆三行：媒体行在上，
-/// 传输按钮和音量在下面同一行，都留在卡片里；文件列表仍露得出第二行卡片。1180 同样不拆三行。
-/// 三行只在窗口不宽于 1120 时出现。
-#[test]
-fn the_player_bar_stays_on_one_row_in_the_standard_files_page() {
-    let playing = || {
-        let mut model = scene("files-multi-select");
-        model.player.current_id = Some("gone".into());
-        model
-    };
-    let mut harness = ShellHarness::mount(playing());
-    settle(&mut harness);
-    let card = bounds(&harness, "player-card");
-    assert!((card.2 - 556.0).abs() < 1.0, "卡片宽 {}", card.2);
-    let list = bounds(&harness, "file-browser-card");
-    assert!(
-        list.1 + list.3 >= LIST_BOTTOM,
-        "文件列表到 {LIST_BOTTOM} 以下：{list:?}"
-    );
-    for width in [1200.0, 1180.0] {
-        let mut harness = ShellHarness::mount_at(playing(), width, 800.0);
-        settle(&mut harness);
-        assert!(harness.model.viewport_width > 1120.0);
-        let card = bounds(&harness, "file-player-slot");
-        let media = bounds(&harness, "player-media");
-        let play = bounds(&harness, "player-play");
-        let volume = volume_trigger(&harness);
-        let centre = |(_, y, _, h): (f32, f32, f32, f32)| y + h / 2.0;
-        assert!(
-            play.1 >= media.1 + media.3 - 1.0 && (centre(play) - centre(volume)).abs() < 8.0,
-            "{width}：媒体行下面一行传输：媒体 {media:?} 播放 {play:?} 音量 {volume:?}"
-        );
-        assert!(
-            volume.0 + volume.2 <= card.0 + card.2 + 0.5,
-            "{width}：音量留在卡片里：音量 {volume:?} 卡片 {card:?}"
-        );
-    }
-}
-
-/// 播放条卡片改成媒体行加传输条以后，1200×800 文件列表的下沿（约 601，比一行高的播放卡片矮约 36）。
-const LIST_BOTTOM: f32 = 595.0;
-
-/// 传输条的音量弹层触发器。
-fn volume_trigger(harness: &ShellHarness) -> (f32, f32, f32, f32) {
-    let bar = harness
-        .keyed("player-transport-bar")
-        .expect("没有 player-transport-bar");
-    let id = harness
-        .document()
-        .context()
-        .read(
-            Entity::<nana_ui::runtime::MediaTransportBar>::from_stable_id(bar),
-            |bar| bar.slots().volume_menu,
-        )
-        .expect("读得到传输条")
-        .expect("音量弹层");
-    let bounds = harness
-        .document()
-        .context()
-        .world()
-        .layout_box(id)
-        .expect("音量弹层的布局盒");
-    (bounds.x, bounds.y, bounds.width, bounds.height)
-}
-
 /// 文件列的状态框（「正在处理文件」）和侧栏的忙碌行（「正在同步仓库状态」）撑满所在的列：
-/// 两处都是纵向容器的子项，被拉满宽度。状态框左右各留 20，忙碌行占满侧栏内容宽。
+/// 两处都是纵向容器的子项，被拉满宽度。状态框左右和网格对齐，忙碌行占满侧栏内容宽。
 #[test]
 fn state_rows_fill_their_column() {
     let mut harness = ShellHarness::mount(scene("file-operation-progress"));
@@ -908,12 +837,13 @@ fn state_rows_fill_their_column() {
     let browser = bounds(&harness, "file-browser-card");
     let state = bounds(&harness, "file-state");
     assert!(
-        (state.0 - (browser.0 + 21.0)).abs() <= 1.0,
-        "状态框左边留 20：{state:?} / {browser:?}"
+        (state.0 - browser.0 - tiers::space_px(SpacingStep::Md)).abs() <= 1.0,
+        "状态框左边和网格对齐：{state:?} / {browser:?}"
     );
     assert!(
-        (state.0 + state.2 - (browser.0 + browser.2 - 21.0)).abs() <= 1.0,
-        "状态框右边也留 20：{state:?} / {browser:?}"
+        (state.0 + state.2 - (browser.0 + browser.2 - tiers::space_px(SpacingStep::Md))).abs()
+            <= 1.0,
+        "状态框右边也对齐：{state:?} / {browser:?}"
     );
 
     let mut harness = ShellHarness::mount(scene("repo-refresh-sync"));
@@ -979,3 +909,5 @@ fn the_create_file_dialog_submits_once_and_keeps_the_name() {
     );
     assert_eq!(harness.model.files.create_name, "next.txt");
 }
+
+mod blend;

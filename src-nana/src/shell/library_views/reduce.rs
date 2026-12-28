@@ -14,11 +14,20 @@ pub(in crate::shell) fn reduce(
     match message {
         LibraryViewMessage::SelectView(view) => select_view(model, view),
         LibraryViewMessage::SelectGroup(group_id) => {
-            let views = &mut model.library_views;
-            if views.selected.as_ref() != Some(&group_id) {
-                views.request_tracks(&group_id);
-                views.selected = Some(group_id);
-            }
+            let mode = model.input.modifiers.selection_mode();
+            model.library_views.choose(&group_id, mode);
+        }
+        LibraryViewMessage::MoveToGroup { group_id, extend } => {
+            let mode = match extend {
+                true => SelectionMode::Range,
+                false => SelectionMode::Replace,
+            };
+            model.library_views.choose(&group_id, mode);
+        }
+        LibraryViewMessage::SelectAllGroups => model.library_views.choose_all(),
+        LibraryViewMessage::ClearGroups => model.library_views.choose_none(),
+        LibraryViewMessage::Summarized { generation, result } => {
+            model.library_views.summarized(generation, result);
         }
         LibraryViewMessage::OpenGroup {
             group_id,
@@ -81,7 +90,7 @@ fn open_group(model: &mut ShellViewModel, group_id: &str, select_all: bool) {
         eprintln!("Nana 视图里没有这一组：{group_id}");
         return;
     };
-    views.selected = Some(group.group_id.clone());
+    views.choose_opened(group_id);
     views.opened = Some(group);
     views.select_all = select_all;
     views.blocked = false;
@@ -101,10 +110,9 @@ fn close_group(model: &mut ShellViewModel) {
     views.loading = false;
     views.blocked = false;
     views.request_content(0);
-    if let Some(group_id) = views.selected.clone() {
+    if let Some(group_id) = views.chosen.primary.clone() {
         views.request_tracks(&group_id);
     }
-    model.files.clear_selection();
     show_covers(model);
 }
 
@@ -155,13 +163,7 @@ fn groups_loaded(
         return;
     }
     views.loading = false;
-    let gone = views
-        .selected
-        .as_ref()
-        .is_some_and(|selected| views.groups.iter().all(|group| &group.group_id != selected));
-    if gone {
-        views.selected = None;
-    }
+    views.reread_chosen();
     show_covers(model);
 }
 
@@ -206,7 +208,7 @@ fn entries_loaded(
     match purpose {
         EntriesFor::Tracks(group_id) => {
             // 连着选两组时，先选的那组可能后回来。
-            if views.selected.as_ref() == Some(&group_id) {
+            if views.chosen.primary.as_ref() == Some(&group_id) {
                 views.tracks = Tracks { group_id, rows };
             }
             None
@@ -253,7 +255,8 @@ fn failed(views: &mut LibraryViewsState, what: &str, error: String) {
     views.error = error;
 }
 
-/// 封面卡片的缩略图也走文件行：每组一行代表文件，顺序和组一样，生成和解码沿用文件列表的队列。
+/// 封面卡片的缩略图也走文件行：每组一行代表文件，顺序和组一样，生成和解码沿用文件列表的队列。画着封面时文件看不见，
+/// 也就不选着文件。
 fn show_covers(model: &mut ShellViewModel) {
     let covers = model
         .library_views
@@ -262,4 +265,5 @@ fn show_covers(model: &mut ShellViewModel) {
         .map(files_view::cover_row)
         .collect();
     model.files.replace_library_rows(covers, false);
+    model.files.clear_selection();
 }

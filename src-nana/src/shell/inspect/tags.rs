@@ -4,6 +4,7 @@
 //! 搜索等待 250 毫秒，元数据等待 260 毫秒。两个延时不要帧：宿主在每个回调开头把流逝的时间交给时钟，
 //! 按最早的到期时刻要 NanaUI 到点叫醒（`frame_clock.rs`）。
 
+use super::super::asset_key::AssetKey;
 use super::super::player::ClockStep;
 use super::{InspectMessage, InspectState};
 
@@ -20,7 +21,6 @@ pub(super) struct LiveTimers {
 
 pub(super) enum ClockHint {
     None,
-    Search,
     Metadata,
     ClearMetadata,
 }
@@ -28,7 +28,6 @@ pub(super) enum ClockHint {
 /// 这条消息会不会武装定时器。空标签和非法字段在归约里提前返回，不会走到这里。
 pub(super) fn clock_hint(message: &InspectMessage) -> ClockHint {
     match message {
-        InspectMessage::SetQuery(_) => ClockHint::Search,
         InspectMessage::SetComment(_)
         | InspectMessage::SetLink(_)
         | InspectMessage::SetRating(_)
@@ -57,13 +56,27 @@ impl InspectState {
         self.tag_menu = true;
     }
 
+    /// 给 `asset` 加标签：正在看的就是它时马上打开菜单，还在读详情时等读回来再开。
+    pub(in super::super) fn open_tag_menu_for(&mut self, asset: AssetKey) {
+        if self.viewing(&asset) {
+            self.open_tag_menu();
+        } else {
+            self.tag_menu = false;
+            self.tag_menu_for = Some(asset);
+        }
+    }
+
+    /// 详情读回来了：等着加标签的正是它时打开菜单；换看了别的就不再等。
+    pub(super) fn settle_tag_menu(&mut self) {
+        let waiting = self.tag_menu_for.take();
+        if waiting.is_some_and(|asset| self.viewing(&asset)) {
+            self.open_tag_menu();
+        }
+    }
+
     pub(super) fn apply_clock(&mut self, hint: ClockHint) {
         match hint {
             ClockHint::None => {}
-            ClockHint::Search => {
-                self.timers.search_due_ms =
-                    Some(self.timers.clock_ms.saturating_add(SEARCH_DELAY_MS));
-            }
             ClockHint::ClearMetadata => self.timers.clear_metadata(),
             ClockHint::Metadata => {
                 if self.can_edit() && self.dirty() && self.conflict.is_empty() {
@@ -74,6 +87,11 @@ impl InspectState {
                 }
             }
         }
+    }
+
+    /// 搜索框里打了字：停下来以后数一次照原文找有几项，接着打就重新等。
+    pub(super) fn arm_text_count(&mut self) {
+        self.timers.search_due_ms = Some(self.timers.clock_ms.saturating_add(SEARCH_DELAY_MS));
     }
 
     /// 换选之前先把已武装的元数据写出去，避免写到下一个素材。
@@ -99,7 +117,7 @@ impl InspectState {
             .min()
     }
 
-    /// 前进时钟，取走到期的延时。到期后由调用方再归约搜索或保存。
+    /// 前进时钟，取走到期的延时。到期后由调用方去数搜索数量或归约保存。
     pub(super) fn advance_timers(&mut self, step: u64) -> (bool, bool) {
         self.pass_time(step);
         if !self.timers.pending() {
@@ -126,7 +144,7 @@ impl InspectState {
     pub(super) fn poll_own(&mut self, step: u64, repo: Option<&str>) -> bool {
         let (search, metadata) = self.advance_timers(step);
         if search {
-            self.reduce(repo, InspectMessage::RunSearch);
+            self.count_typed(repo);
         }
         if metadata {
             self.reduce(repo, InspectMessage::SaveMetadata);

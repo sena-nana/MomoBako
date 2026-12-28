@@ -3,14 +3,15 @@
 use super::*;
 use rusqlite::config::DbConfig;
 
-const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
+pub(super) const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 
 pub(super) fn system_time_to_rfc3339(value: SystemTime) -> Result<String, time::error::Format> {
     let datetime: OffsetDateTime = value.into();
     datetime.format(&Rfc3339)
 }
 
-pub(super) fn format_size_label(size_bytes: i64) -> String {
+/// 列表里的大小文案。
+pub fn format_size_label(size_bytes: i64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;
@@ -111,6 +112,12 @@ pub(super) fn is_database_locked_error_message(error: &str) -> bool {
     normalized.contains("database is locked")
         || normalized.contains("database table is locked")
         || normalized.contains("database is busy")
+}
+
+/// 文件通知只说有人打开、读过，内容没变。宿主处理通知时自己也要读资源库文件夹，听了这种就停不下来。
+pub(crate) fn only_read(kind: &notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode, EventKind};
+    matches!(kind, EventKind::Access(access) if *access != AccessKind::Close(AccessMode::Write))
 }
 
 pub(super) fn open_registry_connection(registry_path: &Path) -> Result<Connection, String> {

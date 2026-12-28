@@ -1,7 +1,7 @@
 //! 播放集路由（常驻）：播放表面，以及不能播放的条目。名称和当前目录不在这一页另开输入。
 //!
 //! 分支只在进入路由时建一次，之后同步只写 [`PlaylistRouteSignals`]：播放集页的页眉、条目和顺序
-//! （`shell/player_view/playlist.rs`），以及「不可播放项目」那一行。首页外框上方是常驻筛选栏。
+//! （`shell/player_view/playlist.rs`），以及「不可播放项目」那一行。首页外框上方是更多条件。
 //!
 //! 播放条在播放集面板最后，点开了播放集才建，之后字段原地改（`shell/player_view/bar.rs`）。
 
@@ -10,7 +10,6 @@ use nana_ui::runtime::{LengthSpec, Stack};
 
 use super::ShellViewModel;
 use super::hot::HotSignals;
-use super::inspect_search_view::{FilterBarSignals, resident_filter_bar};
 use super::player_view::bar::{BarSignals, player_bar};
 use super::player_view::playlist::{PlaylistPageSignals, PlaylistPageView};
 use super::route_home::{home_page, home_scroll};
@@ -67,12 +66,8 @@ fn unplayable(model: &ShellViewModel) -> String {
         .join(" · ")
 }
 
-/// 播放集路由的分支：首页外框里常驻筛选栏在上，下面是纵向滚动的播放集页和「不可播放项目」。
-pub(super) fn view(
-    filter: FilterBarSignals,
-    signals: PlaylistRouteSignals,
-    hot: HotSignals,
-) -> AnyView {
+/// 播放集路由的分支：首页外框里是纵向滚动的播放集页和「不可播放项目」。
+pub(super) fn view(signals: PlaylistRouteSignals, hot: HotSignals) -> AnyView {
     let unplayable = signals.unplayable;
     // 宽度随面板，高度随内容。
     let bar = widget(
@@ -93,10 +88,10 @@ pub(super) fn view(
         .into_any();
     let page = super::player_view::playlist::view(signals.page, bar);
     let body = super::workbench::page(vec![page, status]);
-    home_page(
-        Some(resident_filter_bar(filter)),
-        home_scroll("workspace-page-scroll-HasRepository-Playlist", body),
-    )
+    home_page(home_scroll(
+        "workspace-page-scroll-HasRepository-Playlist",
+        body,
+    ))
 }
 
 #[cfg(test)]

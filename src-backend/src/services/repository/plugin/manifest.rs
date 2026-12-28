@@ -1,6 +1,7 @@
 //! 插件清单解析、后端形态校验、依赖解析与插件分类判断。
 
 use super::*;
+use crate::services::mutsuki_host::ReaderKind;
 use crate::services::plugin_permissions::REPOSITORY_READ;
 
 #[allow(dead_code)]
@@ -15,6 +16,7 @@ pub(in super::super) fn parse_plugin_manifest_with_source(
     let mut manifest = serde_json::from_str::<PluginManifest>(raw).map_err(json_error)?;
     manifest.plugin_id = normalized_builtin_plugin_id(&manifest.plugin_id).to_string();
     ensure_backend_plugin_form(&manifest)?;
+    defaults_need_same_folder(&manifest)?;
     if manifest.category.trim().is_empty() {
         manifest.category = plugin_category_for_kind(&manifest.kind).to_string();
     }
@@ -68,6 +70,30 @@ pub(in super::super) fn plugin_legacy_ids(manifest: &PluginManifest) -> Vec<Stri
     values
 }
 
+/// 清单 `contributes.metadataDefaults.sameFolder`：默认字段还取决于同一个文件夹里有哪些别的文件。
+/// 不写就是只看文件自己；写成别的类型的整份清单都不收，不然插件作者以为声明了，旧素材却一直不重问。
+pub(in super::super) fn defaults_need_same_folder(
+    manifest: &PluginManifest,
+) -> Result<bool, String> {
+    let declared = manifest.contributes.pointer("/metadataDefaults/sameFolder");
+    let Some(declared) = declared else {
+        return Ok(false);
+    };
+    declared.as_bool().ok_or_else(|| {
+        crate::app_log!(
+            "warn",
+            "plugin.runtime",
+            "invalidPluginManifest",
+            "插件清单的 metadataDefaults.sameFolder 不是 true 或 false，不加载。",
+            serde_json::json!({ "pluginId": manifest.plugin_id, "sameFolder": declared })
+        );
+        format!(
+            "invalid plugin manifest: {}: contributes.metadataDefaults.sameFolder must be true or false",
+            manifest.plugin_id
+        )
+    })
+}
+
 /// 清单有没有声明读取资源库。没有声明的插件，宿主不把文件路径交给它。
 ///
 /// 这只管宿主交出去的东西：插件是独立进程，自己去读磁盘宿主拦不住。
@@ -92,6 +118,285 @@ pub(in super::super) fn parser_block_reason(manifest: &PluginManifest) -> Option
             manifest.name
         )
     })
+}
+
+/// 清单 `contributes.imageDecoder` 的内容，扩展名已经规整成小写、不带点。
+pub(crate) struct ImageDecoderContribution {
+    pub(crate) action: String,
+    pub(crate) extensions: Vec<String>,
+    /// 逐帧读取用的动作和能这么读的扩展名，没有声明时是空的。
+    pub(crate) frame_action: String,
+    pub(crate) frame_extensions: Vec<String>,
+}
+
+/// 清单 `contributes.pageReader` 的内容，扩展名同样规整过。
+pub(crate) struct PageReaderContribution {
+    pub(crate) list_action: String,
+    pub(crate) extract_action: String,
+    /// 总是当书读的。
+    pub(crate) extensions: Vec<String>,
+    /// 普通压缩包：元数据里有 `pageCount` 时才当书读。
+    pub(crate) archives: Vec<String>,
+    /// 页是照要的大小现画的。
+    pub(crate) scalable: bool,
+}
+
+/// 清单 `contributes.textReader` 的内容，扩展名同样规整过。
+pub(crate) struct TextReaderContribution {
+    pub(crate) open_action: String,
+    pub(crate) read_action: String,
+    pub(crate) file_action: String,
+    pub(crate) extensions: Vec<String>,
+}
+
+/// 清单 `contributes.fontReader` 或 `contributes.modelReader` 的内容，扩展名同样规整过。
+pub(crate) struct AssetReaderContribution {
+    pub(crate) open_action: String,
+    pub(crate) thumbnail_action: String,
+    pub(crate) extensions: Vec<String>,
+}
+
+/// 清单 `contributes.designReader` 的内容，扩展名同样规整过。
+pub(crate) struct DesignReaderContribution {
+    pub(crate) open_action: String,
+    pub(crate) draw_action: String,
+    pub(crate) extensions: Vec<String>,
+}
+
+/// 清单 `contributes.workReader` 的内容：按素材类型认，不看扩展名。
+pub(crate) struct WorkReaderContribution {
+    pub(crate) open_action: String,
+    pub(crate) thumbnail_action: String,
+    pub(crate) kinds: Vec<String>,
+}
+
+/// 清单 `contributes.archiveReader` 的内容，扩展名同样规整过。
+pub(crate) struct ArchiveReaderContribution {
+    pub(crate) list_action: String,
+    pub(crate) extract_action: String,
+    pub(crate) cancel_action: String,
+    pub(crate) extensions: Vec<String>,
+}
+
+/// 读图片解码的声明。没有声明时为空；不合规则时说明为什么不用它。
+pub(crate) fn image_decoder_of(
+    manifest: &PluginManifest,
+) -> Option<Result<ImageDecoderContribution, String>> {
+    let declared = manifest.contributes.get("imageDecoder")?;
+    let action = declared_text(declared, "action");
+    let extensions = declared_extensions(declared, "extensions");
+    let (frame_action, frame_extensions) = declared
+        .get("frames")
+        .map(|frames| {
+            (
+                declared_text(frames, "action"),
+                declared_extensions(frames, "extensions"),
+            )
+        })
+        .unwrap_or_default();
+    let half_frames = declared.get("frames").is_some()
+        && (frame_action.is_empty() || frame_extensions.is_empty());
+    let missing = if action.is_empty() || extensions.is_empty() {
+        Some("action 或 extensions")
+    } else {
+        half_frames.then_some("frames 的 action 或 extensions")
+    };
+    let checked = check_file_handler(manifest, "图片解码", missing);
+    Some(checked.map(|()| ImageDecoderContribution {
+        action,
+        extensions,
+        frame_action,
+        frame_extensions,
+    }))
+}
+
+/// 读取页的声明，规矩和图片解码一样。
+pub(crate) fn page_reader_of(
+    manifest: &PluginManifest,
+) -> Option<Result<PageReaderContribution, String>> {
+    let declared = manifest.contributes.get("pageReader")?;
+    let list_action = declared_text(declared, "listAction");
+    let extract_action = declared_text(declared, "extractAction");
+    let extensions = declared_extensions(declared, "extensions");
+    let missing = list_action.is_empty() || extract_action.is_empty() || extensions.is_empty();
+    let checked = check_file_handler(
+        manifest,
+        "取页",
+        missing.then_some("listAction、extractAction 或 extensions"),
+    );
+    Some(checked.map(|()| PageReaderContribution {
+        list_action,
+        extract_action,
+        extensions,
+        archives: declared_extensions(declared, "archives"),
+        scalable: declared.get("scalable") == Some(&serde_json::Value::Bool(true)),
+    }))
+}
+
+/// 读文字书的声明，规矩也一样。
+pub(crate) fn text_reader_of(
+    manifest: &PluginManifest,
+) -> Option<Result<TextReaderContribution, String>> {
+    let declared = manifest.contributes.get("textReader")?;
+    let reader = TextReaderContribution {
+        open_action: declared_text(declared, "openAction"),
+        read_action: declared_text(declared, "readAction"),
+        file_action: declared_text(declared, "fileAction"),
+        extensions: declared_extensions(declared, "extensions"),
+    };
+    let actions = [
+        &reader.open_action,
+        &reader.read_action,
+        &reader.file_action,
+    ];
+    let missing = actions.iter().any(|action| action.is_empty()) || reader.extensions.is_empty();
+    let checked = check_file_handler(
+        manifest,
+        "打开文字书",
+        missing.then_some("openAction、readAction、fileAction 或 extensions"),
+    );
+    Some(checked.map(|()| reader))
+}
+
+/// 读打开字体或模型的声明，规矩也一样。
+pub(crate) fn asset_reader_of(
+    manifest: &PluginManifest,
+    kind: ReaderKind,
+) -> Option<Result<AssetReaderContribution, String>> {
+    let declared = manifest.contributes.get(kind.key())?;
+    let reader = AssetReaderContribution {
+        open_action: declared_text(declared, "openAction"),
+        thumbnail_action: declared_text(declared, "thumbnailAction"),
+        extensions: declared_extensions(declared, "extensions"),
+    };
+    let missing = reader.open_action.is_empty()
+        || reader.thumbnail_action.is_empty()
+        || reader.extensions.is_empty();
+    let checked = check_file_handler(
+        manifest,
+        kind.label(),
+        missing.then_some("openAction、thumbnailAction 或 extensions"),
+    );
+    Some(checked.map(|()| reader))
+}
+
+/// 读打开设计稿的声明，规矩也一样。
+pub(crate) fn design_reader_of(
+    manifest: &PluginManifest,
+) -> Option<Result<DesignReaderContribution, String>> {
+    let declared = manifest.contributes.get("designReader")?;
+    let reader = DesignReaderContribution {
+        open_action: declared_text(declared, "openAction"),
+        draw_action: declared_text(declared, "drawAction"),
+        extensions: declared_extensions(declared, "extensions"),
+    };
+    let missing = reader.open_action.is_empty()
+        || reader.draw_action.is_empty()
+        || reader.extensions.is_empty();
+    let checked = check_file_handler(
+        manifest,
+        "打开设计稿",
+        missing.then_some("openAction、drawAction 或 extensions"),
+    );
+    Some(checked.map(|()| reader))
+}
+
+/// 读软件、游戏和项目的声明，规矩也一样。
+pub(crate) fn work_reader_of(
+    manifest: &PluginManifest,
+) -> Option<Result<WorkReaderContribution, String>> {
+    let declared = manifest.contributes.get("workReader")?;
+    let kinds = declared.get("kinds").and_then(serde_json::Value::as_array);
+    let kinds = kinds.into_iter().flatten();
+    let reader = WorkReaderContribution {
+        open_action: declared_text(declared, "openAction"),
+        thumbnail_action: declared_text(declared, "thumbnailAction"),
+        kinds: kinds
+            .filter_map(serde_json::Value::as_str)
+            .map(|kind| kind.trim().to_string())
+            .filter(|kind| !kind.is_empty())
+            .collect(),
+    };
+    let missing = reader.open_action.is_empty()
+        || reader.thumbnail_action.is_empty()
+        || reader.kinds.is_empty();
+    let checked = check_file_handler(
+        manifest,
+        "打开软件、游戏和项目",
+        missing.then_some("openAction、thumbnailAction 或 kinds"),
+    );
+    Some(checked.map(|()| reader))
+}
+
+/// 读打开压缩包的声明，规矩也一样。
+pub(crate) fn archive_reader_of(
+    manifest: &PluginManifest,
+) -> Option<Result<ArchiveReaderContribution, String>> {
+    let declared = manifest.contributes.get("archiveReader")?;
+    let reader = ArchiveReaderContribution {
+        list_action: declared_text(declared, "listAction"),
+        extract_action: declared_text(declared, "extractAction"),
+        cancel_action: declared_text(declared, "cancelAction"),
+        extensions: declared_extensions(declared, "extensions"),
+    };
+    let missing = reader.list_action.is_empty()
+        || reader.extract_action.is_empty()
+        || reader.cancel_action.is_empty()
+        || reader.extensions.is_empty();
+    let checked = check_file_handler(
+        manifest,
+        "打开压缩包",
+        missing.then_some("listAction、extractAction、cancelAction 或 extensions"),
+    );
+    Some(checked.map(|()| reader))
+}
+
+/// 替宿主打开文件的插件要守的规矩，不合时说明原因。
+///
+/// 只收独立进程：要处理来路不明的文件，坏文件最多让插件重启，不能带倒宿主。
+pub(super) fn check_file_handler(
+    manifest: &PluginManifest,
+    ability: &str,
+    missing: Option<&str>,
+) -> Result<(), String> {
+    let reason = if manifest.runtime != "process" {
+        "不是独立进程插件".to_string()
+    } else if !plugin_declares_repository_read(manifest) {
+        "没有声明读取资源库文件的权限（readRepository）".to_string()
+    } else if let Some(missing) = missing {
+        format!("没有写 {missing}")
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "「{}」声明了{ability}，但{reason}，没有用它。",
+        manifest.name
+    ))
+}
+
+pub(super) fn declared_text(declared: &serde_json::Value, key: &str) -> String {
+    declared
+        .get(key)
+        .and_then(|text| text.as_str())
+        .map_or("", str::trim)
+        .to_string()
+}
+
+pub(super) fn declared_extensions(declared: &serde_json::Value, key: &str) -> Vec<String> {
+    declared
+        .get(key)
+        .and_then(|extensions| extensions.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|extension| extension.as_str())
+        .map(|extension| {
+            extension
+                .trim()
+                .trim_start_matches('.')
+                .to_ascii_lowercase()
+        })
+        .filter(|extension| !extension.is_empty())
+        .collect()
 }
 
 pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [PluginManifest]) {
@@ -162,7 +467,28 @@ pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [Pl
         } else {
             None
         };
-        if let Some(reason) = parser_block_reason(manifest) {
+        let decoder_reason = image_decoder_of(manifest).and_then(Result::err);
+        let reader_reason = page_reader_of(manifest).and_then(Result::err);
+        let text_reason = text_reader_of(manifest).and_then(Result::err);
+        let archive_reason = archive_reader_of(manifest).and_then(Result::err);
+        let design_reason = design_reader_of(manifest).and_then(Result::err);
+        let work_reason = work_reader_of(manifest).and_then(Result::err);
+        let export_reason = exporter_of(manifest).and_then(Result::err);
+        let asset_reasons = [ReaderKind::Font, ReaderKind::Model]
+            .into_iter()
+            .filter_map(|kind| asset_reader_of(manifest, kind).and_then(Result::err))
+            .collect::<Vec<_>>();
+        for reason in parser_block_reason(manifest)
+            .into_iter()
+            .chain(decoder_reason)
+            .chain(reader_reason)
+            .chain(text_reason)
+            .chain(archive_reason)
+            .chain(design_reason)
+            .chain(work_reason)
+            .chain(export_reason)
+            .chain(asset_reasons)
+        {
             manifest.degraded = true;
             manifest.degradation_reason = Some(match manifest.degradation_reason.take() {
                 Some(previous) => format!("{previous}{reason}"),

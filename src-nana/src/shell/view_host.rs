@@ -35,9 +35,9 @@ use nana_ui::runtime::{
 };
 
 use super::ShellViewModel;
-use super::files_view::HeaderSignals;
+use super::files_view::AddSignals;
 use super::focus_return::{Before, FocusReturn, Regions};
-use super::hot::{HotFrame, HotSignals, ModelField, TitleBarView, TitleSignals};
+use super::hot::{HotFrame, HotSignals, TitleBarView, TitleSignals};
 use super::view_part::{BodyMode, PartCx, PartId, ShellPart, Swap, body_mode};
 use super::view_part_overlay::{OverlayPart, OverlaySignals};
 use super::view_part_primary::PrimaryPart;
@@ -68,9 +68,8 @@ pub(crate) struct ShellView {
     workspace: Entity<Workspace>,
     hot: HotSignals,
     title: TitleSignals,
-    query: ModelField,
-    /// 标题栏里文件页的位置和工具条。
-    files: HeaderSignals,
+    /// 标题栏里文件页的「添加」。
+    add: AddSignals,
     mode: BodyMode,
     /// 最近写进工作区资源区的侧栏宽度。
     sidebar_width: f32,
@@ -93,6 +92,8 @@ pub(crate) struct ShellView {
     lyric_follow: Option<super::inspect_view::LyricFollow>,
     /// 搜索框聚焦和键盘选中行露出来的请求照办到哪了。
     requests: super::view_requests::ViewRequests,
+    /// 列表重新分列时留住正在看的卡片。
+    anchor: super::scroll_anchor::ScrollAnchor,
     stats: ViewStats,
 }
 
@@ -125,8 +126,7 @@ impl ShellView {
             document.context_mut().mount_view_root(document_id, || {
                 let hot = HotSignals::new(hot_frame);
                 let title = TitleSignals::new(&title_view);
-                let query = ModelField::new(&title_view.query);
-                let files = HeaderSignals::new(model);
+                let add = AddSignals::new(model);
                 let sidebar = SidebarPart::signals(model);
                 // 仓库弹层的页由浮层块挂进侧栏仓库头的弹层里，两边共用那一格。
                 let overlay = OverlaySignals {
@@ -144,20 +144,14 @@ impl ShellView {
                             .entity_ref(workspace),
                     ),
                     widget(AppShell::new())
-                        .title_bar(super::title_bar::title_bar(
-                            title,
-                            query.signal(),
-                            &title_view.query,
-                            files,
-                        ))
+                        .title_bar(super::title_bar::title_bar(title, hot.position, add))
                         .overlay(super::view_part_overlay::layer(parts.2.layer))
                         .entity_ref(shell),
                 );
-                made = Some((hot, title, query, files, parts));
+                made = Some((hot, title, add, parts));
                 with_refs(view, (shell, workspace, marker))
             })?;
-        let (hot, title, query, files, (sidebar, primary, overlay)) =
-            made.expect("骨架挂载闭包已经运行");
+        let (hot, title, add, (sidebar, primary, overlay)) = made.expect("骨架挂载闭包已经运行");
         super::title_bar::bind_window_controls(document)?;
         let mode = body_mode(model);
         let mut view = Self {
@@ -167,8 +161,7 @@ impl ShellView {
             workspace,
             hot,
             title,
-            query,
-            files,
+            add,
             mode,
             sidebar_width,
             collapsed,
@@ -182,6 +175,7 @@ impl ShellView {
             thumbnails_scanned: None,
             lyric_follow: None,
             requests: super::view_requests::ViewRequests::default(),
+            anchor: super::scroll_anchor::ScrollAnchor::default(),
             stats: ViewStats::default(),
         };
         let mut swap = Swap::default();
@@ -396,6 +390,11 @@ impl ShellView {
         }
     }
 
+    /// 连着往下读的那一列滚到位的最后一次要求，见 `read_page/scroll.rs`。
+    pub(crate) fn read_scrolled(&self) -> u64 {
+        self.requests.read_done()
+    }
+
     /// 一帧刷新以后：对话框在刷新时才真正关上，控件也可能在刷新时才卸掉。这时照焦点归还的规则补还
     /// 焦点（`focus_return.rs`），焦点动了返回真，调用方再画一帧。
     pub(crate) fn settle_focus(
@@ -417,7 +416,8 @@ impl ShellView {
             self.lyric_follow = None;
             false
         };
-        let requested = self.requests.settle(document, model);
+        let anchored = self.anchor.settle(document, model);
+        let requested = self.requests.settle(document, model) || anchored;
         document.context().world().focused(document_id) != before || lyric || requested
     }
 
@@ -551,8 +551,7 @@ impl ShellView {
         let title = TitleBarView::project(model);
         self.hot.write(HotFrame::project(model));
         self.title.write(&title);
-        self.query.sync(&title.query);
-        self.files.write(model);
+        self.add.write(model);
         self.sync_sidebar_width(document.context_mut(), model.workspace.sidebar_width)
     }
 
@@ -732,6 +731,15 @@ pub fn mount_shell(
         let view = ShellView::mount(document, model)?;
         views.push(view);
         Ok(())
+    })
+}
+
+/// 验收文档画完一帧以后，照生产那样补还焦点、滚到该在的地方。动了返回真。
+pub(crate) fn settle_registered(document: &mut RuntimeDocument, model: &ShellViewModel) -> bool {
+    REGISTERED.with(|views| {
+        let mut views = views.borrow_mut();
+        let view = views.iter_mut().find(|view| view.owns(document));
+        view.is_some_and(|view| view.settle_focus(document, model))
     })
 }
 

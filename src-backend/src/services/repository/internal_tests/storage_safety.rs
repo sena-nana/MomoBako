@@ -15,11 +15,7 @@ fn rated_library(name: &str) -> (RepositoryState, PathBuf, String, PathBuf) {
 
 fn try_open(state: &RepositoryState, repo_id: &str) -> Result<Connection, String> {
     let repo = state.load_repository_record(repo_id).expect("record");
-    state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )
+    state.open_repository_connection(&repo)
 }
 
 fn rating(database: &Path) -> String {
@@ -236,7 +232,7 @@ fn concurrent_opens_rebuild_a_damaged_database_once() {
                     let asset_id: String = connection
                         .query_row("SELECT asset_id FROM assets", [], |row| row.get(0))
                         .expect("asset should be visible right after opening");
-                    upsert_metadata_value(
+                    put_test_metadata(
                         &connection,
                         &asset_id,
                         &format!("writer-{writer}"),
@@ -290,5 +286,48 @@ fn intact_opens_do_not_wait_for_each_other() {
         drop(exclusive);
     });
     assert!(is_open());
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 更新版本的程序升级过的库：不打开、不备份、一个字节都不改，但仍留在资源库列表里，也不拖垮别的库。
+#[test]
+fn a_database_from_a_newer_version_is_refused_untouched() {
+    let (state, root, repo_id, database) = rated_library("newer-version");
+    Connection::open(&database)
+        .expect("database")
+        .execute_batch(&format!(
+            "UPDATE schema_version SET version = {}; PRAGMA journal_mode = DELETE;",
+            REPO_SCHEMA_VERSION + 1
+        ))
+        .expect("newer version");
+    let before = fs::read(&database).expect("bytes");
+
+    let error = try_open(&state, &repo_id).expect_err("newer database should be refused");
+    assert!(error.contains("请先更新 MomoBako"), "{error}");
+    let listed = state.list_repositories().expect("list should still work");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].asset_count, 0);
+
+    // 从登记表里拿掉再导入同一个文件夹，也在登记以前就拒绝。
+    let folder = listed[0].path.clone();
+    Connection::open(&state.registry_path)
+        .expect("registry")
+        .execute("DELETE FROM repositories", [])
+        .expect("forget");
+    let error = state
+        .import_repository(RepositoryMutationRequest {
+            repo_id: None,
+            name: "again".into(),
+            path: folder,
+            backend_plugin_id: None,
+            backend_config: None,
+            skip_initial_sync: false,
+        })
+        .expect_err("import should be refused");
+    assert!(error.contains("请先更新 MomoBako"), "{error}");
+    assert!(state.list_repositories().expect("list").is_empty());
+
+    assert_eq!(fs::read(&database).expect("bytes"), before);
+    assert!(!database.with_file_name("backups").exists());
     fs::remove_dir_all(root).expect("cleanup");
 }

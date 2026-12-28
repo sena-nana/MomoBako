@@ -14,11 +14,7 @@ use crate::shell::view_harness::ShellHarness;
 use crate::shell::{ShellMessage, ShellPage, ShellViewModel, ThumbnailFrame, WorkspacePanel};
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 和设置页、日志面板、拓展页都无关的消息：缩略图像素、播放音量、搜索查询。
@@ -33,7 +29,9 @@ fn unrelated_messages() -> Vec<ShellMessage> {
             rgba: vec![0; 4],
         }]),
         ShellMessage::Player(crate::shell::player::PlayerMessage::SetVolume(0.3)),
-        ShellMessage::Inspect(crate::shell::InspectMessage::SetQuery("封面".into())),
+        ShellMessage::Inspect(crate::shell::InspectMessage::ToggleFacetValues(
+            "封面".into(),
+        )),
     ]
 }
 

@@ -10,34 +10,36 @@ use super::super::files::{FileRow, FilesMessage};
 use super::super::group_list::{GroupMessage, group_message};
 use super::super::lookup::LookupMessage;
 use super::super::{ShellMessage, ShellViewModel};
+use super::Scene;
 use super::base_scene::{Base, NOW, REPO_ID, settle, tagged_file};
 use super::files_scenes::asset_detail;
 use super::group_scenes::show_group;
 use crate::backend::services::mutsuki_runner::PROTOCOL_METADATA_LOOKUP;
 use crate::backend::services::repository::{
-    AssetDetail, LookupOutcome, MetadataLookupItem, MetadataLookupResponse, TaskProgressSnapshot,
+    AssetDetail, FileBrowserEntry, LookupOutcome, MetadataLookupItem, MetadataLookupResponse,
+    TaskProgressSnapshot,
 };
 
 const PLUGIN: &str = "momobako.service.provider.musicbrainz";
 const SONG: &str = "夜航.flac";
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("lookup-idle", song_scene()),
-        ("lookup-running", running_scene()),
-        ("lookup-waiting", waiting_scene()),
-        ("lookup-found", found_scene(false)),
-        ("lookup-found-others", found_scene(true)),
-        ("lookup-group", grouped_scene(true)),
-        ("lookup-group-unread", grouped_scene(false)),
-        ("lookup-not-found", settled_scene(LookupOutcome::NotFound)),
-        (
-            "lookup-network",
-            settled_scene(LookupOutcome::NetworkFailed),
-        ),
-        ("lookup-batch-done", batch_done_scene()),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("lookup-idle", song_scene),
+    ("lookup-running", running_scene),
+    ("lookup-waiting", waiting_scene),
+    ("lookup-found", || found_scene(false)),
+    ("lookup-found-others", || found_scene(true)),
+    ("lookup-group", || grouped_scene(true)),
+    ("lookup-group-unread", || grouped_scene(false)),
+    ("lookup-not-found", || {
+        settled_scene(LookupOutcome::NotFound)
+    }),
+    ("lookup-network", || {
+        settled_scene(LookupOutcome::NetworkFailed)
+    }),
+    ("lookup-batch-done", batch_done_scene),
+    ("lookup-anime", anime_scene),
+];
 
 fn send(model: &mut ShellViewModel, message: LookupMessage) {
     model.reduce(ShellMessage::Lookup(message));
@@ -54,25 +56,62 @@ fn start(model: &mut ShellViewModel) {
     model.lookup.take_effects();
 }
 
+/// 一个音频文件，主类型和后端判的一样。
+fn song(path: &str, size: i64, metadata: BTreeMap<String, Value>) -> FileBrowserEntry {
+    let mut entry = tagged_file(path, size, &[], metadata);
+    entry.asset_kind = Some("audio".into());
+    entry
+}
+
 /// 选中「夜航.flac」：填了标题和艺术家，没有专辑。
 fn song_scene() -> ShellViewModel {
     let mut base = Base::default();
     base.entries = vec![
-        tagged_file(
+        song(
             SONG,
             31_400_000,
-            &[],
             BTreeMap::from([
                 ("title".to_string(), "夜航".into()),
                 ("artist".to_string(), "林间".into()),
                 ("durationMs".to_string(), 316_000.into()),
             ]),
         ),
-        tagged_file("潮汐.flac", 24_800_000, &[], BTreeMap::new()),
+        song("潮汐.flac", 24_800_000, BTreeMap::new()),
     ];
     let mut model = base.model();
     model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(SONG.into())));
     load_detail(&mut model, &[], ShellMessage::AssetDetailLoaded);
+    model
+}
+
+/// 选中一集番剧：Bangumi 能按标题查，也能按编号查，两个入口在同一张卡上。
+fn anime_scene() -> ShellViewModel {
+    const EPISODE: &str = "潮声车站 - 03.mkv";
+    let mut entry = tagged_file(
+        EPISODE,
+        734_003_200,
+        &[],
+        BTreeMap::from([
+            ("title".to_string(), "潮声车站".into()),
+            ("seasonTitle".to_string(), "第一季".into()),
+            ("episodeNumber".to_string(), 3.into()),
+            ("fansubGroup".to_string(), "晨光字幕组".into()),
+        ]),
+    );
+    entry.asset_kind = Some("anime".into());
+    let mut base = Base::default();
+    base.entries = vec![entry];
+    let mut model = base.model();
+    model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(
+        EPISODE.into(),
+    )));
+    let row = model.files.rows.first().cloned();
+    if let Some(row) = row {
+        model.reduce(ShellMessage::AssetDetailLoaded(Ok(asset_detail(&row))));
+        settle(&mut model);
+    } else {
+        eprintln!("Nana 联网查信息场景找不到 {EPISODE}");
+    }
     model
 }
 
@@ -111,7 +150,7 @@ fn album_scene() -> ShellViewModel {
     let mut base = Base::default();
     base.entries = paths
         .iter()
-        .map(|path| tagged_file(path, 24_000_000, &[], BTreeMap::new()))
+        .map(|path| song(path, 24_000_000, BTreeMap::new()))
         .collect();
     let mut model = base.model();
     let last = paths.last().cloned();
@@ -210,7 +249,6 @@ fn found_scene(others: bool) -> ShellViewModel {
 fn grouped_scene(read: bool) -> ShellViewModel {
     let mut model = song_scene();
     for row in &mut model.files.rows {
-        row.asset_kind = Some("audio".into());
         row.metadata.insert("album".into(), "夜航集".into());
         row.metadata.insert("albumArtist".into(), "林间".into());
     }

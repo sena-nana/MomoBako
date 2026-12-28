@@ -45,6 +45,9 @@ pub(crate) struct PreviewEntry<'a> {
     pub is_virtual: bool,
 }
 
+/// 没有插件带来能放它的播放器。
+pub(in crate::shell) const NO_PLAYER: &str = "没有可用于播放此媒体的插件";
+
 impl PlayerState {
     /// 预览刚接管当前项、还没离开预览页。
     pub(crate) fn preview_owns_bar(&self) -> bool {
@@ -87,6 +90,7 @@ impl PlayerState {
     /// 放掉当前项的声音和画面来源：流式会话的线程随句柄收尾，内存游标停声清空。
     pub(super) fn release_media(&mut self) {
         self.stream = None;
+        self.sync_tracks();
         self.wav.clear();
     }
 
@@ -94,6 +98,7 @@ impl PlayerState {
     pub(super) fn attach_stream(&mut self, stream: StreamHandle) {
         self.cursor_item = self.current_id.clone().filter(|_| stream.has_audio());
         self.stream = Some(stream);
+        self.adopt_tracks();
         self.apply_cursor_volume();
     }
 
@@ -102,6 +107,12 @@ impl PlayerState {
         self.stream
             .as_ref()
             .filter(|stream| self.item_loaded() && stream.has_video())
+    }
+
+    /// 已经装好、没有失败的当前项。
+    pub(crate) fn ready_item(&self) -> Option<&QueueItem> {
+        self.current_item()
+            .filter(|_| self.item_loaded() && self.session.status != "failed")
     }
 
     /// 预览页显示的正是播放器里已经装好、没有失败的当前项。
@@ -133,10 +144,12 @@ impl PlayerState {
             self.publish(inspect);
             return false;
         }
+        inspect.no_player = false;
         let Some(item) = self.preview_item(&entry) else {
+            inspect.no_player = true;
             eprintln!("Nana 没有可用于播放此媒体的插件：{}", entry.path);
             // 播放条的次行写原因，下一次装载成功或停止时清掉。
-            self.session.error = Some("没有可用于播放此媒体的插件".into());
+            self.session.error = Some(NO_PLAYER.into());
             return false;
         };
         if self
@@ -364,6 +377,11 @@ impl PlayerState {
             &label,
             &file_class,
         ))
+    }
+
+    /// 这个扩展名的文件能不能放。
+    pub(in crate::shell) fn plays(&self, extension: &str) -> bool {
+        self.entry_player(extension).is_some()
     }
 
     /// 能放这个扩展名的音视频播放器：插件登记的贡献优先，其次是内置候选。

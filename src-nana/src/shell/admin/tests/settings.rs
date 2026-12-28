@@ -1,9 +1,9 @@
-//! 主题圆角与外部连接、仓库后端与音频播放选择、音频卡片，以及日志筛选、跟随与任务弹层的测试。
+//! 主题圆角、仓库后端与音频播放选择、音频卡片，以及日志筛选、跟随与任务弹层的测试。
 
 use super::*;
 
 #[test]
-fn theme_corners_and_external_connection() {
+fn theme_and_corners() {
     let mut model = ShellViewModel::default();
     model.reduce(ShellMessage::SettingsThemeChanged("sepia".into()));
     assert!(model.admin.take_effects().is_empty());
@@ -40,60 +40,6 @@ fn theme_corners_and_external_connection() {
         ("round", 8.0)
     );
     let _ = std::fs::remove_dir_all(&directory);
-
-    assert_eq!(support::external_status_label(None), "未加载");
-    assert_eq!(
-        support::mask_token(Some("1234567890abcdef")),
-        "1234567890...abcdef"
-    );
-    send(&mut model, AdminMessage::ExportExternal);
-    assert_eq!(model.admin.external_error, "连接 JSON 尚未加载。");
-    send(
-        &mut model,
-        AdminMessage::CopyExternal {
-            label: "Base URL".into(),
-            value: String::new(),
-        },
-    );
-    assert_eq!(model.admin.external_error, "Base URL 尚未加载。");
-    model.admin.external = Some(connection());
-    send(
-        &mut model,
-        AdminMessage::CopyExternal {
-            label: "Token".into(),
-            value: "1234567890abcdef".into(),
-        },
-    );
-    assert_eq!(model.admin.external_message, "Token 已复制。");
-    assert!(model.admin.external_error.is_empty());
-    assert!(
-        matches!(model.admin.take_effects().pop(), Some(AdminEffect::CopyText(text)) if text == "1234567890abcdef")
-    );
-    send(&mut model, AdminMessage::ExportExternal);
-    match model.admin.take_effects().pop() {
-        Some(AdminEffect::RequestSaveDialog { content }) => {
-            let parsed: serde_json::Value = serde_json::from_str(&content).expect("连接 JSON");
-            assert_eq!(parsed["token"], "1234567890abcdef");
-            assert!(parsed.get("connectionFilePath").is_none());
-        }
-        other => panic!("unexpected {other:?}"),
-    }
-    send(&mut model, AdminMessage::CompleteExport(None));
-    assert!(model.admin.take_effects().is_empty());
-    send(
-        &mut model,
-        AdminMessage::CompleteExport(Some("external-api.json".into())),
-    );
-    assert!(
-        matches!(model.admin.take_effects().pop(), Some(AdminEffect::WriteFile { path, .. }) if path == "external-api.json")
-    );
-    send(&mut model, AdminMessage::WriteFinished(Ok(())));
-    assert_eq!(model.admin.external_message, "external-api.json 已导出。");
-    send(
-        &mut model,
-        AdminMessage::WriteFinished(Err("磁盘已满".into())),
-    );
-    assert_eq!(model.admin.external_error, "导出失败：磁盘已满");
 }
 
 #[test]
@@ -188,11 +134,11 @@ fn audio_card_reads_plugin_players_and_falls_back_to_the_builtin_decoder() {
     assert_eq!(view.selected, "momobako.player.audio");
     assert!(view.selectable && view.notice.is_none());
 
-    // Opus、M4A、AAC 交给媒体基础，只在 Windows 上有；其它平台只有 symphonia 解的 MP3 / FLAC / Ogg。
+    // 只有 WMA 要交给媒体基础，只在 Windows 上有；其余各平台都能解。
     let builtin_label = if cfg!(windows) {
-        "内置解码器 · WAV / MP3 / FLAC / Ogg / Opus / M4A / AAC"
+        "内置解码器 · WAV / MP3 / FLAC / Ogg / Opus / M4A / AAC / AIFF / MKA / WMA"
     } else {
-        "内置解码器 · WAV / MP3 / FLAC / Ogg"
+        "内置解码器 · WAV / MP3 / FLAC / Ogg / Opus / M4A / AAC / AIFF / MKA"
     };
     let none = support::audio_view(&builtin, &[], &BTreeMap::new());
     assert_eq!(audio_labels(&none), [builtin_label]);

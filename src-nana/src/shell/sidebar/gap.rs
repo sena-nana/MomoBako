@@ -4,10 +4,10 @@
 //! 后端表单字段、拖放悬停和全局 Escape。
 //! 文件夹变更交给文件服务后对话框保持打开，等文件服务回报成功才关，失败把错误写在对话框里。
 
-use super::{SidebarEffect, SidebarSmartFolder, SidebarState};
+use super::{SidebarEffect, SidebarState};
 
 pub const FOLDER_CREATE_TITLE: &str = "新建文件夹";
-pub const FOLDER_RENAME_TITLE: &str = "重命名文件夹";
+pub const FOLDER_RENAME_TITLE: &str = "文件夹改名";
 pub const FOLDER_DELETE_TITLE: &str = "处理文件夹";
 pub const SMART_EDIT_TITLE: &str = "编辑智能文件夹";
 pub const SMART_DELETE_TITLE: &str = "删除智能文件夹";
@@ -38,9 +38,9 @@ impl FolderDialog {
         }
     }
 
-    /// 主按钮文案：新建是「创建」，重命名是「保存」。
+    /// 主按钮文案：新建是「创建」，改名是「改名」。
     pub fn action_label(&self) -> &'static str {
-        if self.rename { "保存" } else { "创建" }
+        if self.rename { "改名" } else { "创建" }
     }
 
     pub fn placeholder(&self) -> &'static str {
@@ -54,7 +54,7 @@ impl FolderDialog {
     /// 对话框里的说明句。
     pub fn summary(&self) -> String {
         if self.rename {
-            format!("正在重命名 {}。", self.label)
+            format!("正在给 {} 改名。", self.label)
         } else {
             let parent = if self.parent.is_empty() {
                 "根目录"
@@ -249,9 +249,19 @@ pub enum EscapeLayer {
     /// 提交中的仓库弹层。仓库弹层平时由 NanaUI 的 `Popover` 自己收 Escape；提交中它不收，Escape 停在
     /// 这一层（不关它），不越过它去关后面藏着的层。
     RepositoryPopover,
-    /// 文件页的浮层：导出对话框 → 硬链接确认 → 文件对话框，文件操作进行中不关。右键菜单开着时
+    /// 导出对话框。关掉它不影响正在导的。
+    Export,
+    /// 文件页的浮层：硬链接确认 → 文件对话框，文件操作进行中不关。右键菜单开着时
     /// Escape 由框架交给菜单，不在这里。
     Files(super::super::files::FilesLayer),
+    /// 正在改的一条条件，见 `conditions/editor.rs`。
+    Condition,
+    /// 全屏看图，回到预览页。
+    ImageFull,
+    /// 字表，回到样张。
+    FontTable,
+    /// 快捷键页上等着按新的键，不换了。
+    KeyCapture,
 }
 
 /// 现在按 Escape 会关掉哪一层；没有能关的为 `None`。全局 Escape 据此决定要不要发消息。
@@ -273,8 +283,20 @@ pub fn escape_layer(model: &super::super::ShellViewModel) -> Option<EscapeLayer>
         EscapeLayer::DownloadTarget
     } else if sidebar.popover != super::PopoverMode::Closed && sidebar.submitting {
         EscapeLayer::RepositoryPopover
+    } else if model.take.export.dialog.is_some() {
+        EscapeLayer::Export
+    } else if let Some(layer) = model.files.escape_layer() {
+        EscapeLayer::Files(layer)
+    } else if model.conditions.editing.is_some() {
+        EscapeLayer::Condition
+    } else if model.image_view.is_full() {
+        EscapeLayer::ImageFull
+    } else if super::super::font_page::table_open(model) {
+        EscapeLayer::FontTable
+    } else if super::super::commands::escape_cancels(model) {
+        EscapeLayer::KeyCapture
     } else {
-        EscapeLayer::Files(model.files.escape_layer()?)
+        return None;
     };
     Some(layer)
 }
@@ -298,7 +320,12 @@ pub fn dismiss_top(model: &mut super::super::ShellViewModel) -> bool {
         EscapeLayer::PlaylistDialog => model.close_playlist_dialog(),
         EscapeLayer::DownloadTarget => super::super::admin::source_target::cancel(model),
         EscapeLayer::RepositoryPopover => {}
+        EscapeLayer::Export => super::super::take::close_export(model),
         EscapeLayer::Files(_) => return model.files.dismiss_overlay(),
+        EscapeLayer::Condition => model.conditions.editing = None,
+        EscapeLayer::ImageFull => super::super::image_view::leave_full(model),
+        EscapeLayer::FontTable => super::super::font_page::close_table(model),
+        EscapeLayer::KeyCapture => super::super::commands::cancel_capture(model),
     }
     true
 }
@@ -496,7 +523,7 @@ impl SidebarState {
         if locked {
             return;
         }
-        let Some(folder) = find_smart(&self.smart_folders, id).cloned() else {
+        let Some(folder) = self.smart_folder(id).cloned() else {
             eprintln!("Nana 找不到要编辑的智能文件夹：{id}");
             return;
         };
@@ -568,18 +595,6 @@ impl SidebarState {
             playlist_id: id,
         });
     }
-}
-
-fn find_smart<'a>(folders: &'a [SidebarSmartFolder], id: &str) -> Option<&'a SidebarSmartFolder> {
-    for folder in folders {
-        if folder.id == id {
-            return Some(folder);
-        }
-        if let Some(found) = find_smart(&folder.children, id) {
-            return Some(found);
-        }
-    }
-    None
 }
 
 // 文件夹变更先记在侧栏，归约结束时由壳层挪进文件效果，避免两个模块互相持有私有字段。

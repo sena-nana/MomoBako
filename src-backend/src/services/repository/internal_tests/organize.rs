@@ -2,7 +2,7 @@
 
 use super::grouping::{library, open};
 use super::*;
-use crate::services::repository::test_support::set_organize_crash;
+use crate::services::repository::test_support::set_operation_crash;
 use serde_json::json;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -19,7 +19,7 @@ struct Library {
 
 impl Drop for Library {
     fn drop(&mut self) {
-        set_organize_crash(None);
+        set_operation_crash(None);
         let _ = fs::remove_dir_all(&self.root);
     }
 }
@@ -65,6 +65,7 @@ impl Library {
                 repo_id: self.repo_id.clone(),
                 paths: paths.iter().map(|path| path.to_string()).collect(),
                 template: template.to_string(),
+                expected: Vec::new(),
             })
             .expect("preview")
             .items
@@ -316,21 +317,22 @@ fn everything_follows_the_file_and_comes_back() {
         .and_then(|response| response.playlist);
     let connection = open(&library.state, &repo_id);
     let now = now_rfc3339();
+    let written = library_of(&library.state, &repo_id).as_str().to_string();
     connection
         .execute_batch(&format!(
             "INSERT INTO tags VALUES ('{id}', '夜晚', '夜晚');
-             INSERT INTO asset_progress VALUES ('{id}', '{repo_id}', 'playing', 40, 1000, 2500, NULL, '{now}');
-             INSERT INTO revisions VALUES ('rev-1', '{repo_id}', '{id}', '{now}', 'metadata.update', NULL, NULL, 'user');
-             INSERT INTO entry_thumbnails VALUES ('{repo_id}', '下载/a.flac', 'file', '/thumb.png', 1, '{now}');
-             INSERT INTO hardlink_groups VALUES ('g', '{repo_id}', 'h', 1, '{now}', '{now}');
-             INSERT INTO hardlink_members VALUES ('g', '{repo_id}', '{id}', '下载/a.flac', 'linked', '{now}', '{now}');"
+             INSERT INTO asset_progress VALUES ('{id}', '{written}', 'playing', 40, 1000, 2500, NULL, '{now}');
+             INSERT INTO revisions VALUES ('rev-1', '{written}', '{id}', '{now}', 'metadata.update', NULL, NULL, 'user', NULL);
+             INSERT INTO entry_thumbnails VALUES ('{written}', '下载/a.flac', 'file', '/thumb.png', 1, '{now}');
+             INSERT INTO hardlink_groups VALUES ('g', '{written}', 'h', 1, '{now}', '{now}');
+             INSERT INTO hardlink_members VALUES ('g', '{written}', '{id}', '下载/a.flac', 'linked', '{now}', '{now}');"
         ))
         .expect("关联");
     if let Some(playlist) = &playlist {
         connection
             .execute(
                 "INSERT INTO playlist_items VALUES ('item', ?1, ?2, ?3, 0, ?4)",
-                params![repo_id, playlist.playlist_id, id, now],
+                params![written, playlist.playlist_id, id, now],
             )
             .expect("播放集");
     }
@@ -404,7 +406,7 @@ fn interrupted_plans_can_continue_or_go_back() {
                     let library = Library::songs("organize-crash");
                     let before = everything(&library);
                     let request = library.confirmed(TEMPLATE, SONGS);
-                    set_organize_crash(Some((point, after)));
+                    set_operation_crash(Some((point, after)));
                     assert!(
                         catch_unwind(AssertUnwindSafe(|| library.run(request))).is_err(),
                         "{case}"
@@ -446,7 +448,7 @@ fn an_interrupted_undo_finishes_going_back() {
             let library = Library::songs("organize-undo-crash");
             let before = library.files();
             let plan_id = library.organize(TEMPLATE, SONGS).plan_id;
-            set_organize_crash(Some((point, 1)));
+            set_operation_crash(Some((point, 1)));
             assert!(catch_unwind(AssertUnwindSafe(|| library.undo(&plan_id))).is_err());
             assert_eq!(library.plans()[0].status, OrganizePlanStatus::Undoing);
             library.sync();
@@ -463,11 +465,11 @@ fn an_interrupted_undo_finishes_going_back() {
 fn lost_records_are_rebuilt_from_the_disk() {
     let library = Library::songs("organize-lost");
     let request = library.confirmed(TEMPLATE, SONGS);
-    set_organize_crash(Some(("moved", 0)));
+    set_operation_crash(Some(("moved", 0)));
     assert!(catch_unwind(AssertUnwindSafe(|| library.run(request))).is_err());
     let connection = open(&library.state, &library.repo_id);
     connection
-        .execute("UPDATE organize_steps SET status = 'pending'", [])
+        .execute("UPDATE operation_items SET state = 'pending'", [])
         .expect("丢记录");
     drop(connection);
     let result = library
@@ -479,7 +481,7 @@ fn lost_records_are_rebuilt_from_the_disk() {
     // 反过来，也可能记着完成、文件却还在原处。
     let library = Library::songs("organize-lost-move");
     let request = library.confirmed(TEMPLATE, SONGS);
-    set_organize_crash(Some(("recorded", 1)));
+    set_operation_crash(Some(("recorded", 1)));
     assert!(catch_unwind(AssertUnwindSafe(|| library.run(request))).is_err());
     fs::rename(
         library.folder.join("音乐/林间/夜航/01 出港.flac"),
@@ -527,7 +529,7 @@ fn changes_after_the_preview_are_reported() {
 fn a_target_taken_during_the_break_is_not_replaced() {
     let library = Library::songs("organize-break");
     let request = library.confirmed(TEMPLATE, SONGS);
-    set_organize_crash(Some(("recorded", 0)));
+    set_operation_crash(Some(("recorded", 0)));
     assert!(catch_unwind(AssertUnwindSafe(|| library.run(request))).is_err());
     library.write("音乐/林间/夜航/01 出港.flac", "别人的");
     let result = library
@@ -600,7 +602,7 @@ fn swapped_names_reach_their_places() {
         for action in [OrganizePlanAction::Continue, OrganizePlanAction::Undo] {
             let library = Library::new("organize-swap-crash", &files);
             let request = library.confirmed("{title}", &paths);
-            set_organize_crash(Some((point, after)));
+            set_operation_crash(Some((point, after)));
             assert!(catch_unwind(AssertUnwindSafe(|| library.run(request))).is_err());
             library.sync();
             let result = library
@@ -633,7 +635,7 @@ fn a_parked_file_is_never_left_with_a_temporary_name() {
     );
     let request = library.confirmed("{title}", &["a.txt", "b.txt"]);
     // 第一步借名、第二步 b→a 都做完，停在第三步动手之前，这时 b 的位置空着。
-    set_organize_crash(Some(("recorded", 2)));
+    set_operation_crash(Some(("recorded", 2)));
     assert!(catch_unwind(AssertUnwindSafe(|| library.run(request))).is_err());
     library.write("b.txt", "外来的");
     let plan_id = library.plans()[0].plan_id.clone();

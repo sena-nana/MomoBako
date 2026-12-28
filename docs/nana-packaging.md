@@ -30,7 +30,7 @@ MomoBako/
 ```
 
 - **随附插件**：`runtime/plugins` 只读。启动时宿主把 manifest 列出的插件同步进服务目录的 `plugins/builtin`：内容变了的换新，manifest 里没有的删掉（解压新版本覆盖旧目录时留下的旧版本包不算），再从那里扫描、校验和加载（`src-nana/src/plugin_host.rs`、`momobako_backend::services::runtime::bundled_plugins`）。开发时没有 manifest，读插件打包输出 `External/Plugins/.packages`，目录不存在就不同步。
-- **外部程序**：不随包。ffmpeg 和 ffprobe 按随包目录 `runtime/tools`、下载目录、可执行文件旁边、`PATH` 的顺序找（`momobako_backend::services::external_tools`），都没有时第一次生成音视频缩略图时下载到缓存目录的 `tools` 下，不写进安装目录。随包分发 FFmpeg 要满足的许可条件见 `THIRD_PARTY_NOTICES.md`；要随包带时在 `nana-package.toml` 里加 `[runtime] tools`。Office 转换的 helper 在 office-convert 插件包里，随插件走。
+- **外部程序**：不随包。ffmpeg 按随包目录 `runtime/tools`、下载目录、可执行文件旁边、`PATH` 的顺序找（`momobako_backend::services::external_tools`），都没有时第一次生成视频缩略图，或第一次放系统解不了的视频时下载到缓存目录的 `tools` 下，不写进安装目录。随包分发 FFmpeg 要满足的许可条件见 `THIRD_PARTY_NOTICES.md`；要随包带时在 `nana-package.toml` 里加 `[runtime] tools`。Office 转换的 helper 在 office-convert 插件包里，随插件走。
 - **资源**：界面字体和图标编在二进制里，没有 `.nrpack` 资源包。
 - **图标和版本信息**：`src-nana/build.rs` 把 `src-nana/icons/icon.ico` 和版本资源（公司、产品名、版本、版权、原始文件名）编进可执行文件；窗口和任务栏用 `src-nana/icons` 里的 PNG（`app_icon.rs`）。图标从 `icon.svg` 用 `yarn icons:generate` 生成。
 
@@ -40,7 +40,7 @@ MomoBako/
 
 | 内容 | 安装版 | 便携版 | 开发（从 `target/` 运行） |
 | --- | --- | --- | --- |
-| 领域服务目录（资源库注册表、插件、插件数据、外部 API 连接文件、系统日志） | `%APPDATA%\com.momobako.desktop\service-data` | `<根>\data\service-data` | 当前目录下的 `.service-data` |
+| 领域服务目录（资源库注册表、插件、插件数据、外部程序的钥匙、系统日志） | `%APPDATA%\com.momobako.desktop\service-data` | `<根>\data\service-data` | 当前目录下的 `.service-data` |
 | 应用设置和界面偏好（`settings.json`、`sidebar.json` 等） | `%APPDATA%\com.momobako.desktop\config` | `<根>\data\config` | `%LOCALAPPDATA%\MomoBako` |
 | 主窗口位置和尺寸 | `%APPDATA%\com.momobako.desktop` | `<根>\data` | `%APPDATA%\com.momobako.desktop` |
 | 下载的 ffmpeg | `%LOCALAPPDATA%\com.momobako.desktop\Cache\tools` | `<根>\data\cache\tools` | `%LOCALAPPDATA%\com.momobako.desktop\Cache\tools` |

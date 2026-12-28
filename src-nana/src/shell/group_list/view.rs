@@ -10,7 +10,7 @@ use nana_ui::runtime::view::{
 use nana_ui::runtime::{
     ActionMenu, ActionMenuItem, Activate, AlignSpec, Button, IconGlyph, LengthSpec, List, ListItem,
     NodeStyle, PopoverAlignment, Progress, RadiusTier, ScrollAxes, ScrollView, SemanticColorRole,
-    Stack, Text,
+    Stack, Text, TextHorizontalAlignment,
 };
 use nana_ui_core::{ControlSize, SpacingStep, TextWeight};
 
@@ -157,6 +157,11 @@ fn header(
         .on_cx(|_, _: &Activate, cx| {
             cx.dispatch_program_all(group_message(GroupMessage::Shuffle));
         });
+    let menu = playlist_menu(
+        head,
+        bordered(style::styled_button("", None, ACTION)).style,
+        add_label(),
+    );
     widget(
         style::row(SpacingStep::Md)
             .align(AlignSpec::Center)
@@ -170,13 +175,18 @@ fn header(
                 tiers::padding(layout, &[Edge::Right], SpacingStep::Sm);
             }),
     )
-    .children((title, count, shuffle, playlist_menu(head)))
+    .children((title, count, shuffle, menu))
     .key("group-list-head")
     .into_any()
 }
 
 /// 「加入播放集」：点开选一个放得下整组的播放集。一个都没有时写明原因。
-fn playlist_menu(head: Signal<Option<GroupHead>>) -> AnyView {
+/// `look` 是触发器的样子，`face` 是它里面画的东西。
+pub(in crate::shell) fn playlist_menu(
+    head: Signal<Option<GroupHead>>,
+    look: NodeStyle,
+    face: AnyView,
+) -> AnyView {
     let playlists = computed(move || {
         head.with(|head| {
             head.as_ref()
@@ -206,33 +216,36 @@ fn playlist_menu(head: Signal<Option<GroupHead>>) -> AnyView {
         .trigger("加入播放集")
         .bare_trigger(true)
         .width(200.0)
-        .trigger_style(bordered(style::styled_button("", None, ACTION)).style);
+        .trigger_style(look);
     menu.popover.alignment = PopoverAlignment::End;
     widget(menu)
-        .trigger(
-            widget(style::row(ACTION.gap).align(AlignSpec::Center))
-                .children((
-                    widget(
-                        IconGlyph::new(PLUS)
-                            .size(ACTION.icon_size)
-                            .role(SemanticColorRole::Text),
-                    ),
-                    widget(
-                        style::text(
-                            "加入播放集",
-                            14.0,
-                            TextWeight::Medium,
-                            SemanticColorRole::Text,
-                            14.0 * style::LINE_BODY,
-                        )
-                        .nowrap(true),
-                    ),
-                ))
-                .key("group-list-add-label")
-                .into_any(),
-        )
+        .trigger(face)
         .children((entries, none))
         .key("group-list-add")
+        .into_any()
+}
+
+/// 「加入播放集」触发器里的加号和字。
+fn add_label() -> AnyView {
+    widget(style::row(ACTION.gap).align(AlignSpec::Center))
+        .children((
+            widget(
+                IconGlyph::new(PLUS)
+                    .size(ACTION.icon_size)
+                    .role(SemanticColorRole::Text),
+            ),
+            widget(
+                style::text(
+                    "加入播放集",
+                    14.0,
+                    TextWeight::Medium,
+                    SemanticColorRole::Text,
+                    14.0 * style::LINE_BODY,
+                )
+                .nowrap(true),
+            ),
+        ))
+        .key("group-list-add-label")
         .into_any()
 }
 
@@ -243,7 +256,7 @@ fn bordered(mut button: Button) -> Button {
     button
 }
 
-type RowItem = Item<Store<Vec<GroupRow>>, String, GroupRow>;
+pub(in crate::shell) type RowItem = Item<Store<Vec<GroupRow>>, String, GroupRow>;
 
 /// 一行：次序号、标题、进度条、标记和时长。缺号那一行只有号和一句话，不能点。
 fn row_view(item: RowItem) -> AnyView {
@@ -266,14 +279,6 @@ fn row_view(item: RowItem) -> AnyView {
         .prop::<String, fields::text::value>(read(item, |row| row.title.clone()))
         .prop::<NodeStyle, StyleField>(move || title_text(missing, current()).style)
         .key(format!("group-list-title-{key}"));
-    let percent = move || item.try_with(|row| row.percent).flatten();
-    let bar = widget(Progress::new(0.0, 100.0).track(SemanticColorRole::Active))
-        .value(move || percent().unwrap_or_default())
-        .thickness(BAR)
-        .key(format!("group-list-progress-{key}"));
-    let bar = widget(style::fixed(Stack::column(0.0), BAR_WIDTH, BAR))
-        .visible(move || percent().is_some())
-        .children((bar,));
     let duration = widget(cell(style::small_muted(""), DURATION_WIDTH))
         .prop::<String, fields::text::value>(read(item, |row| row.duration.clone()))
         .key(format!("group-list-duration-{key}"));
@@ -283,7 +288,7 @@ fn row_view(item: RowItem) -> AnyView {
             .grow(0.0)
             .shrink(0.0),
     )
-    .children((bar, mark(item), duration))
+    .children((row_progress(item, &key), row_mark(item), duration))
     .key(format!("group-list-side-{key}"));
     let asset_id = row.asset_id;
     let open = asset_id.clone();
@@ -308,8 +313,21 @@ fn read(item: RowItem, pick: fn(&GroupRow) -> String) -> impl Fn() -> String + S
     move || item.try_with(pick).unwrap_or_default()
 }
 
+/// 看到一半的那一条进度；没打开过和看完了的不画。
+pub(in crate::shell) fn row_progress(item: RowItem, key: &str) -> AnyView {
+    let percent = move || item.try_with(|row| row.percent).flatten();
+    let bar = widget(Progress::new(0.0, 100.0).track(SemanticColorRole::Active))
+        .value(move || percent().unwrap_or_default())
+        .thickness(BAR)
+        .key(format!("group-list-progress-{key}"));
+    widget(style::fixed(Stack::column(0.0), BAR_WIDTH, BAR))
+        .visible(move || percent().is_some())
+        .children((bar,))
+        .into_any()
+}
+
 /// 看完打勾，播放条里的那一项画播放图标，别的空着占位。
-fn mark(item: RowItem) -> AnyView {
+pub(in crate::shell) fn row_mark(item: RowItem) -> AnyView {
     let shown =
         move |mark: RowMark| move || item.try_with(|row| row.mark == mark).unwrap_or_default();
     let glyph = |icon, size| {
@@ -360,18 +378,18 @@ fn title_text(missing: bool, current: bool) -> Text {
 }
 
 /// 固定宽、右对齐的一格。
-fn cell(text: Text, width: f32) -> Text {
+pub(in crate::shell) fn cell(text: Text, width: f32) -> Text {
     let mut text = text.nowrap(true);
     let layout = std::sync::Arc::make_mut(&mut text.style.layout);
     layout.width = Some(LengthSpec::Px(width));
     layout.min_width = Some(LengthSpec::Px(width));
     layout.flex_shrink = Some(0.0);
-    layout.text_align = nana_ui_core::TextAlignSpec::End;
+    text.style.text_horizontal_alignment = TextHorizontalAlignment::End;
     text
 }
 
 /// 占满一行里剩下的宽度，放不下就截断。
-fn filling(mut text: Text) -> Text {
+pub(in crate::shell) fn filling(mut text: Text) -> Text {
     let layout = std::sync::Arc::make_mut(&mut text.style.layout);
     layout.flex_grow = Some(1.0);
     layout.flex_shrink = Some(1.0);

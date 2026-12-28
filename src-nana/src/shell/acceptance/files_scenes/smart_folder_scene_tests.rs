@@ -39,7 +39,7 @@ fn smart_folder_results_stay_empty_without_a_fixture_folder() {
         "没有文件夹就不编一个 id"
     );
     assert!(model.sidebar.smart_result.is_none(), "没有查询就不写命中数");
-    assert!(model.sidebar.smart_summary().is_empty(), "摘要行留空");
+    assert!(model.sidebar.shown_result().is_none(), "不写条数");
     assert_eq!(model.sidebar.smart_title(), "智能文件夹");
     assert!(paths(&model).is_empty(), "结果列表不拿目录里的文件充数");
     assert!(
@@ -54,18 +54,13 @@ fn smart_folder_results_stay_empty_without_a_fixture_folder() {
     assert!(model.staged_browses.is_empty());
 
     let labels = labels(&model);
-    for label in [
-        "智能文件夹",
-        "选择一个文件或文件夹",
-        "在中间列表中选择目标查看详情。",
-        "还没有智能文件夹。",
-    ] {
+    for label in ["智能文件夹", "还没有智能文件夹。"] {
         assert!(
             labels.iter().any(|item| item == label),
             "结果页缺少「{label}」"
         );
     }
-    for label in ["cover.png", "page.pdf", "0 条结果", "直属文件"] {
+    for label in ["cover.png", "page.pdf", "0 条结果", "选择一个文件或文件夹"] {
         assert!(
             !labels.iter().any(|item| item == label),
             "结果页不该出现「{label}」"

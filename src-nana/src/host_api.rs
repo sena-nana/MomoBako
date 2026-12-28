@@ -145,10 +145,23 @@ pub struct ExternalOpenRequest {
     pub reveal: bool,
 }
 
+/// 请求宿主启动一件素材里的程序，或者用编辑器打开项目。只有用户点了才排，插件没有这个入口。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LaunchRequest {
+    /// 要启动的文件，或者编辑器的程序。绝对路径。
+    pub program: String,
+    pub arguments: Vec<String>,
+    /// 从哪个文件夹启动。
+    pub folder: String,
+    /// 起来以后记在哪件素材上：资源库和路径。
+    pub asset: (String, String),
+}
+
 /// 应用向宿主发出的请求。宿主每次 `update` 后全部执行并清空（`host_bridge::perform`）。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HostRequest {
     OpenExternal(ExternalOpenRequest),
+    Launch(LaunchRequest),
     Input(HostInputRequest),
 }
 

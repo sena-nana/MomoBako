@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use super::super::super::input::HeldModifiers;
 use super::super::super::{FilesMessage, OrganizeEffect, OrganizeMessage, ShellMessage};
+use super::super::Scene;
 use super::super::base_scene::{Base, REPO_ID, tagged_file};
 use super::click_entry;
 use crate::backend::services::repository::{
@@ -13,14 +14,12 @@ use crate::backend::services::repository::{
 use crate::shell::ShellViewModel;
 use crate::shell::files::FilesEffect;
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("organize-selected", selected()),
-        ("organize-dialog", dialog()),
-        ("organize-unfinished", unfinished()),
-        ("organize-finished", finished()),
-    ]
-}
+pub(in crate::shell::acceptance) const SCENES: &[Scene] = &[
+    ("organize-selected", selected),
+    ("organize-dialog", dialog),
+    ("organize-unfinished", unfinished),
+    ("organize-finished", finished),
+];
 
 fn send(model: &mut ShellViewModel, message: OrganizeMessage) {
     model.reduce(ShellMessage::Files(FilesMessage::Organize(message)));

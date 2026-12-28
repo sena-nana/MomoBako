@@ -10,7 +10,7 @@ use crate::theme_map::tiers;
 use nana_ui_core::SpacingStep;
 use std::sync::Arc;
 
-use nana_ui::icons_tabler::{ARCHIVE, COPY, FILE_PLUS, FOLDER_OPEN, PENCIL};
+use nana_ui::icons_tabler::{ARCHIVE, COPY, FILE_PLUS, FOLDER_OPEN, FOLDER_SYMLINK, PENCIL};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, fields, signal, widget};
 use nana_ui::runtime::{LengthSpec, RadiusTier, SemanticColorRole, Stack};
 use nana_ui::{ButtonKind, DialogSize, Icon};
@@ -84,7 +84,7 @@ const RENAME_DIALOG: DialogSize = DialogSize::capped(460.0, 92.0);
 
 /// 文本对话框的配置。硬链接确认和关着的时候是 `None`。
 ///
-/// 宽度和标题图标：重命名是 `PencilLine`、460 宽，复制是 `Copy`，其余是默认宽。三种导入的
+/// 宽度和标题图标：改名是 `PencilLine`、460 宽，复制是 `Copy`，其余是默认宽。三种导入的
 /// 图标按动作取，和文件页别的对话框一样
 /// 标题前都有图标。
 fn text_dialog_spec(dialog: FileDialog) -> Option<TextDialog> {
@@ -108,12 +108,12 @@ fn text_dialog_spec(dialog: FileDialog) -> Option<TextDialog> {
             create_name,
         ),
         FileDialog::Rename => spec(
-            Title::Fixed("重命名文件"),
+            Title::Fixed("改名"),
             RENAME_DIALOG,
             PENCIL,
             "新名称",
             "输入新的文件名",
-            "保存",
+            "改名",
             name_draft,
         ),
         FileDialog::Copy => spec(
@@ -123,6 +123,24 @@ fn text_dialog_spec(dialog: FileDialog) -> Option<TextDialog> {
             "目标目录",
             "留空表示根目录",
             "复制",
+            target_draft,
+        ),
+        FileDialog::Move => spec(
+            Title::Fixed("移到别的文件夹"),
+            MODAL_CARD,
+            FOLDER_SYMLINK,
+            "目标目录",
+            "留空表示根目录",
+            "移动",
+            target_draft,
+        ),
+        FileDialog::TakeTo => spec(
+            Title::Fixed("取出来放在哪"),
+            MODAL_CARD,
+            FOLDER_OPEN,
+            "目标目录",
+            "留空表示根目录",
+            "好",
             target_draft,
         ),
         FileDialog::Import => spec(
@@ -210,7 +228,7 @@ fn text_dialog(model: &ShellViewModel, dialog: FileDialog) -> Option<AnyView> {
         (model.files.dialog == dialog).then(|| read(&model.files).to_string())
     });
     let busy = move || view.with(|view| view.busy);
-    let lock_input = dialog != FileDialog::Copy;
+    let lock_input = !matches!(dialog, FileDialog::Copy | FileDialog::Move);
     let submit = || file_message(FilesMessage::SubmitDialog);
     let close = || file_message(FilesMessage::CloseDialog);
     let body = text_field(

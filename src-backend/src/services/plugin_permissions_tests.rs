@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::*;
 
-fn manifest(permissions: &[&str], contributes: Value) -> PluginManifest {
+pub(crate) fn manifest(permissions: &[&str], contributes: Value) -> PluginManifest {
     serde_json::from_value(json!({
         "pluginId": "user.sample",
         "name": "Sample",
@@ -264,6 +264,79 @@ impl PluginTaskGateway for CountingGateway {
     }
 }
 
+impl GuardedTasks for CountingGateway {
+    fn submit_guarded(
+        &self,
+        batch: TaskBatch,
+        _: Arc<dyn TaskGuard>,
+    ) -> PluginResult<Vec<TaskHandle>> {
+        self.submit_batch(batch)
+    }
+}
+
+/// `本机` 是本机资源库，`我的库` 归 `user.sample` 管，`网易云` 归别人。
+struct Shelf;
+
+fn of(name: &str) -> Result<LibraryOwner, String> {
+    match name {
+        "本机" => Ok(LibraryOwner::Local),
+        "我的库" => Ok(LibraryOwner::Plugin("user.sample".to_string())),
+        "网易云" => Ok(LibraryOwner::Plugin("user.other".to_string())),
+        _ => Err("repository not found".to_string()),
+    }
+}
+
+impl LibraryOwners for Shelf {
+    fn of_library(&self, repo_id: &str) -> Result<LibraryOwner, String> {
+        of(repo_id)
+    }
+    /// 路径里写着会用到谁的，几个之间用逗号隔开。
+    fn of_creating(
+        &self,
+        request: &RepositoryMutationRequest,
+    ) -> Result<Vec<LibraryOwner>, String> {
+        request.path.split(',').map(of).collect()
+    }
+    fn of_importing(
+        &self,
+        request: &RepositoryMutationRequest,
+    ) -> Result<Vec<LibraryOwner>, String> {
+        request.path.split(',').map(of).collect()
+    }
+    fn of_folder(&self, request: &RepositoryFolderRequest) -> Result<Vec<LibraryOwner>, String> {
+        request.path.split(',').map(of).collect()
+    }
+}
+
+fn gateway(manifest: &PluginManifest, inner: Arc<dyn GuardedTasks>) -> PermissionedTaskGateway {
+    PermissionedTaskGateway::new(manifest, inner, Arc::new(Shelf))
+}
+
+/// 每个协议一份读得懂的载荷，资源库或位置写成 `library`。
+fn payload(protocol: &str, library: &Value) -> Value {
+    match protocol {
+        PROTOCOL_GATHER => json!({ "repoId": library, "method": "picker", "items": [] }),
+        PROTOCOL_EAGLE_IMPORT => {
+            json!({ "repoId": library, "libraryPath": "/eagle", "mode": "copy" })
+        }
+        PROTOCOL_ENTRY_COPY => json!({ "repoId": library, "sourcePaths": ["a.txt"] }),
+        PROTOCOL_ENTRY_MOVE => {
+            json!({ "repoId": library, "sourcePaths": ["a.txt"], "parentPath": "" })
+        }
+        PROTOCOL_REPOSITORY_CREATE | PROTOCOL_REPOSITORY_IMPORT => {
+            json!({ "name": "库", "path": library })
+        }
+        PROTOCOL_REPOSITORY_ATTACH => json!({ "path": library }),
+        PROTOCOL_REPOSITORY_ACTION_RUN => json!({ "repoId": library, "actionId": "a" }),
+        PROTOCOL_ENTRY_TAKE => json!({ "repoId": library, "target": { "kind": "staging" } }),
+        PROTOCOL_PLAYLIST_DOWNLOAD => json!({
+            "sourceRepositoryId": library, "playlistId": 1, "tracks": [],
+            "destination": { "kind": "localFolder", "path": "/music" },
+        }),
+        _ => json!({ "repoId": library, "path": "a.txt" }),
+    }
+}
+
 fn handle(task_id: &str) -> TaskHandle {
     TaskHandle {
         task_id: task_id.to_string(),
@@ -281,7 +354,7 @@ fn batch(tasks: &[(&str, &str)]) -> TaskBatch {
         tick_id: None,
         tasks: tasks
             .iter()
-            .map(|(id, protocol)| Task::new(*id, *protocol, json!({})))
+            .map(|(id, protocol)| Task::new(*id, *protocol, payload(protocol, &json!("本机"))))
             .collect(),
         resource_plan: None,
     }
@@ -290,8 +363,7 @@ fn batch(tasks: &[(&str, &str)]) -> TaskBatch {
 #[test]
 fn host_tasks_are_refused_as_a_whole_without_permission() {
     let inner = Arc::new(CountingGateway::default());
-    let reader =
-        PermissionedTaskGateway::new(&manifest(&["readRepository"], json!({})), inner.clone());
+    let reader = gateway(&manifest(&["readRepository"], json!({})), inner.clone());
     let error = reader
         .submit_batch(batch(&[
             ("a", PROTOCOL_THUMBNAIL_REQUEST),
@@ -312,7 +384,7 @@ fn host_tasks_are_refused_as_a_whole_without_permission() {
 
 #[test]
 fn host_tasks_of_others_cannot_be_read_or_cancelled() {
-    let gateway = PermissionedTaskGateway::new(
+    let gateway = gateway(
         &manifest(&["filesystem:write"], json!({})),
         Arc::new(CountingGateway::default()),
     );
@@ -326,5 +398,172 @@ fn host_tasks_of_others_cannot_be_read_or_cancelled() {
         gateway.task_outcome(&handle("momobako.task.1")).map(|_| ()),
     ] {
         assert_eq!(result.unwrap_err().error.code, PERMISSION_DENIED);
+    }
+}
+
+/// 取用照描述去调下载动作，插件不能借它用别的插件的权限和凭据。
+#[test]
+fn a_take_only_downloads_with_the_plugin_that_asked() {
+    let inner = Arc::new(CountingGateway::default());
+    let permissions = manifest(&["readRepository", "filesystem:write"], json!({}));
+    let gateway = gateway(&permissions, inner.clone());
+    let submit = |download: Value| {
+        let mut batch = batch(&[("take", PROTOCOL_ENTRY_TAKE)]);
+        let items = json!([{ "path": "a.txt" }, { "path": "b.mp3", "download": download }]);
+        let payload = json!({ "repoId": "r", "items": items, "target": { "kind": "staging" } });
+        batch.tasks[0] = Task::new("take", PROTOCOL_ENTRY_TAKE, payload);
+        gateway.submit_batch(batch)
+    };
+    let from = |id: &str| json!({ "pluginId": id, "method": "online.get", "payload": {} });
+    for foreign in [
+        from("user.other"),
+        from(""),
+        json!({ "method": "online.get" }),
+    ] {
+        let error = submit(foreign).expect_err("不能借别的插件下载");
+        assert_eq!(error.error.code, PERMISSION_DENIED);
+    }
+    assert_eq!(inner.0.load(Ordering::SeqCst), 0);
+    assert!(submit(from("user.sample")).is_ok() && submit(Value::Null).is_ok());
+
+    // 写成数组宿主也读得懂，一样要拦。
+    let mut listed = batch(&[("take", PROTOCOL_ENTRY_TAKE)]);
+    let item = json!(["b.mp3", null, ["user.other", "online.get", {}]]);
+    let payload = json!(["r", [item], null, null, false, { "kind": "staging" }, false]);
+    assert!(
+        serde_json::from_value::<crate::services::repository::TakeRequest>(payload.clone()).is_ok()
+    );
+    listed.tasks[0] = Task::new("take", PROTOCOL_ENTRY_TAKE, payload);
+    let error = gateway
+        .submit_batch(listed)
+        .expect_err("数组里的下载也要看");
+    assert_eq!(error.error.code, PERMISSION_DENIED);
+}
+
+/// 歌单由宿主带着资源库的凭据去下载，插件只能写自己管的资源库。
+#[test]
+fn a_playlist_is_only_downloaded_from_the_plugins_own_library() {
+    let inner = Arc::new(CountingGateway::default());
+    let permissions = manifest(&["network", "filesystem:write"], json!({}));
+    let gateway = gateway(&permissions, inner.clone());
+    let submit = |library: Value| {
+        let mut batch = batch(&[("list", PROTOCOL_PLAYLIST_DOWNLOAD)]);
+        let payload = payload(PROTOCOL_PLAYLIST_DOWNLOAD, &library);
+        batch.tasks[0] = Task::new("list", PROTOCOL_PLAYLIST_DOWNLOAD, payload);
+        gateway.submit_batch(batch)
+    };
+    for foreign in [
+        json!("网易云"),
+        json!(" 网易云 "),
+        json!("本机"),
+        json!("没有"),
+        json!(""),
+        Value::Null,
+    ] {
+        let error = submit(foreign).expect_err("不能借别的来源的凭据");
+        assert_eq!(error.error.code, PERMISSION_DENIED);
+    }
+    assert_eq!(inner.0.load(Ordering::SeqCst), 0);
+    assert!(submit(json!("我的库")).is_ok());
+}
+
+/// 宿主会带着资源库的凭据去做的任务，只能写本机资源库和自己的来源资源库。
+#[test]
+fn tasks_only_use_local_libraries_and_the_plugins_own() {
+    let everything = manifest(
+        &["network", "readRepository", "filesystem:write"],
+        json!({}),
+    );
+    let inner = Arc::new(CountingGateway::default());
+    let gateway = gateway(&everything, inner.clone());
+    let submit = |protocol: &str, payload: Value| {
+        let mut batch = batch(&[("ok", PROTOCOL_THUMBNAIL_REQUEST), ("task", protocol)]);
+        batch.tasks[1] = Task::new("task", protocol, payload);
+        gateway
+            .submit_batch(batch)
+            .map_err(|error| error.error.code)
+    };
+    let refused = Err(PERMISSION_DENIED.to_string());
+    for protocol in [
+        PROTOCOL_PLAYBACK_PREPARE,
+        PROTOCOL_THUMBNAIL_REQUEST,
+        PROTOCOL_REPOSITORY_SYNC,
+        PROTOCOL_REPOSITORY_RELOCATE,
+        PROTOCOL_REPOSITORY_CREATE,
+        PROTOCOL_REPOSITORY_IMPORT,
+        PROTOCOL_REPOSITORY_ATTACH,
+        PROTOCOL_GATHER,
+        PROTOCOL_EAGLE_IMPORT,
+        PROTOCOL_ENTRY_COPY,
+        PROTOCOL_ENTRY_MOVE,
+        PROTOCOL_ENTRY_DELETE,
+    ] {
+        let with = |library: Value| submit(protocol, payload(protocol, &library)).map(|_| ());
+        for foreign in [json!("网易云"), json!("没有"), json!(""), Value::Null] {
+            let before = inner.0.load(Ordering::SeqCst);
+            assert_eq!(with(foreign.clone()), refused, "{protocol} {foreign}");
+            assert_eq!(inner.0.load(Ordering::SeqCst), before, "整批都不能进队列");
+        }
+        assert_eq!(submit(protocol, json!({})).map(|_| ()), refused);
+        assert_eq!(with(json!("本机")), Ok(()), "{protocol}");
+        assert_eq!(with(json!("我的库")), Ok(()), "{protocol}");
+    }
+    // 删除一批的写法，和写成数组的请求。
+    let many = json!({ "repoId": "网易云", "paths": ["a.txt"] });
+    assert_eq!(submit(PROTOCOL_ENTRY_DELETE, many).map(|_| ()), refused);
+    let listed = json!(["网易云", "a.mp3"]);
+    assert_eq!(
+        submit(PROTOCOL_PLAYBACK_PREPARE, listed).map(|_| ()),
+        refused
+    );
+    // 打开一个位置会用到的几个里有一个是别人的。
+    let mixed = payload(PROTOCOL_REPOSITORY_IMPORT, &json!("本机,网易云"));
+    assert_eq!(
+        submit(PROTOCOL_REPOSITORY_IMPORT, mixed).map(|_| ()),
+        refused
+    );
+    // 不用凭据的两种不限资源库。
+    for protocol in [PROTOCOL_ENTRY_TAKE, PROTOCOL_REPOSITORY_ACTION_RUN] {
+        assert!(submit(protocol, payload(protocol, &json!("网易云"))).is_ok());
+    }
+}
+
+/// 存和清除缩略图会写文件，从网上取的还要联网；别的动作照旧只要读。
+#[test]
+fn saving_a_thumbnail_needs_write_and_a_remote_one_network() {
+    let url = json!("https://example.com/a.jpg");
+    let submit = |permissions: &[&str], action: Value, url: &Value| {
+        let mut batch = batch(&[("thumb", PROTOCOL_THUMBNAIL_REQUEST)]);
+        let payload =
+            json!({ "repoId": "本机", "path": "a.txt", "action": action, "sourceUrl": url });
+        batch.tasks[0] = Task::new("thumb", PROTOCOL_THUMBNAIL_REQUEST, payload);
+        gateway(
+            &manifest(permissions, json!({})),
+            Arc::new(CountingGateway::default()),
+        )
+        .submit_batch(batch)
+        .map(|_| ())
+    };
+    let read = &["filesystem:read"][..];
+    let write = &["filesystem:read", "filesystem:write"][..];
+    let online = &["filesystem:read", "network"][..];
+    let all = &["filesystem:read", "filesystem:write", "network"][..];
+    for (permissions, action, url, allowed) in [
+        (read, json!("ensure"), &Value::Null, true),
+        (read, json!(null), &json!(" "), true),
+        (read, json!("save"), &Value::Null, false),
+        (write, json!("save"), &Value::Null, true),
+        (write, json!("save"), &url, false),
+        (online, json!("save"), &url, false),
+        (read, json!("clear"), &Value::Null, false),
+        (write, json!("clear"), &Value::Null, true),
+        (read, json!("ensure"), &url, false),
+        (all, json!("save"), &url, true),
+    ] {
+        let result = submit(permissions, action.clone(), url);
+        assert_eq!(result.is_ok(), allowed, "{permissions:?} {action} {url}");
+        if let Err(error) = result {
+            assert_eq!(error.error.code, PERMISSION_DENIED);
+        }
     }
 }

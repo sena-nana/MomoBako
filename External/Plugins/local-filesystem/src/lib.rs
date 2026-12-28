@@ -5,7 +5,12 @@ use std::{
 };
 
 use jwalk::WalkDir;
-use momobako_mutsuki_plugin_sdk::{export_mutsuki_momobako_plugin, PluginCallEnvelope};
+use momobako_mutsuki_plugin_sdk::{
+    export_mutsuki_momobako_plugin,
+    pages::{self, directory_page, flatten_tree, Page},
+    paths::check_path_part,
+    PluginCallEnvelope,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -60,13 +65,6 @@ struct FileTreeNode {
     children: Vec<FileTreeNode>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DirectoryPageResult {
-    entries: Vec<FileSystemEntry>,
-    total_entries: usize,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FileSystemPayload {
@@ -115,6 +113,7 @@ export_mutsuki_momobako_plugin!(
 fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String> {
     let file_search_mode =
         file_search_mode_from_config(request.runtime.plugin_config.get(FILE_SEARCH_MODE_KEY));
+    let page = Page::of(&request.method, &request.payload)?;
     let payload: FileSystemPayload =
         serde_json::from_value(request.payload).map_err(|error| error.to_string())?;
     match request.method.as_str() {
@@ -127,43 +126,35 @@ fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String>
             Ok(serde_json::json!({}))
         }
         "filesystem.listFiles" => {
-            let files = collect_files_with_mode(&payload.repo_root, file_search_mode)?;
-            serde_json::to_value(files).map_err(|error| error.to_string())
+            let list = || collect_files_with_mode(&payload.repo_root, file_search_mode);
+            pages::answer(page, list)
         }
         "filesystem.listTree" => {
-            let tree = build_directory_tree(&payload.repo_root)?;
-            serde_json::to_value(tree).map_err(|error| error.to_string())
+            // 整份交时套着，分批时交平的。
+            let flat = page.is_some();
+            pages::answer(page, || {
+                let tree = build_directory_tree(&payload.repo_root)?;
+                Ok(if flat {
+                    flatten_tree(tree, |node| std::mem::take(&mut node.children))
+                } else {
+                    tree
+                })
+            })
         }
-        "filesystem.listDirectory" => {
-            let directory_path = payload.directory_path.as_deref().unwrap_or_default();
-            let current_dir = resolve_relative_path(&payload.repo_root, directory_path)?;
-            if !current_dir.exists() || !current_dir.is_dir() {
-                return Err(format!("directory not found: {directory_path}"));
-            }
-            let entries = local_directory_entries(&payload.repo_root, &current_dir)?;
-            serde_json::to_value(entries).map_err(|error| error.to_string())
-        }
+        "filesystem.listDirectory" => pages::answer(page, || directory_entries(&payload)),
         "filesystem.listDirectoryPage" => {
-            let directory_path = payload.directory_path.as_deref().unwrap_or_default();
-            let current_dir = resolve_relative_path(&payload.repo_root, directory_path)?;
-            if !current_dir.exists() || !current_dir.is_dir() {
-                return Err(format!("directory not found: {directory_path}"));
-            }
-            let entries = local_directory_entries(&payload.repo_root, &current_dir)?;
+            let entries = directory_entries(&payload)?;
             let total_entries = entries.len();
             let offset = payload.offset.unwrap_or(0).min(total_entries);
             let limit = payload.limit.unwrap_or(usize::MAX);
-            let page = DirectoryPageResult {
-                entries: entries.into_iter().skip(offset).take(limit).collect(),
-                total_entries,
-            };
-            serde_json::to_value(page).map_err(|error| error.to_string())
+            let entries = entries.into_iter().skip(offset).take(limit).collect();
+            directory_page(entries, offset, total_entries)
         }
         "filesystem.createDirectory" => {
             let parent_path = payload.parent_path.as_deref().unwrap_or_default();
             let name = payload.name.as_deref().ok_or("missing name")?;
             let parent_dir = resolve_relative_path(&payload.repo_root, parent_path)?;
-            let target_dir = parent_dir.join(name);
+            let target_dir = join_name(&parent_dir, name)?;
             if target_dir.exists() {
                 return Err(format!("entry already exists: {name}"));
             }
@@ -174,7 +165,7 @@ fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String>
             let parent_path = payload.parent_path.as_deref().unwrap_or_default();
             let name = payload.name.as_deref().ok_or("missing name")?;
             let parent_dir = resolve_relative_path(&payload.repo_root, parent_path)?;
-            let target_file = parent_dir.join(name);
+            let target_file = join_name(&parent_dir, name)?;
             if target_file.exists() {
                 return Err(format!("entry already exists: {name}"));
             }
@@ -197,10 +188,10 @@ fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String>
             if !source_abs.exists() {
                 return Err(format!("entry not found: {source_path}"));
             }
-            let target_abs = source_abs
+            let parent_abs = source_abs
                 .parent()
-                .ok_or_else(|| "cannot rename repository root".to_string())?
-                .join(new_name);
+                .ok_or_else(|| "cannot rename repository root".to_string())?;
+            let target_abs = join_name(parent_abs, new_name)?;
             if target_abs.exists() {
                 return Err(format!("entry already exists: {new_name}"));
             }
@@ -255,6 +246,15 @@ fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String>
     }
 }
 
+fn directory_entries(payload: &FileSystemPayload) -> Result<Vec<FileSystemEntry>, String> {
+    let directory_path = payload.directory_path.as_deref().unwrap_or_default();
+    let current_dir = resolve_relative_path(&payload.repo_root, directory_path)?;
+    if !current_dir.is_dir() {
+        return Err(format!("directory not found: {directory_path}"));
+    }
+    local_directory_entries(&payload.repo_root, &current_dir)
+}
+
 fn ensure_attachable(repo_root: &Path) -> Result<(), String> {
     if !repo_root.exists() {
         return Err(format!(
@@ -271,15 +271,20 @@ fn ensure_attachable(repo_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 列出全部文件。列到一半被删掉、移走的跳过，根目录自己没了才报错。
 fn collect_files(repo_root: &Path) -> Result<Vec<DiscoveredFile>, String> {
     let mut files = Vec::new();
     for entry in plugin_recursive_walk(repo_root) {
-        let entry = entry.map_err(|error| error.to_string())?;
+        let Some(entry) = walked(entry)? else {
+            continue;
+        };
         if entry.file_type().is_dir() {
             continue;
         }
         let path = entry.path();
-        let metadata = entry.metadata().map_err(|error| error.to_string())?;
+        let Some(metadata) = walked(entry.metadata())? else {
+            continue;
+        };
         let relative_path = relative_path(repo_root, &path)?;
         files.push(DiscoveredFile {
             absolute_path: path.clone(),
@@ -304,7 +309,38 @@ fn collect_files(repo_root: &Path) -> Result<Vec<DiscoveredFile>, String> {
             relative_path,
         });
     }
+    // 根目录没了时里面的都当成跳过，交回去就成了一个空的资源库。
+    ensure_attachable(repo_root)?;
     finalize_discovered_files(files)
+}
+
+/// 遍历时已经不在的是空，别的错照报。
+fn walked<T>(entry: Result<T, jwalk::Error>) -> Result<Option<T>, String> {
+    match entry {
+        Ok(entry) => Ok(Some(entry)),
+        Err(error) if error.io_error().is_some_and(is_gone) => {
+            eprintln!("[local-filesystem] skipped an entry that is gone: {error}");
+            Ok(None)
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// 列的途中已经不在的是空，别的错照报。
+fn still_there<T>(result: std::io::Result<T>) -> Result<Option<T>, String> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if is_gone(&error) => {
+            eprintln!("[local-filesystem] skipped an entry that is gone: {error}");
+            Ok(None)
+        }
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+fn is_gone(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
 fn collect_files_with_mode(
@@ -350,7 +386,7 @@ fn repository_contains_visible_entries(repo_root: &Path) -> bool {
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if is_internal_repository_dir(&name) {
+        if is_unlisted(&name) {
             continue;
         }
         return true;
@@ -438,11 +474,13 @@ fn push_discovered_file(
 ) -> Result<(), String> {
     if !path.is_file()
         || !path_is_under_root(repo_root, path)
-        || is_inside_internal_repository_dir(repo_root, path)
+        || is_inside_unlisted_dir(repo_root, path)
     {
         return Ok(());
     }
-    let metadata = fs::metadata(path).map_err(io_error)?;
+    let Some(metadata) = still_there(fs::metadata(path))? else {
+        return Ok(());
+    };
     let relative_path = indexed_relative_path(repo_root, path)?;
     files.push(DiscoveredFile {
         absolute_path: path.to_path_buf(),
@@ -469,11 +507,11 @@ fn push_discovered_file(
     Ok(())
 }
 
-fn is_inside_internal_repository_dir(repo_root: &Path, path: &Path) -> bool {
+fn is_inside_unlisted_dir(repo_root: &Path, path: &Path) -> bool {
     indexed_relative_path(repo_root, path)
         .map(|relative| {
             Path::new(&relative).components().any(|component| {
-                matches!(component, Component::Normal(name) if is_internal_repository_dir(&name.to_string_lossy()))
+                matches!(component, Component::Normal(name) if is_unlisted(&name.to_string_lossy()))
             })
         })
         .unwrap_or(false)
@@ -570,7 +608,7 @@ fn plugin_recursive_walk(repo_root: &Path) -> WalkDir {
             children.retain(|entry| {
                 entry
                     .as_ref()
-                    .map(|entry| !is_internal_repository_dir(&entry.file_name.to_string_lossy()))
+                    .map(|entry| !is_unlisted(&entry.file_name.to_string_lossy()))
                     .unwrap_or(true)
             });
         })
@@ -580,47 +618,56 @@ fn build_directory_tree(repo_root: &Path) -> Result<Vec<FileTreeNode>, String> {
     let mut children = Vec::new();
     for entry in fs::read_dir(repo_root).map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
-        let metadata = entry.metadata().map_err(io_error)?;
-        if !metadata.is_dir() {
+        let metadata = still_there(entry.metadata())?;
+        if !metadata.is_some_and(|metadata| metadata.is_dir()) {
             continue;
         }
 
         let name = entry.file_name().to_string_lossy().to_string();
-        if is_internal_repository_dir(&name) {
+        if is_unlisted(&name) {
             continue;
         }
 
-        children.push(build_directory_node(repo_root, &name)?);
+        children.extend(build_directory_node(repo_root, &name)?);
     }
 
+    ensure_attachable(repo_root)?;
     children.sort_by(|left, right| left.label.to_lowercase().cmp(&right.label.to_lowercase()));
     Ok(children)
 }
 
-fn build_directory_node(repo_root: &Path, relative_path: &str) -> Result<FileTreeNode, String> {
+/// 一个文件夹和里面的。轮到它时已经不在的是空。
+fn build_directory_node(
+    repo_root: &Path,
+    relative_path: &str,
+) -> Result<Option<FileTreeNode>, String> {
     let abs_path = resolve_relative_path(repo_root, relative_path)?;
     let mut children = Vec::new();
     let mut file_count = 0;
+    let Some(entries) = still_there(fs::read_dir(&abs_path))? else {
+        return Ok(None);
+    };
 
-    for entry in fs::read_dir(&abs_path).map_err(io_error)? {
+    for entry in entries {
         let entry = entry.map_err(io_error)?;
-        let metadata = entry.metadata().map_err(io_error)?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_unlisted(&name) {
+            continue;
+        }
+        let Some(metadata) = still_there(entry.metadata())? else {
+            continue;
+        };
         if !metadata.is_dir() {
             file_count += 1;
             continue;
         }
 
-        let name = entry.file_name().to_string_lossy().to_string();
-        if is_internal_repository_dir(&name) {
-            continue;
-        }
-
         let child_path = join_relative_path(relative_path, &name);
-        children.push(build_directory_node(repo_root, &child_path)?);
+        children.extend(build_directory_node(repo_root, &child_path)?);
     }
 
     children.sort_by(|left, right| left.label.to_lowercase().cmp(&right.label.to_lowercase()));
-    Ok(FileTreeNode {
+    Ok(Some(FileTreeNode {
         path: relative_path.to_string(),
         label: Path::new(relative_path)
             .file_name()
@@ -628,7 +675,7 @@ fn build_directory_node(repo_root: &Path, relative_path: &str) -> Result<FileTre
             .unwrap_or_else(|| relative_path.to_string()),
         file_count,
         children,
-    })
+    }))
 }
 
 fn local_directory_entries(
@@ -640,10 +687,12 @@ fn local_directory_entries(
         let entry = entry.map_err(io_error)?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() && is_internal_repository_dir(&name) {
+        if is_unlisted(&name) {
             continue;
         }
-        let metadata = fs::metadata(&path).map_err(io_error)?;
+        let Some(metadata) = still_there(fs::metadata(&path))? else {
+            continue;
+        };
         entries.push(FileSystemEntry {
             path: relative_path(repo_root, &path)?,
             name,
@@ -731,12 +780,17 @@ fn resolve_relative_path(repo_root: &Path, path: &str) -> Result<PathBuf, String
     let relative = path.trim().replace('\\', "/");
     let mut target = repo_root.to_path_buf();
     for part in relative.split('/').filter(|part| !part.is_empty()) {
-        if part == "." || part == ".." {
-            return Err(format!("invalid repository-relative path: {path}"));
-        }
+        check_path_part(part, cfg!(windows))
+            .map_err(|_| format!("invalid repository-relative path: {path}"))?;
         target.push(part);
     }
     Ok(target)
+}
+
+/// 把一个名字接到文件夹后面。名字只能是一段，不能带着路径或盘符。
+fn join_name(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    check_path_part(name, cfg!(windows))?;
+    Ok(parent.join(name))
 }
 
 fn relative_path(repo_root: &Path, path: &Path) -> Result<String, String> {
@@ -759,8 +813,14 @@ fn join_relative_path(parent: &str, name: &str) -> String {
     }
 }
 
-fn is_internal_repository_dir(value: &str) -> bool {
-    matches!(value, ".momo" | ".meta")
+/// 不列出、不收进库的名字：宿主自己的数据，和版本库、装依赖带来的文件夹。只是不列出，磁盘上的不动。
+/// 子模块和工作树里的 `.git` 是文件，所以只看名字。宿主按路径同步和监听时用同一套规则。
+fn is_unlisted(name: &str) -> bool {
+    let is = |name: &str, one: &&str| name.eq_ignore_ascii_case(one);
+    // Windows 上末尾的点和空格不算名字的一部分。
+    let folder = name.trim_end_matches(['.', ' ']);
+    [".momo", ".meta"].iter().any(|one| is(folder, one))
+        || [".git", "node_modules"].iter().any(|one| is(name, one))
 }
 
 fn system_time_to_rfc3339(value: std::time::SystemTime) -> Result<String, String> {
@@ -773,207 +833,4 @@ fn io_error(error: std::io::Error) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TestWorkspace {
-        root: PathBuf,
-    }
-
-    impl TestWorkspace {
-        fn new(name: &str) -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("system clock must be after unix epoch")
-                .as_nanos();
-            let root = std::env::temp_dir().join(format!("momobako-plugin-{name}-{unique}"));
-            fs::create_dir_all(&root).expect("test root should be created");
-            Self { root }
-        }
-    }
-
-    impl Drop for TestWorkspace {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-
-    #[test]
-    fn discovered_file_serializes_virtual_compat_fields() {
-        let file = DiscoveredFile {
-            absolute_path: PathBuf::from("C:/Repo/demo.mp3"),
-            relative_path: "demo.mp3".to_string(),
-            filename: "demo.mp3".to_string(),
-            extension: "mp3".to_string(),
-            size_bytes: 12,
-            modified_at: "2026-06-14T00:00:00Z".to_string(),
-            is_virtual: false,
-            provider_id: None,
-            provider_item_id: None,
-            source_payload: None,
-            local_absolute_path: Some("C:/Repo/demo.mp3".to_string()),
-        };
-
-        let value = serde_json::to_value(file).expect("file should serialize");
-
-        assert_eq!(value.get("isVirtual"), Some(&serde_json::json!(false)));
-        assert_eq!(
-            value.get("localAbsolutePath"),
-            Some(&serde_json::json!("C:/Repo/demo.mp3"))
-        );
-        assert_eq!(value.get("providerId"), Some(&serde_json::Value::Null));
-        assert_eq!(value.get("providerItemId"), Some(&serde_json::Value::Null));
-        assert_eq!(value.get("sourcePayload"), Some(&serde_json::Value::Null));
-    }
-
-    #[test]
-    fn filesystem_entry_serializes_virtual_compat_fields() {
-        let entry = FileSystemEntry {
-            path: "Albums".to_string(),
-            name: "Albums".to_string(),
-            kind: FileSystemEntryKind::Directory,
-            extension: None,
-            size_bytes: None,
-            modified_at: Some("2026-06-14T00:00:00Z".to_string()),
-            is_virtual: false,
-            provider_id: None,
-            provider_item_id: None,
-            source_payload: None,
-            local_absolute_path: Some("C:/Repo/Albums".to_string()),
-        };
-
-        let value = serde_json::to_value(entry).expect("entry should serialize");
-
-        assert_eq!(value.get("isVirtual"), Some(&serde_json::json!(false)));
-        assert_eq!(
-            value.get("localAbsolutePath"),
-            Some(&serde_json::json!("C:/Repo/Albums"))
-        );
-        assert_eq!(value.get("providerId"), Some(&serde_json::Value::Null));
-        assert_eq!(value.get("providerItemId"), Some(&serde_json::Value::Null));
-        assert_eq!(value.get("sourcePayload"), Some(&serde_json::Value::Null));
-    }
-
-    #[test]
-    fn file_search_mode_config_defaults_to_recursive() {
-        assert_eq!(
-            file_search_mode_from_config(None),
-            FileSearchMode::Recursive
-        );
-        assert_eq!(
-            file_search_mode_from_config(Some(&serde_json::json!("unknown"))),
-            FileSearchMode::Recursive
-        );
-        assert_eq!(
-            file_search_mode_from_config(Some(&serde_json::json!("ntfs"))),
-            FileSearchMode::Ntfs
-        );
-        assert_eq!(
-            file_search_mode_from_config(Some(&serde_json::json!("everything"))),
-            FileSearchMode::Everything
-        );
-    }
-
-    #[test]
-    fn recursive_search_keeps_existing_file_metadata_semantics() {
-        let workspace = TestWorkspace::new("recursive-search");
-        let repo_root = &workspace.root;
-        fs::create_dir_all(repo_root.join("music")).expect("music dir should be created");
-        fs::create_dir_all(repo_root.join(".momo")).expect("meta dir should be created");
-        fs::create_dir_all(repo_root.join(".meta")).expect("legacy meta dir should be created");
-        fs::write(repo_root.join("music").join("demo.flac"), b"audio")
-            .expect("file should be written");
-        fs::write(repo_root.join(".momo").join("hidden.flac"), b"skip")
-            .expect("hidden file should be written");
-        fs::write(repo_root.join(".meta").join("legacy.flac"), b"skip")
-            .expect("legacy file should be written");
-
-        let files = collect_files_with_mode(repo_root, FileSearchMode::Recursive)
-            .expect("recursive search should succeed");
-
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].relative_path, "music/demo.flac");
-        assert_eq!(files[0].filename, "demo.flac");
-        assert_eq!(files[0].extension, "flac");
-        assert_eq!(files[0].size_bytes, 5);
-        assert!(files[0].modified_at.contains('T'));
-    }
-
-    #[test]
-    fn recursive_search_keeps_hidden_non_internal_directories() {
-        let workspace = TestWorkspace::new("recursive-hidden-dir");
-        let repo_root = &workspace.root;
-        fs::create_dir_all(repo_root.join(".hidden")).expect("hidden dir should be created");
-        fs::create_dir_all(repo_root.join(".momo")).expect("meta dir should be created");
-        fs::write(repo_root.join(".hidden").join("cover.jpg"), b"image")
-            .expect("hidden file should be written");
-        fs::write(repo_root.join(".momo").join("skip.jpg"), b"skip")
-            .expect("internal file should be written");
-
-        let files = collect_files_with_mode(repo_root, FileSearchMode::Recursive)
-            .expect("recursive search should succeed");
-
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].relative_path, ".hidden/cover.jpg");
-    }
-
-    #[test]
-    fn list_directory_page_returns_paginated_entries() {
-        let workspace = TestWorkspace::new("directory-page");
-        fs::create_dir_all(workspace.root.join("albums")).expect("albums dir should be created");
-        fs::write(workspace.root.join("albums").join("b.flac"), b"b").expect("b should be written");
-        fs::write(workspace.root.join("albums").join("a.flac"), b"a").expect("a should be written");
-
-        let entries = local_directory_entries(&workspace.root, &workspace.root.join("albums"))
-            .expect("directory entries should load");
-        let total_entries = entries.len();
-        let page = DirectoryPageResult {
-            entries: entries.into_iter().skip(1).take(1).collect(),
-            total_entries,
-        };
-
-        let value = serde_json::to_value(page).expect("page should serialize");
-
-        assert_eq!(value.get("totalEntries"), Some(&serde_json::json!(2)));
-        let entries = value
-            .get("entries")
-            .and_then(serde_json::Value::as_array)
-            .expect("entries should be an array");
-        assert_eq!(entries.len(), 1);
-    }
-
-    #[test]
-    fn unavailable_index_search_falls_back_to_recursive_scan() {
-        fn unavailable(_repo_root: &Path) -> Result<Vec<DiscoveredFile>, String> {
-            Err("not available".to_string())
-        }
-
-        let workspace = TestWorkspace::new("fallback-search");
-        fs::write(workspace.root.join("demo.mp3"), b"audio").expect("file should be written");
-
-        let files = collect_files_with_fallback(&workspace.root, "Test", unavailable)
-            .expect("fallback search should succeed");
-
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].relative_path, "demo.mp3");
-    }
-
-    #[test]
-    fn empty_index_search_falls_back_to_recursive_scan_when_visible_entries_exist() {
-        fn empty(_repo_root: &Path) -> Result<Vec<DiscoveredFile>, String> {
-            Ok(Vec::new())
-        }
-
-        let workspace = TestWorkspace::new("empty-index-fallback-search");
-        fs::create_dir_all(workspace.root.join("albums")).expect("albums dir should be created");
-        fs::write(workspace.root.join("albums").join("demo.mp3"), b"audio")
-            .expect("file should be written");
-
-        let files = collect_files_with_fallback(&workspace.root, "Test", empty)
-            .expect("empty index search should fall back to recursive scan");
-
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].relative_path, "albums/demo.mp3");
-    }
-}
+mod tests;

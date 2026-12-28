@@ -95,8 +95,8 @@ impl SearchPanelView {
         } else {
             None
         };
-        let shown = inspect.shown_hits();
-        let hidden = inspect.results.len() - shown.len();
+        let shown = &inspect.results;
+        let hidden = inspect.search_ui.rest.count;
         let listed = !no_repository && (inspect.searching || !inspect.results.is_empty());
         Self {
             head: SearchHead {
@@ -205,15 +205,14 @@ impl SearchPanelSignals {
 
 #[cfg(test)]
 mod tests {
-    use super::SearchPanelView;
-    use crate::shell::{InspectMessage, ShellMessage, acceptance_gap_models};
+    use super::{HIT_BATCH, SearchPanelView};
+    use crate::shell::{
+        InspectEffect, InspectMessage, SearchPage, SearchRow, ShellMessage, ShellViewModel,
+        acceptance_scene,
+    };
 
     fn scene(name: &str) -> crate::shell::ShellViewModel {
-        acceptance_gap_models()
-            .into_iter()
-            .find(|(scene, _)| *scene == name)
-            .map(|(_, model)| model)
-            .expect("场景")
+        acceptance_scene(name)
     }
 
     #[test]
@@ -221,7 +220,7 @@ mod tests {
         let model = scene("search-results");
         let view = SearchPanelView::project(&model);
         assert_eq!(view.head.title, "1 个文件");
-        assert_eq!(view.head.summary, "查询「封面」");
+        assert_eq!(view.head.summary, "全部资源库 · 「封面」");
         assert!(view.head.can_save && view.head.more.is_empty());
         assert!(view.status.listed && view.status.empty.is_none() && view.status.error.is_empty());
         assert_eq!(view.hits.len(), 1);
@@ -252,7 +251,7 @@ mod tests {
             model.workspace.repositories.is_empty(),
             "场景里不该有资源库"
         );
-        assert!(model.inspect.query.is_empty() && model.inspect.results.is_empty());
+        assert!(model.inspect.criteria.is_empty() && model.inspect.results.is_empty());
         assert!(!model.inspect.searched && !model.inspect.searching);
         let view = SearchPanelView::project(&model);
         assert_eq!(view.head.title, "搜索结果");
@@ -270,26 +269,63 @@ mod tests {
         );
     }
 
-    /// 结果多时先画一批，点「再显示」接着画。
+    /// 结果多时先取一段，点「再显示」接着取，标题一直写总数。
     #[test]
-    fn long_results_are_shown_in_batches() {
+    fn long_results_are_fetched_in_batches() {
         let mut model = scene("search-results");
         let row = model.inspect.results[0].clone();
-        model.inspect.results = (0..450)
-            .map(|index| crate::shell::SearchRow {
-                asset_id: format!("asset-{index}"),
-                ..row.clone()
-            })
-            .collect();
+        let page = |from: usize| SearchPage {
+            seed: Some(9),
+            rows: (from..450.min(from + HIT_BATCH))
+                .map(|index| SearchRow {
+                    asset_id: format!("asset-{index}"),
+                    path: format!("{index}.png"),
+                    ..row.clone()
+                })
+                .collect(),
+            total: 450,
+            kind: None,
+        };
+        let asked = |model: &mut ShellViewModel| {
+            let effects = model.inspect.take_effects().into_iter();
+            let mut asked = effects.filter_map(|effect| match effect {
+                InspectEffect::Search {
+                    generation,
+                    request,
+                } => {
+                    let seed = (request.offset > 0).then_some(9);
+                    assert_eq!(request.seed, seed, "接着上一段的种子取");
+                    Some((generation, request.offset, request.limit))
+                }
+                _ => None,
+            });
+            asked.next()
+        };
+        let answer = |model: &mut ShellViewModel, generation, result| {
+            let message = InspectMessage::SearchFinished { generation, result };
+            model.reduce(ShellMessage::Inspect(message));
+        };
+        model.inspect.search_ui.everywhere = true;
+        model.reduce(ShellMessage::Inspect(InspectMessage::RunSearch));
+        let (generation, offset, limit) = asked(&mut model).expect("search");
+        assert_eq!((offset, limit), (0, Some(HIT_BATCH)));
+        answer(&mut model, generation, Ok(page(0)));
         let view = SearchPanelView::project(&model);
         assert_eq!(view.hits.len(), 200);
         assert_eq!(view.head.title, "450 个文件", "标题写总数");
         assert_eq!(view.head.more, "再显示 200 个（还有 250 个）");
-        for _ in 0..2 {
+        for from in [200, 400] {
             model.reduce(ShellMessage::Inspect(InspectMessage::ShowMoreHits));
+            let (generation, offset, _) = asked(&mut model).expect("next page");
+            assert_eq!(offset, from);
+            model.reduce(ShellMessage::Inspect(InspectMessage::ShowMoreHits));
+            assert!(asked(&mut model).is_none(), "一次只取一段");
+            assert!(SearchPanelView::project(&model).status.listed);
+            answer(&mut model, generation, Ok(page(from)));
         }
         let view = SearchPanelView::project(&model);
         assert_eq!((view.hits.len(), view.head.more.as_str()), (450, ""));
+        assert_eq!(view.head.title, "450 个文件");
     }
 
     /// 没有素材 id 的结果按路径做键，同一仓库的几条不会撞键。

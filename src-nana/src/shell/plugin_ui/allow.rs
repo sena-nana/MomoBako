@@ -135,6 +135,11 @@ pub(super) fn list(item: &PluginUiItem) -> Result<AllowList, AllowError> {
             .attr(Attr::one_of("fit", ["cover", "contain"]))
             .nodes(2),
     )?;
+    allow.component(
+        Component::new("ShareBar", super::super::share_bar::share_bar)
+            .attr(Attr::json("parts"))
+            .nodes(8),
+    )?;
     Ok(allow)
 }
 
@@ -152,7 +157,7 @@ fn size_text(bytes: f64) -> String {
 }
 
 /// 每三位加一个逗号。
-fn grouped(count: i64) -> String {
+pub(in crate::shell) fn grouped(count: i64) -> String {
     let digits = count.unsigned_abs().to_string();
     let mut text = String::new();
     for (index, digit) in digits.chars().enumerate() {

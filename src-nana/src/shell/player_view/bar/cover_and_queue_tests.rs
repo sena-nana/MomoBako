@@ -504,12 +504,8 @@ fn item(id: &str, thumb: Option<&str>, status: &str, class: &str) -> QueueItem {
 }
 
 fn scene() -> crate::shell::ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "files-multi-select")
-        .expect("没有 files-multi-select")
-        .1;
-    // 有正在播放的条目，文件页才放播放条。
+    let mut model = crate::shell::acceptance_scene("files-multi-select");
+    crate::shell::preview_fixture::with_full_bar(&mut model);
     model.player.current_id = Some("gone".into());
     model
 }

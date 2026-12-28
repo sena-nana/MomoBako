@@ -32,7 +32,7 @@ fn scroll_areas_are_keyed_by_what_they_show() {
 /// 预览页只有框架贴在页底的那一条播放条，预览面板一直铺到主区内容的底边，下面不再空出一格间距。
 #[test]
 fn preview_page_keeps_its_own_player_bar_without_a_trailing_slot() {
-    let window = laid_out(&scene("preview-audio"));
+    let window = laid_out(&scene("preview-no-player"));
     let document = window.document.document();
     let context = window.document.context();
     let world = context.world();
@@ -76,7 +76,7 @@ fn conflict_notice_sits_above_the_fields_and_adopts_the_server_version() {
     let mut model = ShellViewModel::for_page(ShellPage::Conflict);
     let mut window = laid_out(&model);
     let (_, notice_y) = labeled_center(&window, "版本冲突，未写入");
-    let comment_y = keyed_bounds(&window, "inspect-comment-field").y;
+    let comment_y = keyed_bounds(&window, "inspect-comment").y;
     assert!(
         notice_y < comment_y && notice_y < 800.0,
         "冲突说明应在注释前面、在窗口里：{notice_y} / {comment_y}"
@@ -100,18 +100,15 @@ fn conflict_notice_sits_above_the_fields_and_adopts_the_server_version() {
     );
 }
 
-/// 视频按文件类型画，不按有没有画面分出唱片：离屏没有宿主纹理时画解码出的那一帧，不画图标、不画唱片舞台；
+/// 视频按文件类型画，不按有没有画面当成音频：离屏没有宿主纹理时画解码出的那一帧，不画图标、不用作品页；
 /// 清掉像素后才画视频图标。有宿主纹理时仍画纹理槽。准备卡视频写「准备媒体」，
-/// 音频写「准备音频」。
+/// 音频在当前那一轨里写「正在读取…」。
 #[test]
-fn video_previews_never_fall_into_the_audio_stage() {
+fn video_previews_never_become_a_work_page() {
     let mut model = scene("preview-no-player");
     let window = laid_out(&model);
-    assert!(
-        !has_key(&window, "inspect-audio-stage"),
-        "视频不该画唱片舞台"
-    );
-    assert!(!has_label(&window, "通用音频") && !has_label(&window, "暂无歌词"));
+    assert!(!has_key(&window, "work-page"), "视频不用音频的作品页");
+    assert!(!has_label(&window, "通用音频"));
     assert!(
         has_key(&window, "inspect-video-pixels"),
         "离屏没有宿主纹理时画解码出的这一帧"
@@ -140,7 +137,7 @@ fn video_previews_never_fall_into_the_audio_stage() {
     assert!(model.inspect.preview_token.is_none(), "离屏不挂纹理记号");
     assert!(
         has_label(&window, "没有可用于播放此媒体的插件"),
-        "播放条写没有播放插件"
+        "画面上写没有播放插件"
     );
     // 拨回片头仍是解码出的第一帧，再拨到后半段也不把纹理记号挂回去。
     place_playhead(&mut model, 0);
@@ -188,16 +185,14 @@ fn video_previews_never_fall_into_the_audio_stage() {
     model.inspect.preview_pixels = None;
     let bare = laid_out(&model);
     assert!(
-        has_key(&bare, "inspect-fallback-icon"),
-        "没有画面时画视频图标"
+        has_key(&bare, crate::shell::watch_page::STAGE),
+        "没有画面时仍是视频页"
     );
-    assert!(
-        !has_key(&bare, "inspect-audio-stage"),
-        "没有画面时也不画唱片舞台"
-    );
+    assert!(!has_key(&bare, "work-page"), "没有画面时也不用音频的作品页");
 
     model.inspect.preview_token = Some("video:clip.avi:0:32".into());
     model.inspect.preview_pixels = Some(crate::shell::PreviewPixels {
+        natural: None,
         width: 2,
         height: 2,
         rgba: vec![255; 16],
@@ -211,50 +206,37 @@ fn video_previews_never_fall_into_the_audio_stage() {
         "有宿主纹理时仍要上传"
     );
 
-    assert!(has_label(
-        &laid_out(&loading_media_preview("movies/clip.mp4")),
-        "准备媒体"
-    ));
-    assert!(has_label(
-        &laid_out(&loading_media_preview("music/track-01.mp3")),
-        "准备音频"
-    ));
+    for path in ["movies/clip.mp4", "music/track-01.mp3"] {
+        let window = laid_out(&loading_media_preview(path));
+        assert!(has_label(&window, "正在读取…"), "{path}");
+    }
 }
 
-/// 音视频预览失败就近写在预览框里：失败浮层替换唱片舞台，红色标题下一行原因。
-/// Nana 自己的「没有原生解码器」和某格式「解码失败」都这样；视频的标题是「无法预览该媒体」。
-/// 这类失败不进侧栏的全局状态区。
+/// 音视频预览失败就近写：视频写在画面上，音频写在当前那一轨里，名字和选集、曲目都还在。
+/// Nana 自己的「没有原生解码器」和某格式「解码失败」都这样。这类失败不进侧栏的全局状态区。
 #[test]
 fn media_preview_failures_show_their_reason_in_place() {
-    for (path, error, title) in [
-        ("music/track-01.mp3", "没有原生解码器", "无法预览该音频"),
+    for (path, error, place) in [
+        ("music/track-01.mp3", "没有原生解码器", "work-note"),
         (
             "music/track-02.flac",
             "无法识别压缩音频：end of stream",
-            "无法预览该音频",
+            "work-note",
         ),
         (
             "movies/clip.mp4",
             "MP4 解码失败：没有解出画面",
-            "无法预览该媒体",
+            "watch-note",
         ),
-        ("movies/clip.webm", "没有原生解码器", "无法预览该媒体"),
+        ("movies/clip.webm", "没有原生解码器", "watch-note"),
     ] {
         let model = failed_media_preview(path, error);
         let window = laid_out(&model);
-        assert!(has_label(&window, title), "{path} 失败时没有标题 {title}");
         assert!(
             has_label(&window, error),
             "{path} 失败时没有写出原因 {error}"
         );
-        assert!(
-            has_key(&window, "inspect-failed"),
-            "{path} 失败时没有失败浮层"
-        );
-        assert!(
-            !has_key(&window, "inspect-audio-stage"),
-            "{path} 失败时不该还画唱片舞台"
-        );
+        assert!(has_key(&window, place), "{path} 失败时没有 {place}");
         assert_eq!(
             StatusLine::project(&model),
             StatusLine::Hidden,
@@ -263,15 +245,12 @@ fn media_preview_failures_show_their_reason_in_place() {
     }
 }
 
-/// 播放条装不上预览中的同一个文件、把失败会话写回预览页：唱片舞台换成失败浮层；会话没带原因时写默认的
+/// 播放条装不上预览中的同一个文件、把失败会话写回预览页：原因写在当前那一轨里；会话没带原因时写默认的
 /// 「音频无法播放」。
 #[test]
-fn player_failures_written_back_replace_the_audio_stage() {
+fn player_failures_written_back_show_in_the_track() {
     let mut model = scene("preview-audio");
-    assert!(
-        has_key(&laid_out(&model), "inspect-audio-stage"),
-        "能播的音频预览是唱片舞台"
-    );
+    assert!(!has_label(&laid_out(&model), "音频无法播放"));
     let PreviewBody::Media(session) = &model.inspect.body else {
         panic!("预览不是音视频")
     };
@@ -279,18 +258,9 @@ fn player_failures_written_back_replace_the_audio_stage() {
     failed.status = "failed".into();
     failed.error = None;
     model.inspect.replace_shared_media(failed);
-    let window = laid_out(&model);
     assert!(
-        has_label(&window, "无法预览该音频"),
-        "写回失败后没有失败标题"
-    );
-    assert!(
-        has_label(&window, "音频无法播放"),
+        has_label(&laid_out(&model), "音频无法播放"),
         "没有原因时没有写默认原因"
-    );
-    assert!(
-        !has_key(&window, "inspect-audio-stage"),
-        "写回失败后不该还画唱片舞台"
     );
 }
 
@@ -418,8 +388,8 @@ fn opening_a_library_shortcut_keeps_the_list_and_the_selection() {
         "子目录里的文件不进未分类"
     );
     assert!(
-        harness.find("选择一个文件或文件夹").is_some(),
-        "不在这一类里，详情是空的"
+        harness.keyed("file-detail-entry").is_none(),
+        "不在这一类里，没有详情"
     );
     assert_eq!(
         harness.model.files.selected_paths(),

@@ -1,7 +1,6 @@
 //! 元数据草稿编辑、保存、旧标签组、过期保存结果、冲突与自动保存的测试。
 
 use super::*;
-use crate::shell::HistoryStep;
 
 #[test]
 fn metadata_draft_tracks_edits_and_refuses_invalid_saves() {
@@ -310,14 +309,10 @@ fn a_patch_made_while_saving_survives_the_result_and_saves_next() {
 }
 
 /// F8：保存成功以后同一素材的文件行换上读回的元数据和索引标签，详情导语不再是旧值；
-/// 写了标签组的保存再静默重读仓库摘要，侧栏「未标签」计数、筛选栏和标签菜单的候选跟着变。只改注释不重读。
+/// 写了标签组的保存再静默重读仓库摘要，侧栏「未标签」计数、更多条件和标签菜单的候选跟着变。只改注释不重读。
 #[test]
 fn saved_metadata_reaches_the_file_row_and_retagging_reloads_the_summary() {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "files-selected-metadata")
-        .map(|(_, model)| model)
-        .expect("files-selected-metadata 场景");
+    let mut model = crate::shell::acceptance_scene("files-selected-metadata");
     model.workspace.take_effects();
     let saved_detail = |model: &ShellViewModel, version: i64, comment: &str, tags: &[&str]| {
         let mut detail = asset(
@@ -435,6 +430,168 @@ fn conflict_keeps_the_draft_until_the_server_version_is_adopted() {
     assert!(state.conflict.is_empty());
 }
 
+/// 写备注的时候同步重读了文件：两边改的不是同一项，并起来照新的版本号重新保存，不问用户。
+#[test]
+fn a_reread_while_typing_does_not_become_a_conflict() {
+    let detail = |version, artist: &str| {
+        let fields = vec![meta("comment", json!("旧")), meta("artist", json!(artist))];
+        asset("pics/a.png", "png", version, false, fields)
+    };
+    let saved = |outcome: &str, detail| InspectMessage::MetadataSaved(Ok((outcome.into(), detail)));
+    let mut state = InspectState::default();
+    state.note_detail(&detail(3, "甲"));
+    state.reduce(Some("repo"), InspectMessage::SetComment("新备注".into()));
+    state.reduce(Some("repo"), InspectMessage::SaveMetadata);
+    state.take_effects();
+    state.reduce(Some("repo"), saved("conflict", detail(4, "乙")));
+    assert!(state.conflict.is_empty());
+    assert_eq!(state.draft.custom.get("artist"), Some(&json!("乙")));
+    let effects = state.take_effects();
+    let [
+        InspectEffect::SaveMetadata {
+            expected_version: 4,
+            metadata,
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("没有照新的版本号重新保存：{effects:?}");
+    };
+    assert_eq!(metadata, &[("comment".to_string(), json!("新备注"))].into());
+
+    // 还没发出去时刷新读回来的也一样，草稿留着，版本号换新，以后存就不会撞。
+    let mut state = InspectState::default();
+    state.note_detail(&detail(3, "甲"));
+    state.reduce(Some("repo"), InspectMessage::SetComment("新备注".into()));
+    state.note_refreshed_detail(&detail(4, "乙"), Some("asset"));
+    assert_eq!(
+        (state.draft.comment.as_str(), state.expected_version),
+        ("新备注", 4)
+    );
+    assert_eq!(state.draft.custom.get("artist"), Some(&json!("乙")));
+    assert!(state.dirty());
+    // 比手上旧的不用。
+    state.note_refreshed_detail(&detail(3, "甲"), Some("asset"));
+    assert_eq!(state.expected_version, 4);
+}
+
+/// 换到别的文件以后，上一个文件的保存撞了版本：能并就重新发，备注不丢。
+#[test]
+fn a_note_saved_on_leaving_is_sent_again_after_a_reread() {
+    let mut state = InspectState::default();
+    state.note_detail(&asset("pics/a.png", "png", 3, false, Vec::new()));
+    state.reduce(Some("repo"), InspectMessage::SetComment("给 a".into()));
+    state.reduce(Some("repo"), InspectMessage::SaveMetadata);
+    let mut other = asset("pics/b.png", "png", 5, false, Vec::new());
+    other.summary.asset_id = "b".into();
+    state.note_detail(&other);
+    state.take_effects();
+    let server = asset(
+        "pics/a.png",
+        "png",
+        9,
+        false,
+        vec![meta("artist", json!("乙"))],
+    );
+    state.reduce(
+        Some("repo"),
+        InspectMessage::MetadataSaved(Ok(("conflict".into(), server))),
+    );
+    assert!(
+        matches!(state.take_effects().as_slice(), [InspectEffect::SaveMetadata { asset_id, expected_version: 9, metadata, .. }] if asset_id == "asset" && metadata.len() == 1 && metadata["comment"] == json!("给 a"))
+    );
+    assert!(state.error.is_empty());
+    assert_eq!(state.expected_version, 5);
+}
+
+/// 写了备注换到别的文件，保存还没回来又换回来，读到的还是旧详情：备注一直看得到，保存成了不会又写回旧的，
+/// 撞了版本能并的并起来重发，同一项两边都改的才问用户。
+#[test]
+fn coming_back_before_the_save_returns_keeps_the_note() {
+    let detail = |version, comment: &str, artist: &str| {
+        let fields = vec![
+            meta("comment", json!(comment)),
+            meta("artist", json!(artist)),
+        ];
+        asset("pics/a.png", "png", version, false, fields)
+    };
+    let mut other = asset("pics/b.png", "png", 5, false, Vec::new());
+    other.summary.asset_id = "b".into();
+    let saved = |outcome: &str, detail| InspectMessage::MetadataSaved(Ok((outcome.into(), detail)));
+    // A 写备注，换到 B，再换回 A，读到 `again`。
+    let back = |again: &AssetDetail, refreshed: bool| {
+        let mut state = InspectState::default();
+        state.note_detail(&detail(3, "旧", "甲"));
+        state.reduce(Some("repo"), InspectMessage::SetComment("新备注".into()));
+        state.reduce(Some("repo"), InspectMessage::SaveMetadata);
+        state.begin_selection("pics/b.png");
+        state.note_detail(&other);
+        state.begin_selection("pics/a.png");
+        if refreshed {
+            state.note_refreshed_detail(again, Some("asset"));
+        } else {
+            state.note_detail(again);
+        }
+        assert_eq!(state.draft.comment, "新备注");
+        state.take_effects();
+        state
+    };
+
+    for refreshed in [false, true] {
+        let mut state = back(&detail(3, "旧", "甲"), refreshed);
+        state.reduce(Some("repo"), saved("success", detail(4, "新备注", "乙")));
+        assert_eq!(
+            (state.draft.comment.as_str(), state.expected_version),
+            ("新备注", 4)
+        );
+        assert_eq!(state.draft.custom["artist"], json!("乙"));
+        assert!(!state.dirty() && state.effects.is_empty(), "不再写一次");
+
+        let mut state = back(&detail(3, "旧", "甲"), refreshed);
+        state.reduce(Some("repo"), saved("conflict", detail(4, "旧", "乙")));
+        assert!(state.conflict.is_empty());
+        assert!(
+            matches!(state.take_effects().as_slice(), [InspectEffect::SaveMetadata { expected_version: 4, metadata, .. }] if *metadata == [("comment".to_string(), json!("新备注"))].into())
+        );
+    }
+
+    // 别处也改了备注，换回来时读到的已经是改过的：照样认得出是同一项，草稿留着，交给用户选。
+    let theirs = detail(4, "别处写的", "甲");
+    let mut state = back(&theirs, false);
+    state.reduce(Some("repo"), saved("conflict", theirs));
+    assert_eq!(state.conflict, "版本冲突，未写入");
+    assert_eq!(state.draft.comment, "新备注");
+    assert!(state.take_effects().is_empty());
+    state.reduce(Some("repo"), InspectMessage::AdoptConflict);
+    assert_eq!(
+        (state.draft.comment.as_str(), state.expected_version),
+        ("别处写的", 4)
+    );
+}
+
+/// 换选以后，上一个文件的同一项两边都改过：不重发，说清哪个文件没写进去，不动当前文件。
+#[test]
+fn both_sides_changing_one_field_after_leaving_is_reported() {
+    let mut state = InspectState::default();
+    state.note_detail(&asset("pics/a.png", "png", 3, false, Vec::new()));
+    state.reduce(Some("repo"), InspectMessage::SetComment("给 a".into()));
+    state.reduce(Some("repo"), InspectMessage::SaveMetadata);
+    state.begin_selection("pics/b.png");
+    let mut other = asset("pics/b.png", "png", 5, false, Vec::new());
+    other.summary.asset_id = "b".into();
+    state.note_detail(&other);
+    state.take_effects();
+    let fields = vec![meta("comment", json!("别处写的"))];
+    let theirs = asset("pics/a.png", "png", 9, false, fields);
+    state.reduce(
+        Some("repo"),
+        InspectMessage::MetadataSaved(Ok(("conflict".into(), theirs))),
+    );
+    assert_eq!(state.error, "「a.png」版本冲突，修改没有写入");
+    assert!(state.take_effects().is_empty() && !state.saving);
+    assert!(state.conflict.is_empty() && !state.dirty());
+}
+
 #[test]
 fn successful_save_on_the_same_path_does_not_restart_preview() {
     let mut state = InspectState::default();
@@ -519,67 +676,23 @@ fn metadata_autosave_waits_260ms_and_flushes_before_the_next_file() {
     ));
 }
 
-/// 撤销按读回的 `canUndo` 开放，草稿没存或保存在途时不行；结果按保存结果处理，草稿换成退回去的内容。
+/// 详情里的撤销和重做按读回的 `canUndo`、`canRedo` 开放，草稿没存或保存在途时不行。
 #[test]
-fn undo_steps_back_once_and_adopts_the_result() {
+fn history_buttons_wait_for_unsaved_edits() {
     let mut state = InspectState::default();
-    let version = |number, note: &str, undo, redo| {
-        let mut detail = asset(
-            "a.png",
-            "png",
-            number,
-            false,
-            vec![meta("comment", json!(note))],
-        );
-        (detail.can_undo, detail.can_redo) = (undo, redo);
-        detail
-    };
-    let send = |state: &mut InspectState, message| state.reduce(Some("repo"), message);
-    state.note_detail(&version(3, "改后", true, false));
+    let comment = vec![meta("comment", json!("改后"))];
+    let mut detail = asset("a.png", "png", 3, false, comment);
+    detail.can_undo = true;
+    state.note_detail(&detail);
     state.repo_id = Some("repo".into());
     assert!(state.can_undo() && !state.can_redo());
-
+    let send = |state: &mut InspectState, message| state.reduce(Some("repo"), message);
     send(&mut state, InspectMessage::SetComment("没存".into()));
     assert!(!state.can_undo(), "草稿没存，先让它存完");
     send(&mut state, InspectMessage::SetComment("改后".into()));
-    state.take_effects();
-
-    send(&mut state, InspectMessage::RedoMetadata);
-    assert!(state.take_effects().is_empty());
-    send(&mut state, InspectMessage::UndoMetadata);
-    send(&mut state, InspectMessage::UndoMetadata);
-    let steps = state
-        .take_effects()
-        .into_iter()
-        .filter(|effect| {
-            matches!(
-                effect,
-                InspectEffect::StepHistory {
-                    step: HistoryStep::Undo,
-                    ..
-                }
-            )
-        })
-        .count();
-    assert_eq!(steps, 1);
-    assert!(state.saving && !state.can_undo());
-
-    send(
-        &mut state,
-        InspectMessage::MetadataSaved(Ok(("success".into(), version(4, "改前", false, true)))),
-    );
-    assert_eq!(state.draft.comment, "改前");
-    assert!(!state.dirty() && !state.saving);
-    assert!(!state.can_undo() && state.can_redo());
-
-    send(&mut state, InspectMessage::RedoMetadata);
-    send(
-        &mut state,
-        InspectMessage::MetadataSaved(Err("磁盘错误".into())),
-    );
-    assert_eq!(state.error, "磁盘错误");
-    assert_eq!(state.draft.comment, "改前");
-    assert!(state.can_redo(), "没成功还能再试");
+    assert!(state.can_undo());
+    state.saving = true;
+    assert!(!state.can_undo());
 }
 
 /// 历史列表写清每次动了什么；现在的样子不给恢复，恢复走保存的在途位置，换素材清掉列表。

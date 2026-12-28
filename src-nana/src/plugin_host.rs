@@ -17,6 +17,7 @@ use serde_json::json;
 use crate::app_paths::HostLocations;
 use crate::backend::RepositoryRuntime;
 use crate::backend::services::external_tools::{self, ToolLocations};
+use crate::backend::services::image_codec;
 use crate::backend::services::mutsuki_host::{self, MomoPluginRuntime};
 use crate::backend::services::mutsuki_runner::MomoTaskRuntime;
 use crate::backend::services::runtime::bundled_plugins;
@@ -35,12 +36,13 @@ impl StartupReport {
     }
 }
 
-/// 依次同步随附插件、设置外部程序目录、启动插件宿主。
+/// 依次同步随附插件、设置外部程序目录、启动插件宿主；顺带把 SVG 的画法交给后端生成缩略图。
 pub(crate) fn start(
     locations: &HostLocations,
     runtime: &RepositoryRuntime,
     tasks: &Arc<MomoTaskRuntime>,
 ) -> StartupReport {
+    image_codec::set_svg_rasterizer(crate::shell::rasterize_svg_for_thumbnail);
     StartupReport {
         bundled_plugins: sync_bundled_plugins(locations, runtime),
         external_tools: configure_tools(locations),
@@ -161,7 +163,12 @@ fn start_plugin_host(runtime: &RepositoryRuntime, tasks: &Arc<MomoTaskRuntime>) 
     };
     // 第一代加载失败也装上宿主：之后在插件管理页启停或安装插件时会重新加载。
     match mutsuki_host::install_host(host) {
-        Ok(()) => loaded,
+        Ok(()) => {
+            if loaded {
+                runtime.notify_plugins_host_started();
+            }
+            loaded
+        }
         Err(error) => {
             report_failure(
                 "plugin.host",

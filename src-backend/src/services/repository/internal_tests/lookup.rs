@@ -394,6 +394,7 @@ fn adoption_does_not_mix_alternative_results() {
             add_tags: Vec::new(),
             remove_tags: Vec::new(),
             patches: Vec::new(),
+            group: None,
             source: None,
         })
         .expect("adoption should run");
@@ -438,11 +439,72 @@ fn a_renamed_file_does_not_leak_its_old_name() {
     let host = FakeHost::new(|_| status("notFound"));
     let (response, _) = fixture.run(&host, false, &NeverCancelled);
     assert_eq!(outcomes(&response), [LookupOutcome::MissingFields]);
+    // 只认来源：写过几遍、看不出扩展名也不发。
+    super::grouping::open(&fixture.state, &fixture.repo_id)
+        .execute(
+            "UPDATE metadata SET version = 3, value_json = '\"张三病历\"' WHERE key = 'title'",
+            [],
+        )
+        .expect("重写");
+    let (response, _) = fixture.run(&host, false, &NeverCancelled);
+    assert_eq!(outcomes(&response), [LookupOutcome::MissingFields]);
     // 编辑过又撤销，写回来的还是旧文件名。
     fixture.write(0, "title", serde_json::json!("别的"));
     fixture.write(0, "title", serde_json::json!("张三病历.flac"));
     fixture.run(&host, false, &NeverCancelled);
     assert!(host.calls().is_empty());
+}
+
+/// 第一次入库时插件就认出来的标题不是文件名，能拿去查。
+#[test]
+fn a_title_recognised_on_import_can_be_asked_for() {
+    let fixture = Fixture::new("lookup-recognised", &["Night.Flight.flac"]);
+    let mut connection = super::grouping::open(&fixture.state, &fixture.repo_id);
+    let tx = connection.transaction().expect("transaction");
+    tx.execute("DELETE FROM metadata", []).expect("从头入库");
+    ensure_default_metadata(
+        &tx,
+        &fixture.assets[0],
+        "Night.Flight.flac",
+        "Night.Flight.flac",
+        "flac",
+        &now_rfc3339(),
+        None,
+        &[],
+        Some(&defaults_by(
+            "parser",
+            BTreeMap::from([("title".to_string(), serde_json::json!("夜航"))]),
+        )),
+        true,
+    )
+    .expect("defaults");
+    tx.commit().expect("commit");
+    drop(connection);
+    let host = FakeHost::new(|_| status("notFound"));
+    fixture.run(&host, false, &NeverCancelled);
+    assert_eq!(host.calls()[0].1["query"]["title"], "夜航");
+}
+
+/// 同样的扩展名，有字段认出是别的类型的不归这个来源。
+#[test]
+fn only_files_of_the_served_kind_are_asked_about() {
+    let fixture = Fixture::new("lookup-kind", &["a.flac", "b.flac"]);
+    for index in 0..2 {
+        fixture.write(index, "title", serde_json::json!("夜航"));
+    }
+    fixture.write(1, "narrator", serde_json::json!("林屿"));
+    let mut host = FakeHost::new(|_| status("notFound"));
+    let voice = serde_json::json!({ "contributes": { "libraryKind": {
+        "id": "voice", "match": [{ "extensions": ["flac"], "fields": ["narrator"] }]
+    } } });
+    let voice = test_plugin_manifest_json("user.voice-kind", "user.voice-kind", voice);
+    host.manifests
+        .push(serde_json::from_value(voice).expect("manifest"));
+    let (response, _) = fixture.run(&host, false, &NeverCancelled);
+    assert_eq!(
+        outcomes(&response),
+        [LookupOutcome::NotFound, LookupOutcome::Unsupported]
+    );
 }
 
 /// 插件给的值类型不对或太长时不采用，其余照收。

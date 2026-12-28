@@ -48,6 +48,12 @@ impl FilesState {
             && self.view.as_ref().is_none_or(|view| view.grid.fold)
     }
 
+    /// 正在用哪个视图、照第几份查询结果定的列哪些。
+    pub(in crate::shell) fn view_version(&self) -> Option<(String, u64)> {
+        let view = self.view.as_ref()?;
+        Some((view.key.clone(), view.rows_seq))
+    }
+
     /// 视图只列一部分时，这一行列不列。
     pub(super) fn in_view(&self, row: &FileRow) -> bool {
         let only = self.view.as_ref().and_then(|view| view.only.as_ref());
@@ -143,6 +149,7 @@ mod tests {
         let mut row = super::super::tests::row(path, path, "file");
         row.asset_id = Some(path.into());
         row.asset_group = Some(AssetGroup {
+            noun: None,
             key: "甲".into(),
             label: "系列".into(),
             title: "甲".into(),

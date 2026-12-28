@@ -21,7 +21,7 @@
 | 块 | 模块 | 切换 | 现状 |
 | --- | --- | --- | --- |
 | 侧栏 | `view_part_sidebar.rs`，投影在 `src-nana/src/shell/view_part_sidebar/project.rs` | 无 | 常驻：`SidebarSignals`（几个信号加播放集、文件夹树、智能文件夹树三份 Store）建在骨架作用域里，同步只写变了的；第一次排成工作台时建，收起时跟着工作区停放，展开时原样回来 |
-| 主区 | `view_part_primary.rs`，路由在 `route_*.rs` | `dynamic(RouteKey)` | 所有路由（启动、文件、缺失仓库、空库、搜索含空库搜索、设置、日志、拓展、动作和播放集页）都常驻；播放条共三处：文件页工作台左列底部、预览页底部、播放集面板底部，都用 `player_view/bar.rs` 的 `player_bar`，露出来的那一处用 `when` 建 |
+| 主区 | `view_part_primary.rs`，路由在 `route_*.rs` | `dynamic(RouteKey)` | 所有路由（启动、文件、缺失仓库、空库、搜索含空库搜索、设置、日志、拓展、动作和播放集页）都常驻；播放条共两处：预览页底部（看图和音频没有）、播放集面板底部，都用 `player_view/bar.rs` 的 `player_bar`，露出来的那一处用 `when` 建；别处是侧栏最下面的迷你条（`player_view/mini.rs`） |
 | 浮层 | `view_part_overlay.rs` | 按 `OverlayIdentity` 换块 | 常驻：浮层层一直在 AppShell 的 overlay 槽位里，各块按身份换进换出；身份不变时只经会话写信号；对话框走统一框架，靠 `open` 开合，换下的放完退场才卸 |
 
 并行改区域时各改各的文件：
@@ -48,9 +48,13 @@
 - 侧栏收起时留在工作区的资源区里，跟着工作区一起停放，照常写信号；展开时工作区回到 body，侧栏原样回来。
 - 收起和展开的宽度过渡是工作区自己的区域过渡（`render::set_resources_collapsed`，NanaUI 按自己的动画时钟推进）：收起时资源区先在工作区里收到 0，`ShellView::stale` 等过渡走完才报排法变了、换成主区独占；展开时主区先回到工作区，`ShellView::sync` 在放好以后再让资源区从 0 展开。过渡期间工作区每帧重投影，会冲掉 AppShell 给 body 打的布局补丁，`prepare` 经 `ShellView::settle_workspace` 让 AppShell 重新投影补回。减少动态效果（`AppContext::reduced_motion()`）或工作区停放在树外时直接到位。过渡中读回的资源区尺寸不写进侧栏宽度（`window_host::sync_sidebar_resize`）。
 
-### 首页筛选栏
+### 搜索框和更多条件
 
-筛选栏属于首页外框，有仓库的首页路由都可能显示它。信号 `FilterBarSignals` 在 `RouteSignals::filter`，启动、设置、缺失仓库和空库页以外每次同步都写（关着时不算候选和库类型快捷方式）。常驻首页路由（文件、搜索、播放集、日志、拓展和动作页）在外框里嵌 `inspect_search_view::resident_filter_bar(signals.filter)`，显隐跟「有仓库且筛选栏打开」走 `.visible`；文件页的 `FilesRouteSignals` 不另存筛选栏的状态，读的是同一份 `RouteSignals::filter`。首页外框和纵向滚动主体只有一套：`route_home::{home_page, home_scroll}`，缺失仓库和空库页也用它（不嵌筛选栏）；设置和启动页的整页滚动是 `route_home::scroll_route`。日志页和拓展、动作页一样用 `home_scroll`：面板（`admin::style::workbench_panel`）至少撑满主体，日志列表的基准高写定为最矮高度 72（`admin_logs_view::LIST_FLOOR`）、伸展分走页头、工具条和筛选以下的高度，自己滚动，追踪时 `follow_end` 绑在列表上；窗口矮到连 72 都放不下时主体滚动。里层滚动区只把自己的盒子算进外层的滚动范围（NanaUI `941df646d` 起），列表里的日志再多，放得下的主体也不滚。
+搜索框是标题栏里的 NanaUI `Popover`（`finder_view.rs`）：框是触发器，里面有条件和输入框，面板挂在下面，所以面板开合不重建输入框。信号 `FinderSignals` 在标题栏的 `TitleSignals::finder`，其中「更多条件」是 `FilterBarSignals`，收着时不算候选和库类型快捷方式。状态和归约在 `inspect/search/finder.rs`，条件清单和标题在 `conditions.rs`，建议在 `suggest.rs`。条件生效以后 `sidebar::reveal` 按 `SearchRequestDraft` 查出一个没有名字的智能文件夹，文件页照常显示；只有在全部资源库里找才走 `search_assets` 和搜索路由。
+
+### 首页外框
+
+首页外框和纵向滚动主体只有一套：`route_home::{home_page, home_scroll}`，缺失仓库和空库页也用它；设置和启动页的整页滚动是 `route_home::scroll_route`。日志页和拓展、动作页一样用 `home_scroll`：面板（`admin::style::workbench_panel`）至少撑满主体，日志列表的基准高写定为最矮高度 72（`admin_logs_view::LIST_FLOOR`）、伸展分走页头、工具条和筛选以下的高度，自己滚动，追踪时 `follow_end` 绑在列表上；窗口矮到连 72 都放不下时主体滚动。里层滚动区只把自己的盒子算进外层的滚动范围（NanaUI `941df646d` 起），列表里的日志再多，放得下的主体也不滚。
 
 ## 改成常驻的步骤
 
@@ -100,11 +104,46 @@
 
 ### 播放条
 
+播放条在播放集页，和插件自己画的音视频预览页底下。音频和视频自带播放控制的页面共用 `page_track.rs`；文本、PDF 这些没有东西可放，不放播放条。
+
 `BarSignals`（`player_view/bar.rs`）是一份投影 `BarProps`、一个窄窗口标记和当前队列的 `Store`，文件路由和播放集路由各持一份，同步时 `write`：
 
 - 播放进度每帧都变，不进 `BarProps`，走热信号 `HotSignals::position`；队列条目只在弹层开着时投影；
 - 传输条的第二行（图片、视频的设置）按种类用 `dynamic` 换掉整条传输条：`MediaTransportBar` 只在自己更新时看第二行空不空，在里面用 `.visible` 藏一行它不知道；
 - 封面在 `computed` 里按路径解码（`player_view/cover.rs`），路径不变不重读，播放集行也用它。
+
+### 音频的作品页
+
+预览的是音频、又没有插件自己画预览时，预览页整页是 `work_page.rs`：
+
+- `WorkSignals` 一份投影（开头、曲目、歌词、波形），`MainKey::work` 只在排法（`Spread`，按窗口宽）或作品变了时重建；滚动区的键按组取，换一轨不重建，焦点和滚动都留着；
+- 曲目借同组列表的行（`group_list::track_list`），当前那一轨展开以后里面读播放条的 `BarProps` 和热信号 `position`，不另存播放状态；
+- 播放器停在别的条目上时按播放发 `InspectMessage::ReplayMedia`，换一个代次重新装；播放器自己换轨时 `page_track::settle` 让页面跟过去；光标在备注或链接里、改动没存好、开着菜单或对话框、文件变更进行中，或者这一页不在屏幕上时先不跟，过后再跟；
+- 打开预览只选正在看的那一个文件，不带上同组的（`FilesState::previewing_alone`），菜单里的删除和改名只管它；回到列表再补齐整组。改名以后 `yield_files::settled` 把预览和播放队列一起换到新路径；
+- 波形（`waveform.rs`、`dispatch/waveform.rs`）在后台读一遍文件，每 100 毫秒留一个峰值再并成 200 格，记住最近 64 个文件；换轨就取消没读完的，读不出来时画一条进度线；
+- 歌词列在 `inspect_view/lyrics.rs`，画完一帧以后 `follow_active_lyric` 把唱到的一句滚到正中。
+
+### 视频页
+
+预览的是视频、又没有插件自己画预览时，预览页整页是 `watch_page.rs`：
+
+- `WatchSignals` 一份投影（画面上的控制、名字、选集、右栏），滚动区的键和作品页一样按组取，换一集不重建，`view_requests.rs` 把页面滚回顶上看画面；
+- `stage::layers` 是画面、点击层、说明和控制，页面和全屏（`watch_page/full.rs`，浮层 `OverlayKey::ImageFull`）共用。控制隐去只改不透明度，按钮和焦点都留着；停了多久记在 `image_view.rs`，视频在放（`watch_page::rolling`）时才计时；
+- 画面上的点按和双击在 `image_view/input.rs` 按 `watch_page::SURFACE` 认，和播放钮走同一个 `page_track::toggle_now`；
+- 选集借同组列表的行（`group_list::episode_list`），缩略图是成员合同里的 `thumbnailPath`，不要求文件在当前列表里。没有图的经 `FilesState::want_thumbnails` 排生成，好了由 `note_thumbnail` 写回那一行；要解码的图从 `watch_page::pictures` 交给搜索封面那条路；
+- 右栏的字段：自带插件只写字段的信息块由宿主排行（`PluginUis::plain_fields`），第三方插件的信息块照画；候选来自 `completion/inline.rs`，点一下发 `CompletionMessage::ApplyField`，只写这一个字段。
+
+### 动图
+
+看图页和列表里会动的图都归 `motion.rs`：
+
+- `MotionState` 最多开两段：看图页的一段，指针底下那张卡片的一段；归约收尾的 `settle` 决定开和放。每段一个解码线程（`dispatch/motion.rs`），句柄 `Session` 放掉、窗口看不见时停下；所有线程合起来同时最多解两帧。一步只解一帧，往后跳很多帧的途中也能停、能改去别处，等解码插件时不占名额；
+- 整段都在缓存里以后线程收工，文件跟着关上。还占着文件时，改名、移动、删除（含上级文件夹和撤销）交出去以前由 `player/yield_files.rs` 叫它放开，最多等 300 毫秒，有了结果再开；
+- 解好的帧放在按字节封顶的缓存里（看图页 96 MB，卡片 32 MB），放不下时只留播放头前后一段，往回看时把前面几帧一起解回来（`motion/session.rs`）；
+- 播放头（`motion/play.rs`）按每帧时长走宿主的计时器，到点才画一帧。没解好时停着等，解好的消息叫醒它；
+- 画面写进已经登记的宿主纹理（`frame_host.rs`，看图、视频和动图共用），尺寸不变时只换像素；帧号走热信号 `HotSignals::motion`，换帧不整体同步；
+- 帧数和时长来自 `parser-image` 写的 `frameCount`、`durationMs`。没有这两个字段的旧素材，格式能动就在指针移上去时直接试。太大没数的写 `framesUncounted`，同样处理；列表和横条没有会动的那一层，指针移上去不解，换了摆法也停掉正在放的；
+- 只放一遍的放完停在最后一帧，不算用户停住，左右键照样换素材（`MotionState::paused`）。
 
 ### 测试
 
@@ -138,8 +177,9 @@
 | `SmartFolder` | 智能文件夹删除失败（编辑对话框没开着）；查询、读列表失败 | `sidebar.rs` 归约；`sidebar.smart_error` |
 | `FolderTree` | 文件夹树读取失败 | `sidebar.tree_error` |
 | `Sync` | 刷新文件夹树：同步仓库，或之后重读摘要、硬链接候选、目录树失败 | `tree_sync.rs` |
-| `Download` | 来源下载里插件报告失败的条目：「{动作名}「{名称}」有 N 项失败，原因见「日志」。」，每一条的原因写进系统日志；导入目标资源库时跳过了同名文件时写已有几个同名文件、保留原文件没有导入；只有跳过、或者一项也没有下载到（「{动作名}「{名称}」没有下载到任何条目。」）时是提醒（警告色） | `src-nana/src/shell/admin/source_download.rs` |
+| `Download` | 来源下载里插件报告失败的条目：「{动作名}「{名称}」有 N 项失败，原因见「日志」。」，每一条的原因写进系统日志；目标资源库里本来就有的写有几项、没有再收；只有跳过、或者一项也没有下载到（「{动作名}「{名称}」没有下载到任何条目。」）时是提醒（警告色） | `src-nana/src/shell/admin/source_download.rs` |
 | `Files` | 文件操作失败 | `files.error` |
+| `Gather` | 没收进来的（几件时写第一件的原因）、剪贴板里没有能收的（警告色）、没能截屏、没能改「盯着的文件夹」或「收进来就加标签」 | `gather.rs`、`watch.rs` |
 
 文案先写失败的对象（「定位失败：」「无法读取文件元数据：」），后接系统返回的原因。`files.error`、`sidebar.tree_error`、`sidebar.smart_error` 三个字段被盯着（`observe_failures`）：新写一次记一次，字段清掉时它记下的那一条一起清。宿主在归约以外写下的失败（服务派发、拖出结果）在 `update` 同步视图之前、`prepare` 里收进来。
 
@@ -147,14 +187,14 @@
 
 **什么时候清。** 照 Vue `error.value = null` 的时机：用户开始一个会写全局错误的操作时清掉上一次失败，成功不专门清（托盘例外）。开始的迹象：
 
-- 消息本身（`status::starts_operation`）：打开、定位、拖出（过了 Vue 的守卫：有仓库、有路径、能拖出），换仓库、刷新资源库列表、重试启动、打开智能文件夹；
-- 忙碌标志由假变真、换了文件（`status::Activity`）：读目录（非静默）、文件变更、刷新文件夹树（按钮禁用时被拦下的点击不算）、保存元数据、搜索、导出、智能文件夹增改删、插件操作、执行仓库动作，以及选中别的文件（Vue `selectAsset`）。
+- 消息本身（`status::starts_operation`）：打开、定位、拖出（过了守卫：有仓库、有路径；拖出和别的取用由 `take::hand` 清掉上一次的 `Host` 失败），换仓库、刷新资源库列表、重试启动、打开智能文件夹；
+- 忙碌标志由假变真、换了文件（`status::Activity`）：读目录（非静默）、文件变更、刷新文件夹树（按钮禁用时被拦下的点击不算）、保存元数据、搜索、智能文件夹增改删、插件操作、执行仓库动作，以及选中别的文件（Vue `selectAsset`）。
 - 后台的静默刷新不清。Vue 结构更新后的静默刷新会经 `refreshRepositoryActions` 顺带清掉错误，用户还没看到的失败就被抹掉了，这里不照抄。
 - 来源下载收尾的刷新不清。下载记下失败的条目以后照 Vue `context.refreshRepo()` 刷新资源库（`WorkspaceState::refresh_after_download`），这一轮是下载本身的收尾，`RefreshRun::keeps_status` 为真时它读列表、选仓库和重读目录的忙碌标志不算开始；用户开始下一个操作时照常清。
 
 清只作用在归约开始时已经记下的失败上：同一次归约里新记的失败按序号留着。
 
-**忙碌。** Vue `isBusy`：启动以后在读资源库列表（`workspace.list_loading`）、读仓库摘要（`workspace.snapshot_loading`）或读素材详情（`inspect.detail_loading`）。显示「正在同步仓库状态」，前面是 NanaUI 的转圈（`spinner`），自己转，减少动态效果时停住。启动中由启动页显示进度。
+**忙碌。** Vue `isBusy`：启动以后在读资源库列表（`workspace.list_loading`）、读仓库摘要（`workspace.snapshot_loading`）、打开以后在后台同步（`workspace.quiet_sync`）或读素材详情（`inspect.detail_loading`）。显示「正在同步仓库状态」，前面是 NanaUI 的转圈（`spinner`），自己转，减少动态效果时停住。启动中由启动页显示进度。
 
 **同步进度。** 第三档是仓库同步的进度。文件夹分组的「刷新」照 Vue `refreshFileBrowserTree` 同步整个仓库（`tree_sync.rs`，请求在 `dispatch/sync.rs`，同步走启动时同一条 `PROTOCOL_REPOSITORY_SYNC`）：
 - 进度记在 `tree_sync.progress`（`SyncProgress`，照 Vue `RepositorySyncProgress` 记阶段、文案、第几步、一共几步和百分比，初值是空闲 0/3），依次是「扫描文件夹结构」1/3 → 「写入索引结果」2/3 → 「刷新文件夹树」3/3 → 「刷新完成」。2/3 和 3/3 在同一次归约里连写（照 Vue），状态区实际看到的是 1/3 和 3/3：转圈、文案、右边弱色的百分比，占满一行。失败和忙碌优先。
@@ -205,7 +245,7 @@ DialogFrame::new("folder-dialog", move || view.with(|view| view.title.to_string(
 - 宿主自己关掉对话框（被同一宿主上别的浮层顶替、所在的块被停放）时发 `DialogToggled { open: false }`，`.model` 把开合信号写回假。不同步回 ViewModel：这不是用户的意思，开合只听归约。这块还是现在显示的块（ViewModel 还要它开着）时，下一帧 `sweep` 调 `show()` 再写真，放回树上以后重新打开，不发消息。只用 `.open(信号)` 不听回写的话，信号一直是真，再写真不算变化，就打不开了。
 - 字段、按钮、底栏、错误行用框架里的 `text_field` / `text_area_field` / `select_field` / `two_columns` / `action` / `footer` / `error_line` / `busy_note`，照 Vue `.dialog-field` 和 `.dialog-card__actions`。错误行是危险色调的 NanaUI `callout`，没有错误时不占位；底栏左边的「处理中...」是带文字的 NanaUI `spinner`。
 
-**先后和 Escape。** `OverlayKey` 的顺序就是同时打开时谁显示：关闭确认最先；其后是原来浮层槽位里的对话框、弹层和菜单；文件页的导出和文件对话框原来画在主区、压在浮层槽位下面，排在最后。Escape 先关显示着的那一层：显示着的对话框已经打开，由运行时拿到 Escape、发自己的关闭请求（`prevent_default` 为真，全局 Escape 不再发）；在放退场的对话框已经关上，运行时不再把 Escape 交给它；显示着的右键菜单也已经激活，Escape 由框架交给它，不进 `escape_layer`；显示着的是仓库弹层时由 NanaUI 的 `Popover` 收下 Escape（提交中它不收，`escape_layer` 停在提交中的仓库弹层这一层，不越过它去关别的层）。等着的对话框不会先被关掉。
+**先后和 Escape。** `OverlayKey` 的顺序就是同时打开时谁显示：关闭确认最先；其后是原来浮层槽位里的对话框、弹层和菜单；导出和文件对话框原来画在主区、压在浮层槽位下面，排在最后。Escape 先关显示着的那一层：显示着的对话框已经打开，由运行时拿到 Escape、发自己的关闭请求（`prevent_default` 为真，全局 Escape 不再发）；在放退场的对话框已经关上，运行时不再把 Escape 交给它；显示着的右键菜单也已经激活，Escape 由框架交给它，不进 `escape_layer`；显示着的是仓库弹层时由 NanaUI 的 `Popover` 收下 Escape（提交中它不收，`escape_layer` 停在提交中的仓库弹层这一层，不越过它去关别的层）。等着的对话框不会先被关掉。
 
 **焦点归还。** `focus_return.rs` 照 WAI-ARIA 对话框给所有浮层定一条规则：关掉以后回到打开它的控件。它跟着浮层块显示的那一层（`OverlayPart::identity`）和页面里的「导入」菜单走：
 - 一层打开时记下打开它的控件：右键菜单是它所属的条目或文件夹行；别的层是这次同步开始前焦点所在的页面控件（`Before`，换块会卸掉旧块，事后查不到焦点原来在哪）。从刚关掉的上一层里打开的（弹层换页、菜单项打开对话框、排在后面的对话框接着显示）接着用上一层记下的控件。菜单项打开对话框时，框架选中这一项就收起菜单、把焦点还到打开菜单前的位置，对话框随后打开，记下的就是这个控件。
@@ -218,10 +258,10 @@ DialogFrame::new("folder-dialog", move || view.with(|view| view.title.to_string(
 | 浮层 | 从哪打开 | 关掉以后焦点 |
 | --- | --- | --- |
 | 文件右键菜单 | 文件条目（右键、菜单键、Shift+F10） | 打开前焦点所在的控件（菜单键时就是那个条目）；打开前没有焦点时是那个条目 |
-| 复制到…、重命名、选择目标资源库 | 文件右键菜单的项 | 那个条目；重命名以后条目换了键，落在文件列表里选中的或第一个条目 |
+| 复制到、改名、选择目标资源库 | 文件右键菜单的项 | 那个条目；改名以后条目换了键，落在文件列表里选中的或第一个条目 |
 | 导入（文件夹、ZIP、Eagle） | 「导入」菜单的项 | 「导入」 |
 | 文件夹右键菜单 | 文件夹行 | 打开前焦点所在的控件（菜单键时就是那一行）；打开前没有焦点时是那一行 |
-| 新建子文件夹、重命名、处理文件夹 | 文件夹右键菜单的项 | 那一行；删掉、改名以后目录树重读，落在树里选中的或第一个文件夹 |
+| 新建子文件夹、改名、处理文件夹 | 文件夹右键菜单的项 | 那一行；删掉、改名以后目录树重读，落在树里选中的或第一个文件夹 |
 | 新建文件夹、新建智能文件夹、新建播放集 | 侧栏的按钮 | 那个按钮 |
 | 编辑、删除智能文件夹 | 智能文件夹行上的按钮 | 那个按钮；删掉以后落在树里还在的智能文件夹 |
 | 切换列表、添加菜单、后端表单 | 仓库头（换页都在弹层里） | 仓库头 |
@@ -229,7 +269,7 @@ DialogFrame::new("folder-dialog", move || view.with(|view| view.title.to_string(
 | 删除插件 | 插件卡片的「删除」 | 那个按钮；删掉以后落在同一组里还在的插件 |
 | 任务弹层 | 「任务」 | 「任务」 |
 | 硬链接确认 | 读到候选时自己弹出 | 打开前焦点在页面上时回到那里，否则文件列表里选中的或第一个条目 |
-| 导出 | 没有界面入口（和 Vue 一样） | 同硬链接确认 |
+| 导出 | 右键「导出...」、`Ctrl+E`、资源库弹层的「导出当前资源库」、命令面板 | 打开前的控件；没有时同硬链接确认 |
 | 关闭确认 | 标题栏的关闭或系统关窗 | 打开前的控件；打开前没有焦点时不放 |
 
 **组合输入。** 浮层换块会换掉输入框，新开的对话框一激活还会把焦点从别处的输入框拿走，所以文档里任何获得焦点的输入框还有预编辑时，浮层块都把换块延后到组合结束（`composing`）。打开期间的变化只写信号，不受影响。

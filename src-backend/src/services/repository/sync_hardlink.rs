@@ -2,7 +2,11 @@
 
 use super::*;
 
-pub(super) fn hardlink_group_id_for(repo_id: &str, content_hash: &str, size_bytes: i64) -> String {
+pub(super) fn hardlink_group_id_for(
+    repo_id: &LibraryKey,
+    content_hash: &str,
+    size_bytes: i64,
+) -> String {
     format!(
         "hardlink-{}",
         sha256_hex(&[
@@ -14,7 +18,7 @@ pub(super) fn hardlink_group_id_for(repo_id: &str, content_hash: &str, size_byte
 }
 
 pub(super) fn hardlink_candidate_id_for(
-    repo_id: &str,
+    repo_id: &LibraryKey,
     new_asset_id: &str,
     existing_asset_id: &str,
 ) -> String {
@@ -30,7 +34,7 @@ pub(super) fn hardlink_candidate_id_for(
 
 pub(super) fn ensure_hardlink_group(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     content_hash: &str,
     size_bytes: i64,
 ) -> Result<String, rusqlite::Error> {
@@ -58,7 +62,7 @@ pub(super) fn ensure_hardlink_group(
 
 pub(super) fn upsert_hardlink_member(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     path: &str,
     content_hash: &str,
@@ -83,9 +87,24 @@ pub(super) fn upsert_hardlink_member(
     Ok(())
 }
 
+/// 核对以后硬链接成员该是什么状态：内容和组里不一样了就是断开。
+pub(super) fn verified_member_state(
+    expected_hash: &str,
+    content_hash: &str,
+    current_state: &str,
+) -> &'static str {
+    if expected_hash != content_hash {
+        "broken"
+    } else if current_state == "copiedFallback" {
+        "copiedFallback"
+    } else {
+        "linked"
+    }
+}
+
 pub(super) fn update_hardlink_member_verification(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     path: &str,
     content_hash: &str,
@@ -111,13 +130,7 @@ pub(super) fn update_hardlink_member_verification(
     else {
         return Ok(());
     };
-    let state = if expected_hash != content_hash {
-        "broken"
-    } else if current_state == "copiedFallback" {
-        "copiedFallback"
-    } else {
-        "linked"
-    };
+    let state = verified_member_state(&expected_hash, content_hash, &current_state);
     tx.execute(
         r#"
         UPDATE hardlink_members
@@ -131,7 +144,7 @@ pub(super) fn update_hardlink_member_verification(
 
 pub(super) fn mark_hardlink_member_missing(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
 ) -> Result<(), rusqlite::Error> {
     tx.execute(
@@ -145,9 +158,24 @@ pub(super) fn mark_hardlink_member_missing(
     Ok(())
 }
 
+/// 内容和大小都一样的素材里最近改过的那一件，同一时刻的取先登记的。
+///
+/// 首次同步每个新文件都问一次，所以要走 `idx_assets_repo_content`：排好了序，第一条就是。
+pub(super) const EXISTING_COPY_SQL: &str = r#"
+    SELECT asset_id, path
+    FROM assets
+    WHERE repo_id = ?1
+      AND asset_id != ?2
+      AND hash = ?3
+      AND size_bytes = ?4
+      AND status != 'deleted'
+    ORDER BY updated_at DESC
+    LIMIT 1
+"#;
+
 pub(super) fn record_hardlink_candidate_for_new_asset(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     new_asset_id: &str,
     new_path: &str,
     content_hash: &str,
@@ -155,17 +183,7 @@ pub(super) fn record_hardlink_candidate_for_new_asset(
 ) -> Result<(), rusqlite::Error> {
     let existing = tx
         .query_row(
-            r#"
-            SELECT asset_id, path
-            FROM assets
-            WHERE repo_id = ?1
-              AND asset_id != ?2
-              AND hash = ?3
-              AND size_bytes = ?4
-              AND status != 'deleted'
-            ORDER BY updated_at DESC
-            LIMIT 1
-            "#,
+            EXISTING_COPY_SQL,
             params![repo_id, new_asset_id, content_hash, size_bytes],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
@@ -199,7 +217,7 @@ pub(super) fn record_hardlink_candidate_for_new_asset(
 
 pub(super) fn count_pending_hardlink_candidates(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<i64, rusqlite::Error> {
     tx.query_row(
         r#"
@@ -228,7 +246,7 @@ pub(super) fn count_pending_hardlink_candidates(
 
 pub(super) fn load_hardlink_asset_for_path(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
 ) -> Result<Option<HardlinkAssetRecord>, rusqlite::Error> {
     let record = tx
@@ -258,16 +276,9 @@ pub(super) fn load_hardlink_asset_for_path(
     }))
 }
 
-pub(super) fn hardlink_outcome_target_paths(outcomes: &[HardlinkCopyOutcome]) -> HashSet<String> {
-    outcomes
-        .iter()
-        .map(|outcome| outcome.target_path.clone())
-        .collect()
-}
-
 pub(super) fn load_hardlink_candidates(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<Vec<HardlinkCandidate>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -293,13 +304,13 @@ pub(super) fn load_hardlink_candidates(
         ORDER BY hc.created_at ASC
         "#,
     )?;
-    let rows = stmt.query_map([repo_id], map_hardlink_candidate_row)?;
+    let rows = stmt.query_map([repo_id], |row| map_hardlink_candidate_row(repo_id, row))?;
     rows.collect::<Result<Vec<_>, _>>()
 }
 
 pub(super) fn load_hardlink_candidate_from_transaction(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     candidate_id: &str,
 ) -> Result<Option<HardlinkCandidate>, rusqlite::Error> {
     tx.query_row(
@@ -325,14 +336,14 @@ pub(super) fn load_hardlink_candidate_from_transaction(
         WHERE hc.repo_id = ?1 AND hc.candidate_id = ?2
         "#,
         params![repo_id, candidate_id],
-        map_hardlink_candidate_row,
+        |row| map_hardlink_candidate_row(repo_id, row),
     )
     .optional()
 }
 
 pub(super) fn delete_hardlink_candidate(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     candidate_id: &str,
 ) -> Result<(), rusqlite::Error> {
     tx.execute(
@@ -343,12 +354,13 @@ pub(super) fn delete_hardlink_candidate(
 }
 
 pub(super) fn map_hardlink_candidate_row(
+    repo_id: &LibraryKey,
     row: &rusqlite::Row<'_>,
 ) -> Result<HardlinkCandidate, rusqlite::Error> {
     let size_bytes = row.get::<_, i64>(7)?;
     Ok(HardlinkCandidate {
         candidate_id: row.get(0)?,
-        repo_id: row.get(1)?,
+        repo_id: repo_id.repo_id().to_string(),
         new_asset_id: row.get(2)?,
         new_path: row.get(3)?,
         existing_asset_id: row.get(4)?,

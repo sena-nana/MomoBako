@@ -27,6 +27,8 @@ pub(crate) struct ShellHarness {
     viewport: LayoutViewport,
     /// 按 Escape 之前已经排着的消息：不算这次按键发的，留给下一次 [`Self::take_messages`]。
     held: Vec<ShellMessage>,
+    /// 看图从指针和滚轮里认出来的消息，排在控件发的后面。
+    routed: Vec<ShellMessage>,
 }
 
 impl ShellHarness {
@@ -53,6 +55,7 @@ impl ShellHarness {
             shaper: NanaTextShaper::default(),
             viewport: LayoutViewport::new(width, height),
             held: Vec::new(),
+            routed: Vec::new(),
         };
         harness.flush();
         harness
@@ -98,14 +101,33 @@ impl ShellHarness {
         self.flush();
     }
 
+    /// 产品里每帧准备时读连着往下读的那一列滚到了哪，见 `read_page/scroll.rs`。
+    pub fn follow_book(&mut self) {
+        let done = self.view.read_scrolled();
+        if let Some(message) =
+            super::read_page::follow(&mut self.model, &self.window.document, done)
+        {
+            self.apply(message);
+        }
+    }
+
     /// 跑一帧：刷新绑定、排版、布局，再照生产画完一帧以后（`presented`）那样补还焦点。
     pub fn flush(&mut self) {
+        self.lay_out();
+        // 补还时动了焦点或滚动，和生产一样再画一帧，点按才落在滚过以后的位置上。
+        if self
+            .view
+            .settle_focus(&mut self.window.document, &self.model)
+        {
+            self.lay_out();
+        }
+    }
+
+    fn lay_out(&mut self) {
         self.window
             .document
             .flush(self.viewport, &mut self.shaper)
             .expect("布局");
-        self.view
-            .settle_focus(&mut self.window.document, &self.model);
     }
 
     /// 视图的同步计数。
@@ -412,6 +434,14 @@ impl ShellHarness {
             .expect("指针");
         crate::window_host::note_modifiers(&mut self.model, &payload);
         super::note_routed_input(&mut self.model, &self.window.document, &payload);
+        self.route_image_view(&payload);
+    }
+
+    /// 照生产 `input_event` 派发看图认出来的消息，留在队列里。
+    fn route_image_view(&mut self, payload: &nana_ui::InputPayload) {
+        let messages =
+            super::image_view::note_input(&mut self.model, &self.window.document, payload);
+        self.routed.extend(messages);
     }
 
     /// 在 `(x, y)` 按下再松开副键（右键），返回这次点击发出的消息，不归约。之前排着的消息留给调用方。
@@ -450,12 +480,11 @@ impl ShellHarness {
             unit: nana_ui::WheelUnit::Pixels,
             modifiers: nana_ui::InputModifiers::default(),
         };
+        let payload = nana_ui::InputPayload::Wheel(wheel);
         self.input
-            .route(
-                self.window.document.context_mut(),
-                nana_ui::InputPayload::Wheel(wheel),
-            )
+            .route(self.window.document.context_mut(), payload.clone())
             .expect("滚轮");
+        self.route_image_view(&payload);
     }
 
     /// 在 `from` 按下主键，分几步挪到 `to` 再松开，返回这次拖动发出的消息，不归约。之前排着的消息
@@ -571,7 +600,7 @@ impl ShellHarness {
         messages
     }
 
-    /// 文档里排着的程序消息。
+    /// 文档里排着的程序消息，和刚认出来的看图消息。
     fn queued(&mut self) -> Vec<ShellMessage> {
         self.window
             .document
@@ -579,6 +608,7 @@ impl ShellHarness {
             .take_program_messages()
             .into_iter()
             .map(|message| *message.downcast::<ShellMessage>().expect("壳层消息"))
+            .chain(std::mem::take(&mut self.routed))
             .collect()
     }
 
@@ -786,7 +816,7 @@ fn semantic_lines(nodes: &[AccessibilityNode]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::ShellHarness;
-    use crate::shell::{InspectMessage, ShellMessage, ShellPage, ShellViewModel};
+    use crate::shell::{FinderMessage, ShellMessage, ShellPage, ShellViewModel};
 
     /// 支撑自身：输入框能接住预编辑，提交后发出搜索消息；消息归约同步之后，文档和同一 ViewModel
     /// 新挂的文档一致；反复同步不留下信号、副作用和作用域。
@@ -811,7 +841,7 @@ mod tests {
             assert!(
                 messages.iter().any(|message| matches!(
                     message,
-                    ShellMessage::Inspect(InspectMessage::SetQuery(_))
+                    ShellMessage::Finder(FinderMessage::SetText(_))
                 )),
                 "提交组合输入后没有发出搜索消息"
             );
@@ -821,7 +851,7 @@ mod tests {
             harness.flush();
         }
         assert_eq!(harness.value(search), "封面中");
-        assert_eq!(harness.model.inspect.query, "封面中");
+        assert_eq!(harness.model.inspect.search_ui.finder.text, "封面中");
         let settled = ShellHarness::stats();
         for _ in 0..3 {
             harness.apply(ShellMessage::ThumbnailPixels(Vec::new()));

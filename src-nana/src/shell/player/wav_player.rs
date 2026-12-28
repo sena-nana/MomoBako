@@ -1,4 +1,4 @@
-//! 内置 WAV 播放贡献，以及解成 PCM 后共用同一游标的 mp3、flac、ogg；Windows 上还有媒体基础解出的 m4a、aac、opus。
+//! 内置 WAV 播放贡献，以及解成 PCM 后共用同一游标的压缩音频；Windows 上还有媒体基础解出的 WMA。
 //!
 //! WAV 读 RIFF/WAVE 的 `fmt ` 和 `data`：整数 PCM（8/16/24/32 位）、浮点（32/64 位）和 WAVE_FORMAT_EXTENSIBLE，
 //! 8/16-bit 单双声道原样进游标，其余换成 16-bit，三个以上声道下混成立体声（`shell/audio_decode/pcm.rs`）。
@@ -11,18 +11,16 @@ use std::rc::Rc;
 use crate::backend::services::repository::PlaybackSessionState;
 use crate::host_api::{PlaybackMediaPlugin, PlaybackSessionController};
 use crate::shell::audio_decode::pcm::WaveFormat;
+use crate::shell::media_formats;
 
 use super::PlayerCandidate;
 
 pub(super) const PLUGIN_ID: &str = "momobako.player.wav";
 pub(super) const PLAYER_TYPE_ID: &str = "momobako.playlist.wav";
 
-const COMPRESSED_EXTENSIONS: &[&str] = &["mp3", "flac", "ogg"];
 pub(super) const COMPRESSED_PLUGIN_ID: &str = "momobako.player.compressed-audio";
 pub(super) const COMPRESSED_PLAYER_TYPE_ID: &str = "momobako.playlist.compressed-audio";
 
-/// 交给系统媒体基础解音轨的格式。媒体基础只在 Windows 上有。
-const SYSTEM_EXTENSIONS: &[&str] = &["m4a", "aac", "opus"];
 pub(super) const SYSTEM_PLUGIN_ID: &str = "momobako.player.system-audio";
 pub(super) const SYSTEM_PLAYER_TYPE_ID: &str = "momobako.playlist.system-audio";
 
@@ -31,23 +29,23 @@ pub(super) fn builtin_candidate() -> PlayerCandidate {
     audio_candidate(PLUGIN_ID, PLAYER_TYPE_ID, "WAV", &["wav"])
 }
 
-/// mp3、flac、ogg 共用一个候选。装载时解进和 WAV 相同的内存游标。
+/// 自己能解的压缩音频共用一个候选。装载时解进和 WAV 相同的内存游标。
 pub(super) fn compressed_candidate() -> PlayerCandidate {
     audio_candidate(
         COMPRESSED_PLUGIN_ID,
         COMPRESSED_PLAYER_TYPE_ID,
-        "MP3 / FLAC / Ogg",
-        COMPRESSED_EXTENSIONS,
+        "MP3 / FLAC / Ogg / Opus / M4A / AAC / AIFF / MKA",
+        media_formats::COMPRESSED_AUDIO,
     )
 }
 
-/// m4a、aac、opus 共用一个候选。媒体基础把音轨解成 PCM 后，同样装进 WAV 的内存游标。
+/// 只有媒体基础能解的音频，只在 Windows 上登记。解成 PCM 后同样装进 WAV 的内存游标。
 pub(super) fn system_candidate() -> PlayerCandidate {
     audio_candidate(
         SYSTEM_PLUGIN_ID,
         SYSTEM_PLAYER_TYPE_ID,
-        "M4A / AAC / Opus",
-        SYSTEM_EXTENSIONS,
+        "WMA",
+        media_formats::SYSTEM_AUDIO,
     )
 }
 
@@ -69,7 +67,7 @@ fn audio_candidate(
     }
 }
 
-/// 本平台 Nana 自己能解的音频格式各有一个候选认领。没有媒体基础的平台不认领 m4a、aac、opus。
+/// 本平台 Nana 自己能解的音频格式各有一个候选认领。没有媒体基础的平台不认领 WMA。
 pub(super) fn builtin_candidates() -> Vec<PlayerCandidate> {
     candidates_for(cfg!(windows))
 }
@@ -372,7 +370,7 @@ impl PlaybackMediaPlugin for ClockOnly {
     }
 }
 
-/// WAV 优先。失败后再解 mp3、flac、ogg。两种都不是时返回错误，由调用方记日志。
+/// WAV 优先。失败后再按压缩音频解。两种都不是时返回错误，由调用方记日志。
 pub(crate) fn pcm_from_bytes(bytes: &[u8]) -> Result<PreviewPcm, String> {
     match parse_wav(bytes) {
         Ok(audio) => Ok(audio),
@@ -380,14 +378,14 @@ pub(crate) fn pcm_from_bytes(bytes: &[u8]) -> Result<PreviewPcm, String> {
     }
 }
 
-/// 按扩展名说明解不开的原因：wav 报 WAV 头的问题，mp3、flac、ogg 报压缩音频解码的问题。
+/// 按扩展名说明解不开的原因：wav 报 WAV 头的问题，自己能解的压缩音频报解码的问题。
 /// 其它扩展名不归这里管，返回 `None`。
 pub(crate) fn pcm_error_for_extension(extension: &str, bytes: &[u8]) -> Option<String> {
     let extension = extension.trim().to_ascii_lowercase();
     if extension == "wav" {
         return parse_wav(bytes).err();
     }
-    if COMPRESSED_EXTENSIONS.contains(&extension.as_str()) {
+    if media_formats::listed(media_formats::COMPRESSED_AUDIO, &extension) {
         return crate::shell::audio_decode::decode_compressed(bytes).err();
     }
     None

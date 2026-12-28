@@ -4,7 +4,7 @@
 
 use serde_json::json;
 
-use crate::backend::services::repository::FileImportResponse;
+use crate::backend::services::repository::{GatherDuplicate, GatherResponse};
 use crate::shell::admin::{AdminEffect, AdminMessage};
 use crate::shell::data_load_tests::{browser, snapshot};
 use crate::shell::files::FilesMessage;
@@ -26,11 +26,7 @@ const NOTICE: &str = "下载歌单「夜曲」有 2 项失败，原因见「日�
 /// 登录正常、列表里还有第二、第三资源库的网易云资源库，根目录多一个歌单目录「夜曲」（照来源目录的载荷：条目种类、
 /// 歌单标识和歌单名）。选目标的对话框已经取消。
 fn netease() -> ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == "source-download-target")
-        .map(|(_, model)| model)
-        .expect("场景 source-download-target");
+    let mut model = crate::shell::acceptance_scene("source-download-target");
     model.reduce(ShellMessage::Admin(AdminMessage::CancelDownloadRepository));
     let mut folder = model
         .files
@@ -143,18 +139,27 @@ fn plugin(payload: serde_json::Value) -> Result<DownloadOutcome, String> {
 }
 
 /// 下载到其他资源库的结果：插件载荷加上导入时宿主交回的结果。
-fn imported(
-    payload: serde_json::Value,
-    import: FileImportResponse,
-) -> Result<DownloadOutcome, String> {
+fn imported(payload: serde_json::Value, import: GatherResponse) -> Result<DownloadOutcome, String> {
     Ok(DownloadOutcome::imported(payload, &import))
 }
 
-/// 导入目标资源库后宿主交回的结果，`skipped` 是保留原文件、没有导入的同名条目。
-pub(crate) fn import_response(skipped: &[&str]) -> FileImportResponse {
-    FileImportResponse {
-        snapshot: browser("third-repo"),
-        skipped_entries: skipped.iter().map(|path| path.to_string()).collect(),
+/// 收进目标资源库后宿主交回的结果，`known` 是那边本来就有、没有再收的。
+pub(crate) fn import_response(known: &[&str]) -> GatherResponse {
+    let duplicate = |(index, path): (usize, &&str)| GatherDuplicate {
+        index,
+        name: path.rsplit('/').next().unwrap_or(path).to_string(),
+        path: path.to_string(),
+        asset_id: None,
+        thumbnail_path: None,
+        is_folder: false,
+        merged: false,
+        unmerged: false,
+        replaced: false,
+    };
+    GatherResponse {
+        repo_id: "third-repo".into(),
+        duplicates: known.iter().enumerate().map(duplicate).collect(),
+        ..GatherResponse::default()
     }
 }
 
@@ -352,9 +357,9 @@ fn a_fully_successful_download_says_nothing() {
     );
 }
 
-/// 再下一次同一个歌单：目标资源库里已有的同名文件保留原文件、不导入（导入带 `skipExisting`），其余照常导入。状态区
-/// 用警告色写出目标资源库里已有几个同名文件，跳过的路径写一条警告日志，记在目标资源库名下。不因为一个同名
-/// 就整批失败，新下的文件照常导入。
+/// 再下一次同一个歌单：目标资源库里已经有的不再收，其余照常收。状态区
+/// 用警告色写出目标资源库里已经有几个，它们的路径写一条警告日志，记在目标资源库名下。不因为一个重复
+/// 就整批失败。
 #[test]
 fn files_already_in_the_target_are_kept_and_reported() {
     let mut model = netease();
@@ -372,8 +377,7 @@ fn files_already_in_the_target_are_kept_and_reported() {
         result: imported(payload, import),
     }));
 
-    let message =
-        "下载歌单「夜曲」：目标资源库「第三资源库」已有 2 个同名文件，保留原文件、没有导入。";
+    let message = "下载歌单「夜曲」：目标资源库「第三资源库」里已经有 2 个，没有再收。";
     assert_eq!(
         StatusLine::project(&model),
         StatusLine::Warning(message.into()),
@@ -616,7 +620,7 @@ fn failures_and_skipped_files_share_one_notice() {
         run,
         result: imported(partly_failed(), import),
     }));
-    let message = "下载歌单「夜曲」有 2 项失败，原因见「日志」；目标资源库「第三资源库」已有 1 个同名文件，保留原文件、没有导入。";
+    let message = "下载歌单「夜曲」有 2 项失败，原因见「日志」；目标资源库「第三资源库」里已经有 1 个，没有再收。";
     assert_eq!(
         StatusLine::project(&model),
         StatusLine::Failure(message.into())

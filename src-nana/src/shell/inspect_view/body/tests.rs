@@ -13,6 +13,11 @@ const PATH: &str = "notes/page.pdf";
 /// 预览页打开着这份 PDF（照验收场景 `live-preview` 的做法装进解析结果）。
 fn previewing(pdf: &[u8]) -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::SelectedFile);
+    // PDF 平时由电子书插件打开；这里看的是没装它时宿主自己的预览。
+    model
+        .admin
+        .plugins
+        .retain(|plugin| plugin.plugin_id != "momobako.parser.ebook");
     let repo_id = model.workspace.active_repo_id.clone().unwrap_or_default();
     model.inspect.begin_selection(PATH);
     native_preview::begin(
@@ -72,6 +77,9 @@ const TRIANGLE_OBJ: &[u8] = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
 /// 打开模型预览并装上解析结果。扩展名写进文件事实，左下角标签才有字。
 fn previewing_model(path: &str, extension: &str, bytes: &[u8]) -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::SelectedFile);
+    // 没有插件认这种格式时才用宿主自己的小读取器。
+    let plugins = &mut model.admin.plugins;
+    plugins.retain(|plugin| plugin.contributes.get("modelReader").is_none());
     let repo_id = model.workspace.active_repo_id.clone().unwrap_or_default();
     model.inspect.begin_selection(path);
     model.inspect.facts.extension = extension.to_string();
@@ -92,7 +100,7 @@ fn previewing_model(path: &str, extension: &str, bytes: &[u8]) -> ShellViewModel
     model
 }
 
-/// 有网格时左下角写出包围盒三轴尺寸；没有网格的 FBX 只留扩展名，不编尺寸。
+/// 有网格时左下角写出包围盒三轴尺寸；没有网格的 FBX 写明打不开，不编尺寸。
 #[test]
 fn model_hud_shows_the_mesh_bounding_box() {
     let harness = ShellHarness::mount(previewing_model("models/tri.obj", "obj", TRIANGLE_OBJ));
@@ -108,7 +116,12 @@ fn model_hud_shows_the_mesh_bounding_box() {
         "fbx",
         b"; FBX 7.4\nModel: \"Cube\"",
     ));
-    assert!(header.find("FBX").is_some(), "没有网格时仍写扩展名");
+    assert!(
+        header
+            .find("这里还打不开 FBX，可以用别的软件打开。")
+            .is_some(),
+        "没有网格时写明打不开"
+    );
     assert!(
         header.keyed("inspect-model-hud-size").is_none(),
         "没有网格不编尺寸"
@@ -135,7 +148,12 @@ fn model_size_label_uses_its_fill() {
         "fbx",
         b"; FBX 7.4\nModel: \"Cube\"",
     ));
-    assert!(header.find("FBX").is_some(), "没有网格时仍写扩展名");
+    assert!(
+        header
+            .find("这里还打不开 FBX，可以用别的软件打开。")
+            .is_some(),
+        "没有网格时写明打不开"
+    );
     assert!(
         header.keyed("inspect-model-hud-size").is_none(),
         "没有尺寸不画空标签"
@@ -287,23 +305,19 @@ fn office_toolbar_uses_kind_labels() {
 /// 能预览或还在读取时不画。标题和原因仍是原来的原文。
 #[test]
 fn failure_overlay_masks_with_the_page_background() {
-    let failed = ShellHarness::mount(scene("preview-audio-failed"));
-    assert!(failed.find("无法预览该音频").is_some(), "失败标题还在");
+    let mut failed = scene("preview-no-player");
+    crate::shell::preview_fixture::drawn_by_plugin(&mut failed);
+    let PreviewBody::Media(session) = &failed.inspect.body else {
+        panic!("预览不是音视频")
+    };
+    let mut session = session.clone();
+    session.status = "failed".into();
+    session.error = Some("没有原生解码器".into());
+    failed.inspect.replace_shared_media(session);
+    let failed = ShellHarness::mount(failed);
+    assert!(failed.find("无法预览该媒体").is_some(), "失败标题还在");
     assert!(failed.find("没有原生解码器").is_some(), "失败原因还在");
-    assert!(
-        failed.keyed("inspect-audio-stage").is_none(),
-        "失败时不留唱片舞台"
-    );
     assert_mask(&failed, "inspect-failed-overlay");
-
-    let retry = ShellHarness::mount(scene("online-preview-failed"));
-    assert!(retry.find("无法预览该音频").is_some());
-    assert!(
-        retry.find("网易云登录已失效，请重新登录").is_some(),
-        "来源原话还在"
-    );
-    assert!(retry.find("重试").is_some());
-    assert_mask(&retry, "inspect-failed-overlay");
 
     let page = ShellHarness::mount(previewing(TWO_PAGES));
     assert!(
@@ -312,19 +326,8 @@ fn failure_overlay_masks_with_the_page_background() {
     );
     assert_mask(&page, "inspect-native-error-overlay");
 
-    let playing = ShellHarness::mount(scene("preview-audio"));
-    assert!(
-        playing.keyed("inspect-audio-stage").is_some(),
-        "能播的音频仍是唱片舞台"
-    );
-    assert_no_mask(&playing, "音频已经画出");
-
     let image = ShellHarness::mount(scene("preview-image"));
     assert_no_mask(&image, "图片已经画出");
-
-    let preparing = ShellHarness::mount(scene("online-preview-preparing"));
-    assert!(preparing.find("准备音频").is_some(), "准备卡还在");
-    assert_no_mask(&preparing, "准备中不是失败");
 
     let mut loading = scene("preview-image");
     loading.inspect.preview_pixels = None;
@@ -417,9 +420,5 @@ fn node_style(harness: &ShellHarness, key: &str) -> nana_ui::runtime::NodeStyle 
 }
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }

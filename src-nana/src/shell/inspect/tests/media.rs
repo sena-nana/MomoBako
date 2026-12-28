@@ -32,6 +32,7 @@ fn search_route_appears_only_after_startup_with_a_repository() {
     model.reduce(ShellMessage::WorkspaceListLoaded {
         generation: 0,
         result: Ok(vec![RepositorySummary {
+            synced: false,
             repo_id: "repo".into(),
             name: "库".into(),
             path: "C:/repo".into(),
@@ -45,6 +46,7 @@ fn search_route_appears_only_after_startup_with_a_repository() {
             asset_count: 1,
             updated_at: String::new(),
             local_cache: None,
+            library: None,
             authentication: None,
         }]),
     });
@@ -56,6 +58,7 @@ fn search_route_appears_only_after_startup_with_a_repository() {
         generation: 0,
         result: Ok(RepositorySnapshot {
             repository: RepositorySummary {
+                synced: false,
                 repo_id: "repo".into(),
                 name: "库".into(),
                 path: "C:/repo".into(),
@@ -69,6 +72,7 @@ fn search_route_appears_only_after_startup_with_a_repository() {
                 asset_count: 1,
                 updated_at: String::new(),
                 local_cache: None,
+                library: None,
                 authentication: None,
             },
             folder_label: String::new(),
@@ -278,6 +282,7 @@ fn native_pages_never_reach_the_preview_texture() {
     model.reduce(ShellMessage::PreviewPixelsLoaded {
         source: source("pics/a.png"),
         pixels: Ok(PreviewPixels {
+            natural: None,
             width: 1,
             height: 1,
             rgba: vec![1, 2, 3, 4],
@@ -311,7 +316,6 @@ fn native_pages_never_reach_the_preview_texture() {
             frames: vec![page(10), page(20)],
             mesh: None,
             paged: true,
-            archive: None,
         }),
     }));
     assert!(
@@ -354,7 +358,6 @@ fn native_pages_never_reach_the_preview_texture() {
             frames: Vec::new(),
             mesh: Some(mesh),
             paged: false,
-            archive: None,
         }),
     }));
     model.reduce(ShellMessage::Inspect(InspectMessage::Orbit {
@@ -384,6 +387,7 @@ fn the_preview_texture_is_wanted_only_while_the_frame_draws_it() {
     model.reduce(ShellMessage::PreviewPixelsLoaded {
         source: source("pics/a.png"),
         pixels: Ok(PreviewPixels {
+            natural: None,
             width: 1,
             height: 1,
             rgba: vec![1, 2, 3, 4],
@@ -402,6 +406,7 @@ fn the_preview_texture_is_wanted_only_while_the_frame_draws_it() {
     model.player.still = Some(StillShow {
         path: "pics/a.png".into(),
         frame: Some(PreviewPixels {
+            natural: None,
             width: 1,
             height: 1,
             rgba: vec![9; 4],

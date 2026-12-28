@@ -1,9 +1,11 @@
 //! 预览：给每个文件算出新位置，分成会移动、冲突、缺字段和不用动。只读，不改磁盘和数据库。
 
-use super::disk::{file_stamp, folded, DiskIndex};
+use super::disk::DiskIndex;
 use super::template::{pad_number, Template};
 use super::*;
+use crate::services::repository::browser::changed_paths;
 use crate::services::repository::field_values::field_values;
+use crate::services::repository::operation::{file_stamp, folded, SOURCE_GONE, TARGET_TAKEN};
 
 /// 预览入口。
 pub(in super::super) fn preview_organize(
@@ -12,7 +14,14 @@ pub(in super::super) fn preview_organize(
 ) -> Result<OrganizePreviewResponse, String> {
     let (repo, connection) = open_organizable(state, &request.repo_id)?;
     let template = Template::parse(&request.template)?;
-    let items = preview_items(&repo, &connection, &template, &request.paths)?;
+    let kinds = AssetKinds::load(state);
+    let mut items = preview_items(&repo, &connection, &template, &request.paths, &kinds)?;
+    let changed = changed_paths(&connection, &repo.library, &request.expected)?;
+    for item in &mut items {
+        if changed.contains(&item.path) {
+            conflict(item, "这个文件已经变了，重新选一次".to_string());
+        }
+    }
     Ok(OrganizePreviewResponse {
         repo_id: request.repo_id,
         items,
@@ -31,22 +40,25 @@ pub(super) fn preview_items(
     connection: &Connection,
     template: &Template,
     paths: &[String],
+    kinds: &AssetKinds,
 ) -> Result<Vec<OrganizePreviewItem>, String> {
     let root = PathBuf::from(&repo.summary.path);
     let mut disk = DiskIndex::new(&root)?;
-    let repo_id = &repo.summary.repo_id;
+    let repo_id = &repo.library;
     let keys = template
         .fields()
         .into_iter()
         .map(|field| field_values::split_field(field).0.to_string())
         .collect::<HashSet<_>>();
-    let metadata = load_repository_metadata(connection, repo_id, Some(&keys)).map_err(db_error)?;
-    let assets = load_assets(connection, repo_id)
+    let metadata =
+        load_repository_metadata(connection, repo_id, Some(&keys), None).map_err(db_error)?;
+    let assets = load_assets(connection, repo_id, None)
         .map_err(db_error)?
         .into_iter()
         .map(|asset| (asset.path.clone(), asset))
         .collect::<HashMap<_, _>>();
 
+    let whole = WholeFolders::load(connection, repo_id, kinds).map_err(db_error)?;
     let mut seen = HashSet::new();
     let mut items = Vec::new();
     // 占着新位置的那些文件，下标和 `items` 对应。
@@ -56,7 +68,7 @@ pub(super) fn preview_items(
         if !seen.insert(path.clone()) {
             continue;
         }
-        let (item, taken_by) = preview_one(
+        let (mut item, taken_by) = preview_one(
             &root,
             &mut disk,
             template,
@@ -64,6 +76,10 @@ pub(super) fn preview_items(
             assets.get(&path),
             &metadata,
         )?;
+        // 当成一件的文件夹里的文件谁也离不开谁，挪走一个别的就用不了了。
+        if let Some(folder) = whole.holding(&path) {
+            conflict(&mut item, format!("「{folder}」是一个整体，整理不拆开它"));
+        }
         items.push(item);
         occupants.push(taken_by);
     }

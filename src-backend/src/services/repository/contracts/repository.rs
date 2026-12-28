@@ -59,6 +59,20 @@ pub struct RepositorySummary {
     pub local_cache: Option<RepositoryLocalCacheStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authentication: Option<RepositoryAuthenticationStatus>,
+    /// 是哪一个资源库，删除时原样带回来核对。文件夹里从来没有写过创建时间时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<LibraryStamp>,
+    /// 整库同步完整做完过一次，可以先显示上次的内容。没接上的、打不开的都算没有。
+    #[serde(default)]
+    pub synced: bool,
+}
+
+/// 是哪一个资源库：文件夹里写着的编号和创建时间。只用来核对，请求里认资源库还是用 `repoId`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryStamp {
+    pub library_id: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -95,6 +109,12 @@ pub struct AssetSummary {
     pub provider_item_id: Option<String>,
     pub source_payload: Option<serde_json::Value>,
     pub local_absolute_path: Option<String>,
+    /// 这个文件代表的整个文件夹；普通文件没有。
+    #[serde(default)]
+    pub work_folder: Option<WorkFolder>,
+    /// 藏在当成一件的文件夹里，看整个库时不单独列出来。
+    #[serde(default)]
+    pub within_work: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -238,9 +258,9 @@ pub struct AssetDetail {
     pub asset_kind: Option<String>,
     pub metadata: Vec<MetadataEntry>,
     pub revisions: Vec<RevisionEntry>,
-    /// 现在撤销能找到快照。
+    /// 这个窗口的上一件能撤销的事动过这个素材。
     pub can_undo: bool,
-    /// 现在重做能找到快照。
+    /// 下一件能重做的事动过这个素材。
     pub can_redo: bool,
     /// 播放或阅读到哪里了，没打开过时没有。
     pub progress: Option<AssetProgress>,
@@ -263,11 +283,20 @@ pub struct AssetGroupMember {
     pub extension: String,
     /// 在线条目，仓库里没有实体文件。
     pub is_virtual: bool,
+    pub size_bytes: u64,
     /// 组规则的 `memberTitle` 字段，没有时是去掉扩展名的文件名。
     pub title: String,
+    /// 组规则的 `memberNote` 各字段原来的值，没有值的不列。
+    pub note: Vec<(String, serde_json::Value)>,
+    /// 修改时间，代表整个文件夹时是里面最近改过的那个。
+    pub modified_at: String,
     /// 连续编号的组里这个成员的编号，不是整数时没有。
     pub number: Option<i64>,
+    /// 这个编号的量词：同一组里可能有的是「卷」有的是「话」。没有编号时没有。
+    pub unit: Option<String>,
     pub duration_ms: Option<u64>,
+    /// 缩略图的绝对路径，自定义的优先，没有时为空。
+    pub thumbnail_path: Option<String>,
     /// 播放或阅读到哪里了，没打开过时没有。
     pub progress: Option<AssetProgress>,
 }
@@ -288,6 +317,9 @@ pub struct AssetGroup {
     pub position: usize,
     /// 连续编号的组用的量词，例如「集」。
     pub unit: Option<String>,
+    /// 说有几个成员时用的词，例如「个版本」；没有声明时用 `unit`。
+    #[serde(default)]
+    pub noun: Option<String>,
     /// 最小和最大编号之间缺的号，按整个资源库算，最多 [`Self::MAX_MISSING`] 个。
     pub missing: Vec<i64>,
 }
@@ -306,6 +338,9 @@ pub struct SearchHit {
     /// 素材的主类型，含义同 `FileBrowserEntry.asset_kind`。
     pub asset_kind: Option<String>,
     pub asset_group: Option<AssetGroup>,
+    /// 这个文件代表的整个文件夹；普通文件没有。
+    #[serde(default)]
+    pub work_folder: Option<WorkFolder>,
     pub path: String,
     pub filename: String,
     pub status: String,
@@ -323,7 +358,14 @@ pub struct SearchHit {
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResponse {
-    pub query: String,
+    /// 认不出来的条件，写给用户看。
+    pub unread: Vec<String>,
+    /// 一共有几个，`results` 是其中的一段。
+    pub total: usize,
+    /// 全部结果都是同一种类型时是哪种。
+    pub kind: Option<String>,
+    /// 随机排用的种子，别的排法没有。
+    pub seed: Option<u64>,
     pub results: Vec<SearchHit>,
 }
 
@@ -407,6 +449,8 @@ pub struct RepositoryActionRunRequest {
     pub action_id: String,
     pub target_paths: Option<Vec<String>>,
     pub asset_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -3,12 +3,14 @@
   "legacyPluginIds": [
     "builtin.parser-font"
   ],
-  "name": "Font Parser",
+  "name": "字体",
   "version": "0.1.0",
   "kind": "parser",
   "category": "parser",
-  "description": "从 TTF、OTF 和 TTC 里读字族、样式、字重、文字系统、字形数、版本、厂商和授权，作为元数据候选。",
+  "description": "打开 TTF、OTF、TTC、OTC、WOFF 和 WOFF2，画样张，读字体里写着的字族、样式、字重、文字系统、收字数、版本、厂商和授权。",
   "capabilities": [
+    "font-reader",
+    "metadata-defaults",
     "parser",
     "font-metadata",
     "candidate-results"
@@ -17,11 +19,11 @@
   "sdk": "backend",
   "entry": {
     "backend": {
-      "library": "momobako_parser_font"
+      "executable": "momobako_parser_font_runner.exe"
     }
   },
   "source": "builtin",
-  "runtime": "native-dylib",
+  "runtime": "process",
   "permissions": [
     "readRepository",
     "readMetadata",
@@ -30,12 +32,32 @@
   "requires": [],
   "optional": [],
   "contributes": {
+    "fontReader": {
+      "openAction": "font.open",
+      "thumbnailAction": "font.thumbnail",
+      "extensions": [
+        "ttf",
+        "otf",
+        "ttc",
+        "otc",
+        "woff",
+        "woff2"
+      ]
+    },
+    "metadataDefaults": {
+      "action": "metadata.defaults.batch",
+      "candidateOnly": false,
+      "preserveExisting": true
+    },
     "parser": {
       "action": "metadata.candidates.batch",
       "extensions": [
         "ttf",
         "otf",
-        "ttc"
+        "ttc",
+        "otc",
+        "woff",
+        "woff2"
       ],
       "outputs": [
         "family",
@@ -45,7 +67,8 @@
         "glyphCoverage",
         "version",
         "foundry",
-        "license"
+        "license",
+        "variable"
       ],
       "candidateOnly": true
     }

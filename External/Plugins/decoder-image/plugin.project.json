@@ -1,0 +1,11 @@
+{
+  "pluginId": "momobako.decoder.image",
+  "build": {
+    "type": "cargo-process",
+    "sourceDir": "src",
+    "manifestPath": "Cargo.toml",
+    "outputDir": ".dist/decoder-image",
+    "binaryName": "momobako_decoder_image_runner",
+    "artifactPath": "momobako_decoder_image_runner.exe"
+  }
+}

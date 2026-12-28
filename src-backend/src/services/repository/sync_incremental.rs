@@ -2,24 +2,37 @@
 
 use super::*;
 
+/// 只看这些路径。`settled` 里的是刚写进来的，带着算好的哈希；和别的素材内容一样时，不再记下来问用户要不要
+/// 合成硬链接。
 pub(super) fn sync_repository_changed_paths(
     service_root: &Path,
     tx: &Transaction<'_>,
     repo: &RepositoryRecord,
     changed_paths: &std::collections::BTreeSet<String>,
+    settled: &HashMap<String, KnownContent>,
 ) -> Result<SyncResult, rusqlite::Error> {
     let repo_root = PathBuf::from(&repo.summary.path);
-    organize::settle_interrupted_steps(tx, repo).map_err(sync_sql_error)?;
+    operation::settle_interrupted_steps(tx, service_root, repo).map_err(sync_sql_error)?;
     let mut files = Vec::new();
     let mut existing_paths = std::collections::BTreeSet::new();
     let mut visited_directories = std::collections::BTreeSet::new();
     let mut existing_directory_paths = std::collections::BTreeSet::new();
     let mut missing_paths = std::collections::BTreeSet::new();
 
+    let disk = Disk::of(repo);
     for raw_path in changed_paths {
         let Ok(path) = normalize_entry_path(raw_path) else {
             continue;
         };
+        // 导入一个项目时，拷进来的每个文件都会报到这里。
+        if is_unlisted_path(&path) {
+            continue;
+        }
+        // 不分大小写的磁盘上只改了大小写：旧写法还打得开，其实已经没有了。
+        if disk.respelled(&path) {
+            missing_paths.insert(path);
+            continue;
+        }
         match stat_backend_entry(service_root, repo, &repo_root, &path) {
             Ok(entry) => match entry.kind {
                 FileSystemEntryKind::File => {
@@ -50,62 +63,51 @@ pub(super) fn sync_repository_changed_paths(
         }
     }
 
+    for file in &mut files {
+        file.trust(settled.get(&file.relative_path));
+    }
     files.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
     let found_paths = files
         .iter()
         .map(|file| file.relative_path.clone())
         .collect::<std::collections::BTreeSet<_>>();
-    let existing = load_existing_asset_records(tx, &repo.summary.repo_id)?;
-    let existing_asset_ids = existing
-        .iter()
-        .map(|(_asset_id, _path, record)| record.asset_id.clone())
-        .collect::<Vec<_>>();
-    let existing_metadata_by_asset_id = load_metadata_maps_for_assets(tx, &existing_asset_ids)?;
-    let existing_metadata_by_path = existing
-        .iter()
-        .filter_map(|(_asset_id, path, record)| {
-            existing_metadata_by_asset_id
-                .get(&record.asset_id)
-                .cloned()
-                .map(|metadata| (path.clone(), metadata))
-        })
-        .collect::<BTreeMap<_, _>>();
-    let source_metadata_keys =
-        source_metadata_mirror_keys(service_root, &repo.backend_record.plugin_id);
-    let plugin_defaults_by_path = metadata_defaults_for_files(
+    let mirror_keys = source_metadata_mirror_keys(service_root, &repo.backend_record.plugin_id);
+    let store = Within(tx);
+    let run = SyncRun::new(
         service_root,
-        &files,
-        &existing_metadata_by_path,
-        &source_metadata_keys,
-    )
-    .map_err(sync_sql_error)?;
-    let mut existing_by_path = existing
-        .into_iter()
-        .map(|(_asset_id, path, record)| (path, record))
-        .collect::<BTreeMap<_, _>>();
+        repo,
+        &store,
+        &NeverCancelled,
+        "watcher",
+        mirror_keys,
+    );
+    let mut known = run.load_known(tx)?;
+    let gone = |path: &str| {
+        let mut missing = missing_paths.iter();
+        missing.any(|missing| path_matches_changed_root(path, missing))
+    };
+    for folder in disturbed_folders(&files, &known.existing, gone) {
+        note_folder(tx, &repo.library, folder)?;
+    }
+    let is_missing =
+        |path: &str, record: &ExistingAssetRecord| record.status == "deleted" || gone(path);
+    let moves = find_moves(tx, repo, &files, &known.existing, is_missing)?;
+    let paths = files.iter().map(|file| file.relative_path.as_str());
+    let paths = paths.collect::<HashSet<_>>();
+    let mut moved = HashSet::new();
+    let mut trashed = TrashedPlaces::new(&repo.library, &repo_root);
+    for group in moves.into_groups() {
+        let existing = &mut known.existing;
+        let carried = carry_moved(tx, repo, &group, &paths, &mut trashed, existing)?;
+        moved.extend(carried);
+    }
+    drop(paths);
+    let settled = |path: &str| settled.contains_key(path);
+    run.write_changed(&mut files, &known, &moved, &HeldMoves::default(), &settled)
+        .map_err(sync_sql_error)?;
 
     let now = now_rfc3339();
-    let mut created_assets = 0_i64;
-    let mut updated_assets = 0_i64;
-    let mut deleted_assets = 0_i64;
-    let mut created_events = 0_i64;
-
-    for file in &files {
-        let apply_result = upsert_discovered_asset(
-            tx,
-            repo,
-            file,
-            existing_by_path.remove(&file.relative_path),
-            false,
-            plugin_defaults_by_path.get(&file.relative_path),
-            &source_metadata_keys,
-            &now,
-            "watcher",
-        )?;
-        created_assets += apply_result.created_assets;
-        updated_assets += apply_result.updated_assets;
-        created_events += apply_result.created_events;
-    }
+    let mut result = run.finish(files.len());
 
     for path in &missing_paths {
         if found_paths
@@ -114,33 +116,25 @@ pub(super) fn sync_repository_changed_paths(
         {
             continue;
         }
-        let deletion = mark_changed_path_assets_deleted(tx, &repo.summary, path, &now, "watcher")?;
-        deleted_assets += deletion.deleted_assets;
-        created_events += deletion.created_events;
-        delete_changed_directory_records(tx, &repo.summary.repo_id, path)?;
+        let deletion = mark_changed_path_assets_deleted(tx, repo, path, &now, "watcher")?;
+        result.deleted_assets += deletion.deleted_assets;
+        result.created_events += deletion.created_events;
+        forget_directory_tree(tx, &repo.library, path)?;
     }
 
     upsert_changed_directory_records(
         tx,
         &repo_root,
-        &repo.summary.repo_id,
+        &repo.library,
         &files,
         &existing_directory_paths,
         &missing_paths,
     )?;
 
-    let hardlink_candidates =
-        count_pending_hardlink_candidates(tx, &repo.summary.repo_id).unwrap_or(0);
-
-    Ok(SyncResult {
-        repo_id: repo.summary.repo_id.clone(),
-        scanned_files: files.len() as i64,
-        created_assets,
-        updated_assets,
-        deleted_assets,
-        created_events,
-        hardlink_candidates,
-    })
+    result.hardlink_candidates = count_pending_hardlink_candidates(tx, &repo.library).unwrap_or(0);
+    // 文件夹的增减在提交以后由监听照发一次更新，这里不另外比。
+    result.changed = true;
+    Ok(result)
 }
 
 fn path_matches_changed_root(path: &str, root: &str) -> bool {
@@ -158,7 +152,7 @@ struct AssetDeletionResult {
 
 fn active_assets_for_missing_path(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
 ) -> Result<Vec<(String, String)>, rusqlite::Error> {
     let mut stmt = tx.prepare(
@@ -176,15 +170,15 @@ fn active_assets_for_missing_path(
         return Ok(exact);
     }
 
-    let prefix = format!("{path}/%");
+    let (from, to) = folders::below(path);
     let mut stmt = tx.prepare(
         r#"
         SELECT asset_id, path
         FROM assets
-        WHERE repo_id = ?1 AND path LIKE ?2 AND status != 'deleted'
+        WHERE repo_id = ?1 AND path >= ?2 AND path < ?3 AND status != 'deleted'
         "#,
     )?;
-    let rows = stmt.query_map(params![repo_id, prefix], |row| {
+    let rows = stmt.query_map([repo_id.as_str(), &from, &to], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
     rows.collect::<Result<Vec<_>, _>>()
@@ -192,50 +186,19 @@ fn active_assets_for_missing_path(
 
 fn mark_changed_path_assets_deleted(
     tx: &Transaction<'_>,
-    repo: &RepositorySummary,
+    repo: &RepositoryRecord,
     path: &str,
     now: &str,
     event_origin: &str,
 ) -> Result<AssetDeletionResult, rusqlite::Error> {
-    let assets = active_assets_for_missing_path(tx, &repo.repo_id, path)?;
+    let assets = active_assets_for_missing_path(tx, &repo.library, path)?;
     let mut result = AssetDeletionResult::default();
     for (asset_id, asset_path) in assets {
-        tx.execute(
-            r#"
-            UPDATE assets
-            SET status = 'deleted', updated_at = ?3
-            WHERE repo_id = ?1 AND asset_id = ?2
-            "#,
-            params![repo.repo_id, asset_id, now],
-        )?;
-        mark_hardlink_member_missing(tx, &repo.repo_id, &asset_id)?;
-        insert_event(
-            tx,
-            repo,
-            &asset_id,
-            "asset.deleted",
-            &asset_path,
-            serde_json::json!({
-                "origin": event_origin
-            }),
-        )?;
+        mark_scanned_asset_missing(tx, repo, &asset_id, &asset_path, now, event_origin)?;
         result.deleted_assets += 1;
         result.created_events += 1;
     }
     Ok(result)
-}
-
-fn delete_changed_directory_records(
-    tx: &Transaction<'_>,
-    repo_id: &str,
-    path: &str,
-) -> Result<(), rusqlite::Error> {
-    let prefix = format!("{path}/%");
-    tx.execute(
-        "DELETE FROM directories WHERE repo_id = ?1 AND (path = ?2 OR path LIKE ?3)",
-        params![repo_id, path, prefix],
-    )?;
-    Ok(())
 }
 
 fn collect_directory_records_for_path(
@@ -259,17 +222,17 @@ fn collect_directory_records_for_path(
     Ok(())
 }
 
+/// 记下变化碰到的文件夹。这里只看了其中几个文件，时间只往后改；真变早了的由整库同步改。
 pub(super) fn upsert_changed_directory_records(
     tx: &Transaction<'_>,
     repo_root: &Path,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     files: &[DiscoveredFile],
     existing_directory_paths: &std::collections::BTreeSet<String>,
     missing_paths: &std::collections::BTreeSet<String>,
 ) -> Result<(), rusqlite::Error> {
     let mut directories = BTreeMap::<String, DirectoryRecord>::new();
     insert_directory_record(repo_root, "", &mut directories).map_err(sync_sql_error)?;
-    supplement_directory_records_from_files(&mut directories, files);
     for path in existing_directory_paths {
         collect_directory_records_for_path(repo_root, path, true, &mut directories)
             .map_err(sync_sql_error)?;
@@ -279,25 +242,15 @@ pub(super) fn upsert_changed_directory_records(
             .map_err(sync_sql_error)?;
     }
 
-    for directory in directory_records_from_map(directories).map_err(sync_sql_error)? {
-        tx.execute(
-            r#"
-            INSERT INTO directories (repo_id, path, parent_path, name, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5)
-            ON CONFLICT(repo_id, path)
-            DO UPDATE SET
-              parent_path = excluded.parent_path,
-              name = excluded.name,
-              updated_at = excluded.updated_at
-            "#,
-            params![
-                repo_id,
-                directory.path,
-                directory.parent_path,
-                directory.name,
-                directory.updated_at
-            ],
-        )?;
+    // 文件夹的时间看里面最晚的文件，磁盘上文件夹自己的时间写完再比。
+    supplement_directory_records_from_files(&mut directories, files);
+
+    for mut directory in directory_records_from_map(directories).map_err(sync_sql_error)? {
+        let recorded = load_directory_record(tx, repo_id, &directory.path)?;
+        if let Some(recorded) = recorded.filter(|known| known.updated_at > directory.updated_at) {
+            directory.updated_at = recorded.updated_at;
+        }
+        upsert_directory_record(tx, repo_id, &directory)?;
     }
     Ok(())
 }

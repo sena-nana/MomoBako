@@ -9,7 +9,9 @@ use crate::backend::services::repository::{
     AssetDetail, AssetSummary, FilePreviewSourceResponse, FileReadRequest,
     preview_media_type_for_extension,
 };
-use crate::shell::{InspectEffect, ShellMessage, ShellViewModel, WorkspaceRepository};
+use crate::shell::{
+    InspectEffect, PreviewPixels, ShellMessage, ShellViewModel, WorkspaceRepository,
+};
 
 use super::{ImagePreviewSource, load_image_preview};
 
@@ -44,11 +46,20 @@ impl ImagePreviewSource for Backend {
     fn read(&self, _request: FileReadRequest) -> Result<Vec<u8>, String> {
         Ok(self.bytes.clone())
     }
+
+    /// 只替 `.raw` 的解码插件答话：夹具当成它解出的图，原图报成 4000×3000。
+    fn decode(&self, request: FileReadRequest) -> Option<Result<PreviewPixels, String>> {
+        request.path.ends_with(".raw").then(|| {
+            let image = image::load_from_memory(&self.bytes).map_err(|_| "坏图".to_string())?;
+            crate::shell::plugin_preview_pixels(image, (4000, 3000))
+        })
+    }
 }
 
 fn shell() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.repositories.push(WorkspaceRepository {
+        synced: false,
         repo_id: REPO_ID.into(),
         name: "库".into(),
         path: "C:/repo".into(),
@@ -59,6 +70,7 @@ fn shell() -> ShellViewModel {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model.workspace.active_repo_id = Some(REPO_ID.into());
@@ -74,6 +86,8 @@ fn detail(path: &str) -> AssetDetail {
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: format!("asset:{path}"),
             repo_id: REPO_ID.into(),
@@ -141,6 +155,24 @@ fn a_local_png_previews_through_the_real_dispatch_path() {
         model.inspect.preview_token.as_deref(),
         Some("token:pics/cover.png")
     );
+}
+
+/// 有解码插件认的扩展名交给插件，不看媒体类型；插件说的原因照样写出来。
+#[test]
+fn a_plugin_decoded_photo_keeps_its_original_size() {
+    let load = |bytes: &[u8]| {
+        let source = Backend {
+            bytes: bytes.to_vec(),
+        };
+        match load_image_preview(&source, REPO_ID.into(), "pics/shot.raw".into()) {
+            ShellMessage::PreviewPixelsLoaded { pixels, .. } => pixels,
+            _ => panic!("交回的应该是预览像素"),
+        }
+    };
+    let pixels = load(COVER_PNG).expect("插件解得开");
+    assert_eq!((pixels.width, pixels.height), (480, 300));
+    assert_eq!(pixels.natural, Some((4000, 3000)));
+    assert_eq!(load(b"").unwrap_err(), "图片解码失败：坏图");
 }
 
 /// 扩展名大写也一样：后端按小写扩展名给类型。

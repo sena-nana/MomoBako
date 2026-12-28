@@ -9,28 +9,29 @@ use serde_json::Value;
 
 use crate::backend::services::repository::{
     EntryGroup, Facet, FacetResponse, FacetValue, FileBrowserEntry, FileBrowserSnapshot,
-    GroupFieldValue, GroupRequest, GroupResponse, GroupSelection, date_bucket,
+    GroupFieldValue, GroupRequest, GroupResponse, GroupSelection, GroupShape, GroupsSummary,
+    GroupsSummaryRequest, date_bucket,
 };
 
 use super::super::files::DisplayMode;
 use super::super::library_views::{LibraryViewEffect, LibraryViewMessage};
 use super::super::{ShellMessage, ShellViewModel};
+use super::Scene;
 use super::base_scene::{Base, REPO_ID, browser, settle, tagged_file};
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("library-albums", albums_scene(None)),
-        ("library-albums-list", {
-            let mut model = albums_scene(None);
-            model.files.display_mode = DisplayMode::List;
-            model
-        }),
-        ("library-album-open", albums_scene(Some("夜航"))),
-        ("library-timeline", timeline_scene()),
-        ("library-failed", failed_scene(albums_scene(None), true)),
-        ("library-partial", failed_scene(timeline_scene(), false)),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("library-albums", || albums_scene(None)),
+    ("library-albums-list", || {
+        let mut model = albums_scene(None);
+        model.files.display_mode = DisplayMode::List;
+        model
+    }),
+    ("library-album-open", || albums_scene(Some("夜航"))),
+    ("library-albums-chosen", chosen_scene),
+    ("library-timeline", timeline_scene),
+    ("library-failed", || failed_scene(albums_scene(None), true)),
+    ("library-partial", || failed_scene(timeline_scene(), false)),
+];
 
 /// 读取失败：`blank` 时一点内容都没有，否则是后台重读失败、原来的内容还在。
 fn failed_scene(mut model: ShellViewModel, blank: bool) -> ShellViewModel {
@@ -75,6 +76,22 @@ fn albums_scene(open: Option<&str>) -> ShellViewModel {
                 select_all: false,
             },
             None => LibraryViewMessage::SelectGroup("夜航".into()),
+        },
+    );
+    settle(&mut model);
+    model
+}
+
+/// 选着两张专辑，正要整组拿出去。
+fn chosen_scene() -> ShellViewModel {
+    let songs = music();
+    let mut model = albums_scene(None);
+    send(
+        &mut model,
+        &songs,
+        LibraryViewMessage::MoveToGroup {
+            group_id: "山谷来信".into(),
+            extend: true,
         },
     );
     settle(&mut model);
@@ -145,7 +162,7 @@ pub(in crate::shell) fn reply(
                     repo_id: REPO_ID.into(),
                     total: entries.len(),
                     facets: vec![Facet {
-                        key: "extension".into(),
+                        key: "asset.extension".into(),
                         distinct: counts.len(),
                         values: counts
                             .into_iter()
@@ -162,6 +179,13 @@ pub(in crate::shell) fn reply(
         } => LibraryViewMessage::GroupsLoaded {
             generation,
             result: Ok(groups(entries, &request)),
+        },
+        LibraryViewEffect::Summarize {
+            generation,
+            request,
+        } => LibraryViewMessage::Summarized {
+            generation,
+            result: Ok(summary(entries, &request)),
         },
         LibraryViewEffect::Entries {
             generation,
@@ -223,6 +247,26 @@ fn group_value(entry: &FileBrowserEntry, field: &str) -> Option<String> {
     }
 }
 
+fn summary(entries: &[FileBrowserEntry], request: &GroupsSummaryRequest) -> GroupsSummary {
+    let groups = &request.groups;
+    let chosen = entries.iter().filter(|entry| {
+        group_value(entry, &groups.group_by[0]).is_some_and(|id| groups.group_ids.contains(&id))
+    });
+    let shapes = chosen
+        .map(|entry| GroupShape {
+            extension: entry.extension.clone().unwrap_or_default(),
+            files: 1,
+            bytes: entry.size_bytes.unwrap_or(0).unsigned_abs(),
+            ..GroupShape::default()
+        })
+        .collect::<Vec<_>>();
+    GroupsSummary {
+        files: shapes.len(),
+        bytes: shapes.iter().map(|shape| shape.bytes).sum(),
+        shapes,
+    }
+}
+
 fn groups(entries: &[FileBrowserEntry], request: &GroupRequest) -> GroupResponse {
     let mut found = BTreeMap::<String, Vec<&FileBrowserEntry>>::new();
     let mut missing = 0;
@@ -259,6 +303,12 @@ fn groups(entries: &[FileBrowserEntry], request: &GroupRequest) -> GroupResponse
                 .subtitle
                 .iter()
                 .filter_map(|key| Some((key.clone(), field(&members, key)?)))
+                .collect(),
+            extensions: members
+                .iter()
+                .filter_map(|entry| entry.extension.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
                 .collect(),
             cover_path: members[0].path.clone(),
             cover_thumbnail_path: None,

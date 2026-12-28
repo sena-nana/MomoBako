@@ -94,7 +94,9 @@ impl ImportView {
             directory,
             reason,
             error: model.files.error.clone(),
-            enabled: reason.is_none() && !model.files.mutating,
+            enabled: reason.is_none()
+                && !model.files.mutating
+                && model.admin.file_import_busy.is_none(),
             library_path: model.admin.eagle_library_path.clone(),
             report: (page_id == TOOL_EAGLE_IMPORTER)
                 .then(|| model.admin.eagle_import.clone())
@@ -294,8 +296,7 @@ fn code(text: impl nana_ui::runtime::view::IntoProp<String>, key: String) -> Any
 /// 不能导入时返回原因。导入进行中只禁用按钮，不当成不能导入。
 pub fn import_block_reason(model: &ShellViewModel) -> Option<&'static str> {
     let ctx = FileContext::from_model(model);
-    // `can_import` 把进行中也算不能导入。这里的原因不看进行中，把进行中仍看成目标可用。
-    let mut allowed = model.files.can_import(&ctx) || model.files.mutating;
+    let mut allowed = model.files.can_collect(&ctx);
     // 四条原因看的是面板。文件快照仍是回收站、面板已经离开时，那四条都对不上，
     // 这次又不能按普通目录导入，落到「当前目标不可导入。」。进行中不改这句。
     if model.admin.active_tool_page_id.as_deref() == Some(TOOL_EAGLE_IMPORTER)

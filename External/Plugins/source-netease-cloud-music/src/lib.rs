@@ -14,7 +14,9 @@ mod util;
 use std::{fs, path::PathBuf};
 
 use momobako_mutsuki_plugin_sdk::{
-    export_mutsuki_momobako_plugin, PluginCallEnvelope, PluginRuntimeContext,
+    export_mutsuki_momobako_plugin,
+    pages::{self, Page},
+    PluginCallEnvelope, PluginRuntimeContext,
 };
 
 use crate::models::{
@@ -58,6 +60,7 @@ export_mutsuki_momobako_plugin!(
 /// 分发 ABI 调用。调用失败由宿主统一记一条 `callFailed`（方法和原因，不含载荷），这里不再重复记。
 fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String> {
     let method = request.method.clone();
+    let page = Page::of(&method, &request.payload)?;
     let runtime = runtime_context(request.runtime, request.payload.get("config"))?;
     match method.as_str() {
         "auth.createQrSession" => {
@@ -84,10 +87,13 @@ fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String>
         "filesystem.ensureAttachable" => Ok(serde_json::json!({})),
         "filesystem.prepareRepositoryRoot" => decode::<PluginPayload>(request.payload)
             .and_then(|p| prepare_repository_root(p.repo_root.as_deref())),
-        "filesystem.listFiles" => catalog::list_files(&runtime),
-        "filesystem.listTree" => catalog::list_tree(&runtime),
+        "filesystem.listFiles" => pages::answer(page, || catalog::list_files(&runtime)),
+        "filesystem.listTree" => catalog::list_tree(&runtime, page),
         "filesystem.listDirectory" => decode::<PluginPayload>(request.payload).and_then(|p| {
-            catalog::list_directory(&runtime, p.directory_path.as_deref().unwrap_or_default())
+            let directory_path = p.directory_path.as_deref().unwrap_or_default();
+            pages::answer(page, || {
+                catalog::list_directory_entries(&runtime, directory_path)
+            })
         }),
         "filesystem.listDirectoryPage" => decode::<PluginPayload>(request.payload).and_then(|p| {
             catalog::list_directory_page(

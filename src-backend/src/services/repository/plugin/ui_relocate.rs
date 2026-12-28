@@ -20,11 +20,12 @@ pub(super) fn directory_of(path: &str) -> &str {
 
 /// 移动一个文件到已有的文件夹。
 pub(super) fn move_asset(
-    state: &RepositoryState,
+    operation: &mut Operation<'_>,
     repo_id: &str,
     place: &Place,
     changes: &[PluginUiChange],
 ) -> Result<Place, String> {
+    let state = operation.state();
     let summary = current_asset(state, repo_id, place)?;
     let directory = confirmed(changes, directory_of(&summary.path))?;
     let file = summary.path.rsplit('/').next().unwrap_or(&summary.path);
@@ -33,11 +34,13 @@ pub(super) fn move_asset(
     } else {
         format!("{directory}/{file}")
     };
-    state.move_entries_cancellable(
-        FileMoveRequest {
+    browser::move_into(
+        operation,
+        &FileMoveRequest {
             repo_id: repo_id.to_string(),
             source_paths: vec![summary.path.clone()],
             parent_path: directory,
+            expected: vec![expected(&summary)],
         },
         &NeverCancelled,
     )?;
@@ -46,10 +49,11 @@ pub(super) fn move_asset(
 
 /// 一次改几个文件的名字，结果和 `items` 一一对应。名字互相占着时由批量改名排次序。
 pub(super) fn rename_assets(
-    state: &RepositoryState,
+    operation: &mut Operation<'_>,
     repo_id: &str,
     items: &[(&Place, &[PluginUiChange])],
 ) -> Vec<Result<Place, String>> {
+    let state = operation.state();
     let mut targets = BTreeSet::new();
     let planned = items
         .iter()
@@ -60,7 +64,7 @@ pub(super) fn rename_assets(
             let name = confirmed(changes, current)?;
             // 扩展名照原来的写法接回去。
             let new_name = format!("{name}{}", &filename[current.len()..]);
-            validate_new_entry_name(&new_name)?;
+            validate_listed_entry_name(&new_name)?;
             // 批量改名遇到两个文件要同一个名字会整批拒绝，这里只留先来的那个。
             let target = format!("{}/{new_name}", directory_of(&summary.path)).to_lowercase();
             if !targets.insert(target) {
@@ -83,10 +87,12 @@ pub(super) fn rename_assets(
             .map(|item| item.and_then(|_| Err("没有要改的文件".to_string())))
             .collect();
     }
-    let response = state.rename_entries(FileBatchRenameRequest {
-        repo_id: repo_id.to_string(),
-        items: requested,
-    });
+    let known = planned.iter().flatten();
+    let known = known
+        .map(|(summary, _)| expected(summary))
+        .collect::<Vec<_>>();
+    let response = browser::ensure_unchanged(state, repo_id, &known)
+        .and_then(|()| browser::rename_into(operation, &requested));
     planned
         .into_iter()
         .map(|item| {
@@ -110,6 +116,14 @@ pub(super) fn rename_assets(
         .collect()
 }
 
+/// 动手时还得是这一件。
+fn expected(summary: &AssetSummary) -> ExpectedEntry {
+    ExpectedEntry {
+        path: summary.path.clone(),
+        asset_id: summary.asset_id.clone(),
+    }
+}
+
 /// 用户确认时看到的旧值和现在一样，才交出新值。
 fn confirmed(changes: &[PluginUiChange], current: &str) -> Result<String, String> {
     let [change] = changes else {
@@ -129,9 +143,9 @@ fn current_asset(
     repo_id: &str,
     place: &Place,
 ) -> Result<AssetSummary, String> {
-    let (_, mut connection) = open_repository(state, repo_id)?;
+    let (repo, mut connection) = open_repository(state, repo_id)?;
     let tx = connection.transaction().map_err(db_error)?;
-    active_asset(&tx, repo_id, &place.asset_id)
+    active_asset(&tx, &repo.library, &place.asset_id)
         .map_err(db_error)?
         .ok_or_else(|| format!("素材已经不在资源库里：{}", place.path))
 }
@@ -143,11 +157,11 @@ fn relocated(
     previous: &str,
     path: String,
 ) -> Result<Place, String> {
-    let (_, connection) = open_repository(state, repo_id)?;
+    let (repo, connection) = open_repository(state, repo_id)?;
     let found = connection
         .query_row(
             "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'",
-            params![repo_id, path],
+            params![repo.library, path],
             |row| row.get::<_, String>(0),
         )
         .optional()

@@ -40,6 +40,27 @@ pub(super) fn canonicalize_local_path(path: &Path) -> Result<PathBuf, String> {
     Ok(strip_windows_verbatim_prefix(canonical))
 }
 
+/// 真实的位置；不在的和来源的网址原样交回。
+pub(super) fn real_path(path: &Path) -> PathBuf {
+    canonicalize_local_path(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// `inner` 是不是就是 `outer` 或者在它里面。不分大小写的系统上按那样比。
+pub(super) fn place_holds(outer: &Path, inner: &Path) -> bool {
+    let key = |path: &Path| {
+        path.components()
+            .map(|part| entry_name_key(&part.as_os_str().to_string_lossy(), NAMES_FOLD))
+            .collect::<Vec<_>>()
+    };
+    key(inner).starts_with(&key(outer))
+}
+
+/// 两个路径是不是同一个地方，按真实位置比。
+pub(super) fn same_place(one: &Path, other: &Path) -> bool {
+    let (one, other) = (real_path(one), real_path(other));
+    place_holds(&one, &other) && place_holds(&other, &one)
+}
+
 #[cfg(target_os = "windows")]
 pub(super) fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
     let value = path.to_string_lossy();
@@ -98,6 +119,7 @@ pub(super) fn normalize_relative_path(path: &str, allow_empty: bool) -> Result<S
         if is_internal_repository_dir(part) {
             return Err("internal repository directory is reserved".to_string());
         }
+        check_path_part(part)?;
         parts.push(part);
     }
 
@@ -126,7 +148,26 @@ pub(super) fn resolve_repository_relative_path(
             path.push(part);
         }
     }
+    // Windows 给长名字另起的短名（`MOMO~1`）里都有波浪号，只有它们要看真实路径。
+    if normalized.contains('~') && reaches_internal_dir(repo_root, &path) {
+        return Err("internal repository directory is reserved".to_string());
+    }
     Ok(path)
+}
+
+/// 解析链接和短名以后，`path` 是不是落在库里宿主自己的文件夹里。还不存在的部分按写的算。
+pub(super) fn reaches_internal_dir(repo_root: &Path, path: &Path) -> bool {
+    let real = |path: &Path| path.ancestors().find_map(|one| fs::canonicalize(one).ok());
+    let Some(target) = real(path) else {
+        return false;
+    };
+    let inside = match real(repo_root) {
+        Some(root) => target.strip_prefix(&root).unwrap_or(&target),
+        None => &target,
+    };
+    inside
+        .components()
+        .any(|part| is_internal_repository_dir(&part.as_os_str().to_string_lossy()))
 }
 
 pub(super) fn resolve_trash_relative_path(
@@ -168,6 +209,7 @@ pub(super) fn normalize_trash_relative_path(
         if part == ".." {
             return Err("path cannot escape trash root".to_string());
         }
+        check_path_part(part)?;
         parts.push(part);
     }
 
@@ -181,51 +223,43 @@ pub(super) fn normalize_trash_relative_path(
     }
 }
 
+/// 文件名的字节数上限。
+const LONGEST_NAME: usize = 255;
+
+/// 给要进回收站的东西定一个位置。名字后面带一段唯一标识，用过的位置永不再用：操作记录靠位置认东西，
+/// 同名文件先后删两次也不能认混。给人看的名字从清单里原来的路径取。
+///
+/// 上级照原来的摆；上级正好在另一个删掉的文件夹里面时放最外层，免得跟着它一起被放回去。
 pub(super) fn unique_trash_target_path(
     trash_root: &Path,
+    manifest: &TrashManifest,
     entry_path: &str,
 ) -> Result<PathBuf, String> {
+    let mark = format!("~{}", &operation::unique_suffix(entry_path)[..16]);
     let entry = Path::new(entry_path);
     let name = entry
         .file_name()
         .map(|value| value.to_string_lossy().to_string())
         .ok_or_else(|| format!("invalid entry path: {entry_path}"))?;
-
-    let parent_path = parent_relative_path(entry_path);
-    let target_parent = resolve_trash_relative_path(trash_root, &parent_path)?;
-    fs::create_dir_all(&target_parent).map_err(io_error)?;
-
-    let mut target = target_parent.join(&name);
-    if !target.exists() {
-        return Ok(target);
-    }
-
-    let stem = entry
-        .file_stem()
-        .map(|value| value.to_string_lossy().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| name.clone());
+    // 最后一个点后面太长、和标识一起放不下的不是真的扩展名，和名字一起截。
     let extension = entry
         .extension()
-        .map(|value| value.to_string_lossy().to_string());
-    let timestamp = trash_timestamp_suffix();
-    let mut suffix = 1;
-    while target.exists() {
-        let candidate_name = match &extension {
-            Some(extension) => format!("{stem} (deleted-{timestamp}-{suffix}).{extension}"),
-            None => format!("{stem} (deleted-{timestamp}-{suffix})"),
-        };
-        target = target_parent.join(candidate_name);
-        suffix += 1;
+        .map(|value| format!(".{}", value.to_string_lossy()))
+        .filter(|extension| mark.len() + extension.len() < LONGEST_NAME)
+        .unwrap_or_default();
+    let stem = name.strip_suffix(&extension).unwrap_or(&name);
+    let parent = parent_relative_path(entry_path);
+    let target_parent = match find_trash_manifest_entry(manifest, &parent) {
+        Some(_) => trash_root.to_path_buf(),
+        None => resolve_trash_relative_path(trash_root, &parent)?,
+    };
+    fs::create_dir_all(&target_parent).map_err(io_error)?;
+    let ending = format!("{mark}{extension}");
+    let mut kept = stem.len().min(LONGEST_NAME - ending.len());
+    while !stem.is_char_boundary(kept) {
+        kept -= 1;
     }
-    Ok(target)
-}
-
-pub(super) fn trash_timestamp_suffix() -> String {
-    now_rfc3339()
-        .replace(':', "")
-        .replace('.', "-")
-        .replace('Z', "z")
+    Ok(target_parent.join(format!("{}{ending}", &stem[..kept])))
 }
 
 pub(super) fn trash_relative_path_for_target(

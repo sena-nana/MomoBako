@@ -6,29 +6,42 @@ publish = false
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-rusqlite = { version = "0.39", features = ["bundled"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 notify = "8.2"
-tiny_http = "0.12"
+# 外部接口的小服务：只要 HTTP/1 的服务端，不带框架。
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
 image = "0.25"
+moxcms = "0.8"
+# 动图逐帧解码，版本跟着 image 用的走。
+gif = "0.14"
+png = "0.18"
+momobako-motion = { path = "../src-motion" }
+lofty = "0.22"
 ffmpeg-sidecar = "2.5.2"
 sha2 = "0.11"
+hmac = "0.13"
 sha1 = "0.10"
 hex = "0.4"
 getrandom = "0.3"
-zip = { version = "8.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 mutsuki-runtime-contracts = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
 mutsuki-plugin-api = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
 mutsuki-plugin-host = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
-tokio = { version = "1", features = ["rt", "sync"] }
+mutsuki-runtime-wire = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 toml = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
 [build-dependencies]
 
 [dev-dependencies]
-mutsuki-runtime-wire = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }

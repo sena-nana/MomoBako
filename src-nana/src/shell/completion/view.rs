@@ -1,4 +1,5 @@
-//! 「补全」的界面：来源、编号和「查找」一行，下面是候选卡片；读取本地文件、导入 JSON 和保存封面是次要动作。
+//! 「补全」的界面：查到了什么先用一句话说，点「记下来」就写；要自己按编号查、读取文件信息、保存封面和
+//! 导入 JSON 时，点「补全信息」展开。
 //!
 //! 常驻：输入框受控，值变了才写回；候选按不随勾选变的内容做键，变了的那张重建（`completion/card_view.rs`）。文件详情和预览页各建一份，读同一组信号。
 
@@ -14,7 +15,7 @@ use nana_ui_core::{ControlPadding, ControlSize, SpacingStep};
 
 use super::card::CandidateCard;
 use super::card_view::candidate_card;
-use super::{CompletionMessage, CompletionView, completion_message};
+use super::{CompletionMessage, CompletionView, FieldOffers, completion_message};
 use crate::shell::files::{BatchMessage, FilesMessage};
 use crate::shell::files_view::bind::DraftField;
 use crate::shell::files_view::style::{self, ButtonLook, Height, Inset};
@@ -39,6 +40,8 @@ pub(in crate::shell) struct CompletionSignals {
     view: Signal<CompletionView>,
     id: DraftField,
     import: DraftField,
+    /// 「补全信息」展开没有。
+    open: Signal<bool>,
 }
 
 impl CompletionSignals {
@@ -47,12 +50,28 @@ impl CompletionSignals {
         self.view.with(|view| view.shown)
     }
 
+    /// 写在字段旁边的候选；没有，或者列成卡片时是空的。
+    pub(in crate::shell) fn offers(&self) -> Option<FieldOffers> {
+        self.view.with(|view| view.offers.clone())
+    }
+
+    /// 现在能不能写字段、能不能换封面。
+    pub(in crate::shell) fn writable(&self) -> (bool, bool) {
+        self.view.with(|view| (!view.locked, !view.cover_locked))
+    }
+
+    /// 展开「补全信息」，换一个编号查。
+    pub(in crate::shell) fn open_tools(&self) {
+        self.open.set(true);
+    }
+
     pub(in crate::shell) fn new(model: &ShellViewModel) -> Self {
         let view = CompletionView::project(model);
         Self {
             id: DraftField::new(&view.id),
             import: DraftField::new(&view.import_draft),
             view: signal(view),
+            open: signal(false),
         }
     }
 
@@ -89,9 +108,17 @@ pub(super) fn bordered(mut button: Button) -> Button {
     button
 }
 
-/// 「补全」整块，上边一条细线。
-/// `ruled`：上面画一条分隔线，和前一块隔开。
-pub(in crate::shell) fn completion_section(signals: CompletionSignals, ruled: bool) -> AnyView {
+/// 「补全」整块，上面一条细线和前一块隔开。
+pub(in crate::shell) fn completion_section(signals: CompletionSignals) -> AnyView {
+    widget(style::top_rule(full(SpacingStep::Lg), SpacingStep::Xxl))
+        .visible(move || signals.shown() || signals.view.with(|view| !view.read_note.is_empty()))
+        .children((completion_found(signals), completion_tools(signals)))
+        .key("completion")
+        .into_any()
+}
+
+/// 查到了什么、写完以后的结果和出错的原因。什么都没有时不占位；候选已经写在字段旁边时不再列。
+pub(in crate::shell) fn completion_found(signals: CompletionSignals) -> AnyView {
     let view = signals.view;
     let locked = move || view.with(|view| view.locked);
     let cover_locked = move || view.with(|view| view.cover_locked);
@@ -100,7 +127,10 @@ pub(in crate::shell) fn completion_section(signals: CompletionSignals, ruled: bo
         CandidateCard::clone,
         move |card| candidate_card(card, view, locked, cover_locked),
     )
-    .visible(move || view.with(|view| !view.candidates.is_empty()));
+    .into_any();
+    let cards = widget(full(SpacingStep::Lg))
+        .visible(move || view.with(|view| !view.candidates.is_empty() && view.offers.is_none()))
+        .children(cards);
     let error = widget(style::wrapping(
         style::small_muted("").color(SemanticColorRole::Danger),
     ))
@@ -132,22 +162,47 @@ pub(in crate::shell) fn completion_section(signals: CompletionSignals, ruled: bo
             }),
         ))
         .key("completion-result");
-    let mut section = full(SpacingStep::Lg);
-    if ruled {
-        section = style::top_rule(section, SpacingStep::Xxl);
-    }
-    widget(section)
+    let idle = |view: &CompletionView| {
+        (view.candidates.is_empty() || view.offers.is_some())
+            && view.read_note.is_empty()
+            && view.error.is_empty()
+    };
+    widget(full(SpacingStep::Lg))
+        .visible(move || view.with(|view| !idle(view)))
+        .children((cards, note, error))
+        .key("completion-found")
+        .into_any()
+}
+
+/// 「补全信息」和它展开以后的几行。
+pub(in crate::shell) fn completion_tools(signals: CompletionSignals) -> AnyView {
+    let open = signals.open;
+    widget(full(SpacingStep::Lg))
         .visible(move || signals.shown())
         .children((
-            widget(style::section_title("补全")).key("completion-title"),
-            lookup_row(signals),
-            error,
-            cards,
-            more_row(signals),
-            note,
-            import_form(signals),
+            widget(style::row(SpacingStep::Xs)).children((style::text_action(
+                "completion-open",
+                move || {
+                    if open.get() {
+                        "收起补全"
+                    } else {
+                        "补全信息"
+                    }
+                    .into()
+                },
+                SemanticColorRole::Muted,
+                || Some(true),
+                move || {
+                    open.update(|open| *open = !*open);
+                    None
+                },
+            ),)),
+            widget(full(SpacingStep::Lg))
+                .visible(move || open.get())
+                .children((lookup_row(signals), more_row(signals), import_form(signals)))
+                .key("completion-tools"),
         ))
-        .key("completion")
+        .key("completion-more-box")
         .into_any()
 }
 

@@ -17,7 +17,7 @@ const NAMED_GAPS: usize = 3;
 
 /// 列表头。
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct GroupHead {
+pub(in crate::shell) struct GroupHead {
     pub label: String,
     /// 「6 轨，已听 1 轨」或「已看 3 / 6 集，缺第 5 集」。
     pub count: String,
@@ -29,7 +29,7 @@ pub(super) struct GroupHead {
 
 /// 行尾的标记。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum RowMark {
+pub(in crate::shell) enum RowMark {
     #[default]
     None,
     Finished,
@@ -39,11 +39,13 @@ pub(super) enum RowMark {
 
 /// 列表的一行：一个成员，或者一段缺号。
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct GroupRow {
+pub(in crate::shell) struct GroupRow {
     pub key: String,
     /// 缺号没有素材。
     pub asset_id: Option<String>,
     pub number: String,
+    /// 编号的量词；一组里可以既有卷又有话。
+    pub unit: Option<String>,
     pub title: String,
     /// 看到一半的百分比；没打开过、看完了和缺号没有。
     pub percent: Option<f64>,
@@ -51,11 +53,13 @@ pub(super) struct GroupRow {
     pub duration: String,
     /// 正在预览的就是这一项。
     pub current: bool,
+    /// 缩略图文件，视频页的选集用。
+    pub thumbnail: Option<String>,
 }
 
 impl GroupRow {
     /// 读屏念的一行：标题后面带上画成图标的状态。
-    pub(super) fn spoken(&self) -> String {
+    pub(in crate::shell) fn spoken(&self) -> String {
         match self.mark {
             RowMark::None => self.title.clone(),
             RowMark::Finished => format!("{}，已完成", self.title),
@@ -73,7 +77,10 @@ pub(super) struct GroupView {
 
 impl GroupView {
     pub(super) fn project(model: &ShellViewModel) -> Self {
-        let Some(members) = &model.group_list.members else {
+        // 设计稿的前几稿写在右栏里（`design_page.rs`），软件的各个版本写在正文里（`launch_page.rs`），不再列一遍。
+        let listed =
+            !crate::shell::design_page::shown(model) && !crate::shell::launch_page::shown(model);
+        let Some(members) = model.group_list.members.as_ref().filter(|_| listed) else {
             return Self::default();
         };
         let current = model.inspect.open_path().unwrap_or("");
@@ -89,6 +96,148 @@ impl GroupView {
     }
 }
 
+/// 音频作品页的曲目：有组时和同组列表一样；没有组时只有正在看的这一个文件。
+pub(in crate::shell) fn track_list(model: &ShellViewModel) -> (Option<GroupHead>, Vec<GroupRow>) {
+    if !crate::shell::work_page::shown(model) {
+        return Default::default();
+    }
+    let GroupView { head, rows } = GroupView::project(model);
+    if rows.iter().any(|row| row.current) {
+        return (head, rows);
+    }
+    let row = GroupRow {
+        key: "alone".into(),
+        asset_id: None,
+        number: String::new(),
+        unit: None,
+        title: crate::shell::inspect_view::preview_name(model),
+        percent: None,
+        mark: RowMark::None,
+        duration: String::new(),
+        current: true,
+        thumbnail: None,
+    };
+    (None, vec![row])
+}
+
+/// 视频页的选集：同组列表的头和每一行。没有组，或者正在看的不在这一组里时是空的。
+pub(in crate::shell) fn episode_list(model: &ShellViewModel) -> (Option<GroupHead>, Vec<GroupRow>) {
+    let GroupView { head, rows } = GroupView::project(model);
+    if rows.iter().any(|row| row.current) {
+        (head, rows)
+    } else {
+        Default::default()
+    }
+}
+
+/// 正在看的那一集在组里怎么叫：「第 4 集，已看 3 集」。没有连续编号的组写数量和看过多少。
+pub(in crate::shell) fn episode_line(model: &ShellViewModel) -> Option<String> {
+    let members = model.group_list.members.as_ref()?;
+    let listed = listed(members);
+    let path = model.inspect.open_path()?;
+    let current = listed.iter().find(|member| member.path == path)?;
+    let (Some(unit), Some(number)) = (&members.group.unit, current.number) else {
+        return Some(head(model, members).count);
+    };
+    let rest = match listed.iter().filter(|member| finished(member)).count() {
+        0 => format!("共 {} {unit}", listed.len()),
+        done => format!("已看 {done} {unit}"),
+    };
+    Some(format!("第 {number} {unit}，{rest}"))
+}
+
+/// 正在看的这一本在一套里叫什么：「第 2 卷」，和下面一行。没有编号时没有。
+///
+/// 下面一行先写它自己的标题（只是文件名时不写），再写读过几本：只读完一本时说是哪一本。
+pub(in crate::shell) fn volume_heading(model: &ShellViewModel) -> Option<(String, String)> {
+    let members = model.group_list.members.as_ref()?;
+    let listed = listed(members);
+    let path = model.inspect.open_path()?;
+    let current = listed.iter().find(|member| member.path == path)?;
+    let name = |member: &AssetGroupMember| Some((member.number?, member.unit.clone()?));
+    let (number, unit) = name(current)?;
+    let done = listed
+        .iter()
+        .filter(|member| finished(member))
+        .collect::<Vec<_>>();
+    let read = match done.as_slice() {
+        [] => format!("共 {}", total(&listed)),
+        [only] => match name(only) {
+            Some((number, unit)) => format!("第 {number} {unit}已读完"),
+            None => "已读完 1 本".into(),
+        },
+        many => format!(
+            "已读 {}",
+            total(&many.iter().map(|one| **one).collect::<Vec<_>>())
+        ),
+    };
+    let stem = path.rsplit('/').next().unwrap_or(path);
+    let stem = stem.rsplit_once('.').map_or(stem, |(stem, _)| stem);
+    let title = current.title.trim();
+    let line = if title.is_empty() || title == stem {
+        read
+    } else {
+        format!("{title}，{read}")
+    };
+    Some((format!("第 {number} {unit}"), line))
+}
+
+/// 「5 卷」；量词不止一种时各写各的：「3 卷 12 话」。
+fn total(members: &[&AssetGroupMember]) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for member in members {
+        let unit = member.unit.as_deref().unwrap_or("本");
+        match counts.iter_mut().find(|(known, _)| *known == unit) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((unit, 1)),
+        }
+    }
+    let words = counts.iter().map(|(unit, count)| format!("{count} {unit}"));
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// 一套有几本：「卷数」和「5」。量词不止一种时没有。
+pub(in crate::shell) fn tally(model: &ShellViewModel) -> Option<(String, String)> {
+    let members = model.group_list.members.as_ref()?;
+    let unit = members.group.unit.as_deref()?;
+    Some((format!("{unit}数"), listed(members).len().to_string()))
+}
+
+/// 正在看的这一本后面（`step` 为正）或前面那一本：素材编号和路径。
+pub(in crate::shell) fn beside(model: &ShellViewModel, path: &str, step: i32) -> Option<Beside> {
+    let members = model.group_list.members.as_ref()?;
+    let listed = listed(members);
+    let at = listed.iter().position(|member| member.path == path)?;
+    let at = usize::try_from(i64::try_from(at).ok()? + i64::from(step)).ok()?;
+    let member = listed.get(at)?;
+    Some(Beside {
+        asset_id: member.asset_id.clone(),
+        path: member.path.clone(),
+        extension: member.extension.clone(),
+        name: match (member.number, &member.unit) {
+            (Some(number), Some(unit)) => format!("第 {number} {unit}"),
+            _ => member.title.clone(),
+        },
+        thumbnail: member.thumbnail_path.clone(),
+    })
+}
+
+/// 同一组里相邻的一本。
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::shell) struct Beside {
+    pub asset_id: String,
+    pub path: String,
+    pub extension: String,
+    /// 「第 3 卷」，没有编号时是标题。
+    pub name: String,
+    pub thumbnail: Option<String>,
+}
+
+/// 选集用的量词；没有声明时没有。
+pub(in crate::shell) fn unit(model: &ShellViewModel) -> Option<&str> {
+    model.group_list.members.as_ref()?.group.unit.as_deref()
+}
+
 /// 预览框该多高：没有同组列表时占满（`None`），有列表时声音和画面各有固定高度，文档和图片仍尽量占满。
 pub(in crate::shell) fn media_height(model: &ShellViewModel) -> Option<f32> {
     model.group_list.members.as_ref()?;
@@ -101,11 +250,12 @@ pub(in crate::shell) fn media_height(model: &ShellViewModel) -> Option<f32> {
 }
 
 /// 列出来的成员：组里有声音或画面时只列它们，同一作品里的歌词、封面和说明书不算一轨；都不能播放时全列。
+/// 手动合成的组本来就什么都能放，全列。
 pub(super) fn listed(members: &AssetGroupMembers) -> Vec<&AssetGroupMember> {
     let playable =
         |member: &&AssetGroupMember| ContinueKind::of(&member.extension) != ContinueKind::Book;
     let tracks = members.members.iter().filter(playable).collect::<Vec<_>>();
-    if tracks.is_empty() {
+    if tracks.is_empty() || crate::shell::files::is_manual_key(&members.group.key) {
         members.members.iter().collect()
     } else {
         tracks
@@ -235,6 +385,7 @@ fn gap_row(from: i64, to: i64, unit: &str) -> GroupRow {
         key: format!("gap-{from}"),
         asset_id: None,
         number: from.to_string(),
+        unit: Some(unit.into()),
         title: if from == to {
             format!("缺这一{unit}")
         } else {
@@ -244,6 +395,7 @@ fn gap_row(from: i64, to: i64, unit: &str) -> GroupRow {
         mark: RowMark::None,
         duration: String::new(),
         current: false,
+        thumbnail: None,
     }
 }
 
@@ -260,6 +412,7 @@ fn member_row(
         number: member
             .number
             .map_or_else(|| (index + 1).to_string(), |number| number.to_string()),
+        unit: member.number.and(member.unit.clone()),
         title: member.title.clone(),
         percent: progress
             .filter(|progress| progress.status == IN_PROGRESS)
@@ -277,5 +430,6 @@ fn member_row(
             .map(|ms| field_text("durationMs", &ms.into()))
             .unwrap_or_default(),
         current: member.path == current,
+        thumbnail: member.thumbnail_path.clone(),
     }
 }

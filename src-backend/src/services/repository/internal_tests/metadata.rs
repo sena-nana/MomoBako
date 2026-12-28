@@ -1,9 +1,10 @@
 //! 撤销重做、插件元数据默认值与同步时色板、哈希提取的测试。
 
+use super::operation::{redo, undo};
 use super::*;
 
 #[test]
-fn undo_and_redo_follow_revision_cursor_without_replaying_action_rows() {
+fn undo_and_redo_do_not_replay_their_own_revisions() {
     let (state, root, repo_root, _thumbnail_root) = create_test_state("revision-cursor");
     fs::write(repo_root.join("note.txt"), "hello").expect("test file should be written");
     let repo_id = create_repository_for_path(&state, &repo_root);
@@ -40,43 +41,17 @@ fn undo_and_redo_follow_revision_cursor_without_replaying_action_rows() {
         Some(&serde_json::json!(2))
     );
 
-    let undone = state
-        .undo_last_revision(RevisionActionRequest {
-            repo_id: repo_id.clone(),
-            asset_id: asset_id.clone(),
-        })
-        .expect("undo should restore the first value");
-    assert_eq!(
-        undone
-            .asset
-            .metadata
-            .iter()
-            .find(|entry| entry.key == "rating")
-            .map(|entry| &entry.value),
-        Some(&serde_json::json!(1))
-    );
-
-    let redone = state
-        .redo_last_revision(RevisionActionRequest {
-            repo_id: repo_id.clone(),
-            asset_id: asset_id.clone(),
-        })
-        .expect("redo should restore the second value");
-    assert_eq!(
-        redone
-            .asset
-            .metadata
-            .iter()
-            .find(|entry| entry.key == "rating")
-            .map(|entry| &entry.value),
-        Some(&serde_json::json!(2))
-    );
-    assert!(state
-        .redo_last_revision(RevisionActionRequest {
-            repo_id: repo_id.clone(),
-            asset_id: asset_id.clone(),
-        })
-        .is_err());
+    let shown = || {
+        let detail = state
+            .load_asset_detail(&repo_id, &asset_id)
+            .expect("asset detail should load");
+        rating(&detail)
+    };
+    undo(&state, &repo_id);
+    assert_eq!(shown(), Some(1));
+    redo(&state, &repo_id);
+    assert_eq!(shown(), Some(2));
+    assert!(redo(&state, &repo_id).operation.is_none());
 
     drop(state);
     fs::remove_dir_all(root).expect("test root should be removed");
@@ -92,11 +67,7 @@ fn plugin_metadata_defaults_preserve_existing_values() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let mut connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let tx = connection
         .transaction()
@@ -104,11 +75,11 @@ fn plugin_metadata_defaults_preserve_existing_values() {
     let asset_id = tx
         .query_row(
             "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = 'note.txt'",
-            [&repo_id],
+            [&library_of(&state, &repo_id)],
             |row| row.get::<_, String>(0),
         )
         .expect("asset should exist");
-    upsert_metadata_value(&tx, &asset_id, "title", &serde_json::json!("User Title"))
+    put_test_metadata(&tx, &asset_id, "title", &serde_json::json!("User Title"))
         .expect("existing title should update");
     let plugin_defaults = BTreeMap::from([
         ("title".to_string(), serde_json::json!("Plugin Title")),
@@ -117,6 +88,7 @@ fn plugin_metadata_defaults_preserve_existing_values() {
             serde_json::json!("Plugin Value"),
         ),
     ]);
+    let plugin_defaults = defaults_by("parser", plugin_defaults);
     ensure_default_metadata(
         &tx,
         &asset_id,
@@ -153,11 +125,7 @@ fn plugin_metadata_defaults_preserve_existing_values() {
         .load_repository_record(&repo_id)
         .expect("repository record should reload");
     let mut second_connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should reopen");
     let tx = second_connection
         .transaction()
@@ -165,7 +133,7 @@ fn plugin_metadata_defaults_preserve_existing_values() {
     let second_asset_id = tx
         .query_row(
             "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = 'second.txt'",
-            [&repo_id],
+            [&library_of(&state, &repo_id)],
             |row| row.get::<_, String>(0),
         )
         .expect("second asset should exist");
@@ -181,13 +149,14 @@ fn plugin_metadata_defaults_preserve_existing_values() {
         Some(&plugin_defaults),
         true,
     )
-    .expect("new asset plugin defaults should merge without replacing host defaults");
+    .expect("new asset plugin defaults should merge");
     tx.commit()
         .expect("second metadata transaction should commit");
     let second_metadata = metadata_for_asset_path(&state, &repo_id, "second.txt");
     assert_eq!(
         second_metadata.get("title"),
-        Some(&serde_json::json!("second.txt"))
+        Some(&serde_json::json!("Plugin Title")),
+        "标题还是入库时种下的文件名，算空着"
     );
     assert_eq!(
         second_metadata.get("pluginDefault"),
@@ -291,20 +260,14 @@ fn sync_repository_stores_real_content_hash_and_candidates() {
         .expect("sync should complete");
     assert_eq!(result.hardlink_candidates, 1);
 
+    let repo = state.load_repository_record(&repo_id).unwrap();
     let connection = state
-        .open_repository_connection(
-            &repo_id,
-            &repo_root.to_string_lossy(),
-            &RepositoryBackendRecord {
-                plugin_id: LOCAL_FILESYSTEM_PLUGIN_ID.to_string(),
-                config: serde_json::json!({}),
-            },
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let hash: String = connection
         .query_row(
             "SELECT hash FROM assets WHERE repo_id = ?1 AND path = 'source.txt'",
-            [repo_id.as_str()],
+            [&library_of(&state, &repo_id)],
             |row| row.get(0),
         )
         .expect("hash should load");
@@ -346,29 +309,21 @@ fn rating(detail: &AssetDetail) -> Option<i64> {
         .and_then(|entry| entry.value.as_i64())
 }
 
-fn revision_request(repo_id: &str, asset_id: &str) -> RevisionActionRequest {
-    RevisionActionRequest {
-        repo_id: repo_id.to_string(),
-        asset_id: asset_id.to_string(),
-    }
-}
-
 #[test]
-fn redo_walks_back_every_undone_revision_of_the_same_branch() {
+fn redo_walks_back_every_undone_edit() {
     let (state, root, repo_root, _thumbnail_root) = create_test_state("revision-redo-chain");
     fs::write(repo_root.join("note.txt"), "hello").expect("test file should be written");
     let repo_id = create_repository_for_path(&state, &repo_root);
     let asset_id = asset_id_for_test_path(&state, &repo_id, "note.txt");
-    let undo = || {
-        state
-            .undo_last_revision(revision_request(&repo_id, &asset_id))
-            .map(|response| response.asset)
+    let after = |outcome: OperationOutcome| {
+        outcome.operation.map(|_| {
+            state
+                .load_asset_detail(&repo_id, &asset_id)
+                .expect("asset detail should load")
+        })
     };
-    let redo = || {
-        state
-            .redo_last_revision(revision_request(&repo_id, &asset_id))
-            .map(|response| response.asset)
-    };
+    let undo = || after(undo(&state, &repo_id));
+    let redo = || after(redo(&state, &repo_id));
 
     // 1 → 2 → 1 → 3：第二次回到 1，按内容找下一步会认错分支。
     for value in [1, 2, 1, 3] {
@@ -379,14 +334,14 @@ fn redo_walks_back_every_undone_revision_of_the_same_branch() {
     for expected in [Some(1), Some(2), Some(1), Some(0)] {
         assert_eq!(rating(&undo().expect("undo should succeed")), expected);
     }
-    assert!(undo().is_err(), "没有更早的快照");
+    assert!(undo().is_none(), "没有更早的了");
     for expected in [1, 2, 1, 3] {
         assert_eq!(
             rating(&redo().expect("redo should succeed")),
             Some(expected)
         );
     }
-    assert!(redo().is_err(), "已经回到最新一次修订");
+    assert!(redo().is_none(), "已经回到最新的样子");
 
     // 撤销以后改成别的值：旧分支不再能重做，来回一遍仍走新分支。
     undo().expect("undo should succeed");
@@ -413,16 +368,12 @@ fn undo_stops_at_the_import_seed() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     connection
         .execute(
             "INSERT INTO revisions (revision_id, repo_id, asset_id, timestamp, operation, before_json, after_json, source) VALUES ('seed', ?1, ?2, '2026-01-01T00:00:00Z', 'metadata.seeded', '{}', '{\"rating\":4}', 'eagle')",
-            rusqlite::params![repo_id, asset_id],
+            rusqlite::params![library_of(&state, &repo_id), asset_id],
         )
         .expect("seed revision should be written");
     drop(connection);
@@ -431,9 +382,7 @@ fn undo_stops_at_the_import_seed() {
         .load_asset_detail(&repo_id, &asset_id)
         .expect("asset detail should load");
     assert!(!detail.can_undo, "初始快照不能撤销");
-    assert!(state
-        .undo_last_revision(revision_request(&repo_id, &asset_id))
-        .is_err());
+    assert!(undo(&state, &repo_id).operation.is_none());
 
     drop(state);
     fs::remove_dir_all(root).expect("test root should be removed");

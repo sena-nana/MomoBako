@@ -4,10 +4,9 @@ use serde_json::json;
 
 use super::*;
 use crate::backend::services::repository::{
-    AssetDetail, AssetGroup, AssetSummary, SmartFolderFilter,
+    AssetDetail, AssetGroup, AssetSummary, Condition, EntryQuery,
 };
 use crate::shell::files::VirtualQuery;
-use crate::shell::inspect::search::FilterList;
 use crate::shell::plugin_ui::tests::bundled;
 use crate::shell::plugin_ui::{PluginUis, UiPlace};
 use crate::shell::sidebar::{SidebarEffect, SmartFolderResult};
@@ -22,11 +21,7 @@ const WATCHING: &str = "momobako.library.anime/anime-watching";
 
 /// 文件页，番剧插件已经装好。
 fn model() -> ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files-plain")
-        .expect("文件页场景")
-        .1;
+    let mut model = crate::shell::acceptance_scene("live-files-plain");
     let (manifest, bundle) = bundled("library-anime");
     let plugins = std::slice::from_ref(&manifest);
     model.admin.plugin_uis = PluginUis::load(&[bundle], plugins, &PluginUis::default());
@@ -46,6 +41,7 @@ fn episodes(model: &ShellViewModel) -> Vec<FileRow> {
             asset_id: Some(format!("{title}{number}")),
             asset_kind: Some("anime".into()),
             asset_group: Some(AssetGroup {
+                noun: None,
                 key: title.into(),
                 label: "系列".into(),
                 title: title.into(),
@@ -72,41 +68,41 @@ fn episodes(model: &ShellViewModel) -> Vec<FileRow> {
 }
 
 fn toggle_kind(kind: &str) -> ShellMessage {
-    ShellMessage::Inspect(InspectMessage::ToggleFilter {
-        key: FilterList::Kinds,
+    ShellMessage::Inspect(InspectMessage::ToggleValue {
+        field: "asset.kind".into(),
         value: kind.into(),
     })
 }
 
 /// 排下的按条件查询。
-fn queried(model: &mut ShellViewModel) -> Option<String> {
+fn queried(model: &mut ShellViewModel) -> Option<(u64, String)> {
     let effects = model.sidebar.take_effects();
     effects.into_iter().rev().find_map(|effect| match effect {
-        SidebarEffect::QueryFilter { view_id, .. } => Some(view_id),
+        SidebarEffect::QueryFilter { view_id, seq, .. } => Some((seq, view_id)),
         _ => None,
     })
 }
 
-fn answer(id: String, rows: Vec<FileRow>, filter: SmartFolderFilter) -> ShellMessage {
+fn answer((seq, id): (u64, String), rows: Vec<FileRow>, query: EntryQuery) -> ShellMessage {
     ShellMessage::Sidebar(SidebarMessage::SidebarSmartFolderQueried {
         repo_id: REPO.into(),
         smart_folder_id: id,
+        seq,
         result: Ok(SmartFolderResult {
             name: String::new(),
-            filter,
-            query: VirtualQuery {
+            query,
+            unread: Vec::new(),
+            found: VirtualQuery {
                 count: rows.len(),
                 rows,
+                ..VirtualQuery::default()
             },
         }),
     })
 }
 
-fn only_anime() -> SmartFolderFilter {
-    SmartFolderFilter {
-        asset_kinds: Some(vec!["anime".into()]),
-        ..SmartFolderFilter::default()
-    }
+fn only_anime() -> EntryQuery {
+    EntryQuery::of(Condition::field("asset.kind", "is", vec!["anime"]))
 }
 
 /// 筛到番剧，查询已经回来。
@@ -140,9 +136,8 @@ fn filtering_to_one_kind_shows_the_grid_and_its_views() {
     let mut harness = filtered();
     let model = &harness.model;
     assert_eq!(model.workspace.panel, WorkspacePanel::SmartFolder);
-    assert_eq!(model.sidebar.smart_title(), "全部");
+    assert_eq!(model.smart_view_title(), "番剧");
     assert_eq!(filter_subline(model), "2 个系列");
-    assert_eq!(filter_kinds(model), [("anime".into(), "番剧".into())]);
     let menu = ViewMenu::of(model);
     let labels = menu.items.iter().map(|item| item.label.as_str());
     assert_eq!(
@@ -157,14 +152,9 @@ fn filtering_to_one_kind_shows_the_grid_and_its_views() {
         .expect("视图的条件");
     assert_eq!(query["count"], 3);
     assert_eq!(query["groups"], 2);
-    assert_eq!(query["filter"]["assetKinds"], json!(["anime"]));
+    assert!(query["query"].to_string().contains(r#""value":["anime"]"#));
     assert!(harness.find("缺第 2 集").is_some(), "成组卡片写缺哪一集");
-    assert!(harness.find("类型：番剧").is_some());
-    let status = harness.nodes().into_iter().find_map(|node| {
-        let bounds = node.bounds;
-        (node.label.as_deref() == Some("共 3 项")).then_some(bounds.y + bounds.height)
-    });
-    assert!(status.expect("状态条") <= 800.0, "视图把状态条挤出了窗口");
+    assert!(harness.find("去掉 番剧").is_some(), "条件在搜索框里");
     harness.assert_same_as_fresh_mount();
 
     harness.apply(toggle_kind("anime"));
@@ -225,14 +215,13 @@ fn a_smart_folder_with_one_kind_uses_its_views_too() {
         model.workspace.panel = WorkspacePanel::SmartFolder;
         model.sidebar.active_smart_folder_id = Some("s".into());
         let rows = episodes(model);
-        model.reduce(answer("s".into(), rows, filter));
+        let asked = (model.sidebar.query_seq(), "s".into());
+        model.reduce(answer(asked, rows, filter));
         current(model)
     };
     assert_eq!(open(&mut model, only_anime()).as_deref(), Some(SERIES));
-    let either = SmartFolderFilter {
-        match_mode: Some("or".into()),
-        ..only_anime()
-    };
+    let red = Condition::field("media.color", "near", vec!["红色"]);
+    let either = EntryQuery::of(Condition::any([only_anime().condition, red]));
     assert_eq!(open(&mut model, either), None);
 }
 
@@ -261,6 +250,8 @@ fn selected(open: bool) -> ShellViewModel {
         progress: None,
         asset_kind: row.asset_kind.clone(),
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             asset_id: row.asset_id.clone().unwrap_or_default(),
             repo_id: REPO.into(),
             path,
@@ -334,6 +325,7 @@ fn a_failed_query_is_not_shown_as_an_empty_one() {
         SidebarMessage::SidebarSmartFolderQueried {
             repo_id: REPO.into(),
             smart_folder_id: id,
+            seq: model.sidebar.query_seq(),
             result: Err("磁盘忙".into()),
         },
     ));

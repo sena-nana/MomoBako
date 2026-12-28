@@ -50,7 +50,7 @@ impl RenameView {
         Some(Self {
             summary: match (problems, changed) {
                 (0, 0) => "名称没有变化".into(),
-                (0, _) => format!("将重命名 {changed} 个文件，扩展名不变"),
+                (0, _) => format!("将给 {changed} 个文件改名，扩展名不变"),
                 _ => format!("{problems} 个名称不能用"),
             },
             error: files.rename_batch.error.clone(),
@@ -171,7 +171,7 @@ pub(in crate::shell) fn rename_dialog(model: &ShellViewModel) -> Option<AnyView>
     let buttons = vec![
         action("取消", ButtonKind::Ghost, busy, "rename-cancel", close),
         action(
-            move || if busy() { "处理中..." } else { "重命名" }.to_string(),
+            move || if busy() { "处理中..." } else { "改名" }.to_string(),
             ButtonKind::Primary,
             move || view.with(|view| !view.ready),
             "rename-submit",
@@ -179,7 +179,7 @@ pub(in crate::shell) fn rename_dialog(model: &ShellViewModel) -> Option<AnyView>
         ),
     ];
     Some(
-        DialogFrame::new("rename-batch-dialog", || "批量重命名".to_string(), close)
+        DialogFrame::new("rename-batch-dialog", || "批量改名".to_string(), close)
             .size(SIZE)
             .title_icon(PENCIL)
             .busy(busy)

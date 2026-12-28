@@ -3,7 +3,7 @@
 use super::*;
 use crate::services::repository::test_support::install_library_kind_plugin;
 
-fn set_metadata(connection: &Connection, repo_id: &str, path: &str, key: &str, value: &str) {
+fn set_metadata(connection: &Connection, repo_id: &LibraryKey, path: &str, key: &str, value: &str) {
     let changed = connection
         .execute(
             r#"
@@ -34,12 +34,9 @@ fn browse(state: &RepositoryState, repo_id: &str) -> BTreeMap<String, Option<Str
         .collect()
 }
 
-fn search(state: &RepositoryState, repo_id: &str, filter: serde_json::Value) -> Vec<String> {
-    let mut request = serde_json::json!({ "query": "", "repoId": repo_id });
-    request
-        .as_object_mut()
-        .unwrap()
-        .extend(filter.as_object().unwrap().clone());
+fn search(state: &RepositoryState, repo_id: &str, condition: serde_json::Value) -> Vec<String> {
+    let request =
+        serde_json::json!({ "repoId": repo_id, "query": { "version": 2, "where": condition } });
     let mut paths = state
         .search_assets(serde_json::from_value(request).expect("request should parse"))
         .expect("search should complete")
@@ -81,15 +78,11 @@ fn mixed_folder_gets_a_kind_per_asset_and_filters_by_it() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     set_metadata(
         &connection,
-        &repo_id,
+        &library_of(&state, &repo_id),
         "episode.mkv",
         "episodeNumber",
         "\"1\"",
@@ -104,17 +97,19 @@ fn mixed_folder_gets_a_kind_per_asset_and_filters_by_it() {
 
     let by = |filter| search(&state, &repo_id, filter);
     assert_eq!(
-        by(serde_json::json!({ "assetKinds": ["image", "anime"] })),
+        by(serde_json::json!({ "field": "asset.kind", "op": "is", "value": ["image", "anime"] })),
         ["cover.png", "episode.mkv"]
     );
     assert_eq!(
-        by(serde_json::json!({ "excludeAssetKinds": ["video"] })),
+        by(
+            serde_json::json!({ "none": [{ "field": "asset.kind", "op": "is", "value": "video" }] })
+        ),
         ["cover.png", "episode.mkv", "notes.txt"]
     );
     assert_eq!(
-        by(serde_json::json!({ "assetKinds": [" "] })),
+        by(serde_json::json!({ "all": [] })),
         Vec::<String>::new(),
-        "只有空项等于没有条件，空搜索不返回全部"
+        "没有条件的搜索不返回全部"
     );
 
     state
@@ -123,36 +118,33 @@ fn mixed_folder_gets_a_kind_per_asset_and_filters_by_it() {
             smart_folder_id: Some("smart-anime".to_string()),
             parent_id: None,
             name: "Anime".to_string(),
-            filter: SmartFolderFilter {
-                asset_kinds: Some(vec!["anime".to_string()]),
-                ..SmartFolderFilter::default()
-            },
+            query: EntryQuery::of(Condition::field("asset.kind", "is", "anime")),
+            inherits: true,
         })
         .expect("smart folder should be created");
-    let results = state
-        .query_smart_folder(&repo_id, "smart-anime")
+    let list = state
+        .list_smart_folder(&repo_id, "smart-anime", None)
         .expect("smart folder should query")
-        .results;
+        .list;
+    let results = read_list(&state, &repo_id, &list);
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].asset_kind.as_deref(), Some("anime"));
 
     let queried = state
-        .query_entries(
+        .list_entries(
             &repo_id,
-            SmartFolderFilter {
-                asset_kinds: Some(vec![" anime ".to_string()]),
-                ..SmartFolderFilter::default()
-            },
+            EntryQuery::of(Condition::field("asset.kind", "is", "anime")),
+            None,
         )
         .expect("unsaved filter should query");
-    assert_eq!(queried.results[0].path, "episode.mkv");
-    assert_eq!(queried.results.len(), 1);
-    assert_eq!(queried.filter.asset_kinds, Some(vec!["anime".to_string()]));
+    assert_eq!(queried.list.rows[0].path, "episode.mkv");
+    assert_eq!(queried.list.total, 1);
+    assert!(queried.unread.is_empty());
 
     // 用户写明的类型优先于规则，下一次读取就生效。
     set_metadata(
         &connection,
-        &repo_id,
+        &library_of(&state, &repo_id),
         "notes.txt",
         "libraryKind",
         "\"image\"",
@@ -194,11 +186,7 @@ fn album_count_covers_the_whole_directory_when_paged() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     for (path, track) in [
         ("Mix/1.mp3", "3"),
@@ -206,8 +194,20 @@ fn album_count_covers_the_whole_directory_when_paged() {
         ("Mix/3.mp3", "1"),
         ("Mix/Other/4.mp3", "4"),
     ] {
-        set_metadata(&connection, &repo_id, path, "album", "\"Night\"");
-        set_metadata(&connection, &repo_id, path, "trackNumber", track);
+        set_metadata(
+            &connection,
+            &library_of(&state, &repo_id),
+            path,
+            "album",
+            "\"Night\"",
+        );
+        set_metadata(
+            &connection,
+            &library_of(&state, &repo_id),
+            path,
+            "trackNumber",
+            track,
+        );
     }
     let page = |offset, limit| {
         state
@@ -273,34 +273,33 @@ fn gaps_are_counted_over_the_whole_library() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     for path in files {
         let number = &path[path.len() - 5..path.len() - 4];
-        set_metadata(&connection, &repo_id, path, "title", "\"A\"");
-        set_metadata(&connection, &repo_id, path, "episodeNumber", number);
+        set_metadata(
+            &connection,
+            &library_of(&state, &repo_id),
+            path,
+            "title",
+            "\"A\"",
+        );
+        set_metadata(
+            &connection,
+            &library_of(&state, &repo_id),
+            path,
+            "episodeNumber",
+            number,
+        );
     }
     let gaps = |entries: Vec<FileBrowserEntry>| {
         let group = entries.iter().find_map(|entry| entry.asset_group.clone());
         let group = group.expect("episodes should be grouped");
         (group.count, group.missing)
     };
-    let filter = SmartFolderFilter {
-        formats: Some(vec!["mkv".to_string()]),
-        ..SmartFolderFilter::default()
-    };
-    let narrowed = state
-        .query_entries(&repo_id, filter)
-        .expect("filter should query");
-    assert_eq!(
-        gaps(narrowed.results),
-        (4, vec![5]),
-        "总数按列表，缺号按全库"
-    );
+    let query = EntryQuery::of(Condition::field("asset.extension", "is", "mkv"));
+    let narrowed = listed_entries(&state, &repo_id, query);
+    assert_eq!(gaps(narrowed), (4, vec![5]), "总数按列表，缺号按全库");
 
     let directory = |limit| {
         state
@@ -374,7 +373,8 @@ fn group_members_follow_natural_order_with_titles_and_progress() {
             "match": [{ "extensions": ["mp3"] }],
             "group": {
                 "label": "作品", "by": ["workId"], "title": "workTitle",
-                "memberTitle": "trackTitle", "order": ["trackPath"]
+                "memberTitle": "trackTitle", "order": ["trackPath"],
+                "memberNote": ["durationMs", "bitrate"], "noun": "轨"
             }
         }),
     );
@@ -382,27 +382,47 @@ fn group_members_follow_natural_order_with_titles_and_progress() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     for path in files {
         set_metadata(
             &connection,
-            &repo_id,
+            &library_of(&state, &repo_id),
             path,
             "trackPath",
             &format!("\"{path}\""),
         );
     }
     for path in ["RJ1/10.mp3", "RJ1/2.mp3", "RJ1/1.mp3"] {
-        set_metadata(&connection, &repo_id, path, "workId", "\"RJ1\"");
+        set_metadata(
+            &connection,
+            &library_of(&state, &repo_id),
+            path,
+            "workId",
+            "\"RJ1\"",
+        );
     }
-    set_metadata(&connection, &repo_id, "alone.mp3", "workId", "\"RJ2\"");
-    set_metadata(&connection, &repo_id, "RJ1/2.mp3", "trackTitle", "\"雨声\"");
-    set_metadata(&connection, &repo_id, "RJ1/2.mp3", "durationMs", "90000");
+    set_metadata(
+        &connection,
+        &library_of(&state, &repo_id),
+        "alone.mp3",
+        "workId",
+        "\"RJ2\"",
+    );
+    set_metadata(
+        &connection,
+        &library_of(&state, &repo_id),
+        "RJ1/2.mp3",
+        "trackTitle",
+        "\"雨声\"",
+    );
+    set_metadata(
+        &connection,
+        &library_of(&state, &repo_id),
+        "RJ1/2.mp3",
+        "durationMs",
+        "90000",
+    );
     let id_of = |path: &str| {
         connection
             .query_row(
@@ -429,6 +449,16 @@ fn group_members_follow_natural_order_with_titles_and_progress() {
             .expect("members should load")
     };
 
+    let picture = root.join("cover.png");
+    fs::write(&picture, "png").expect("thumbnail should be written");
+    let picture = picture.to_string_lossy().to_string();
+    connection
+        .execute(
+            "UPDATE assets SET thumbnail_path = ?1 WHERE path = 'RJ1/2.mp3'",
+            [&picture],
+        )
+        .expect("thumbnail should be set");
+
     let listed = members("RJ1/10.mp3").expect("track should be grouped");
     let rows = listed
         .members
@@ -451,6 +481,23 @@ fn group_members_follow_natural_order_with_titles_and_progress() {
             ("10", None, None, None),
         ]
     );
+    let pictures = listed
+        .members
+        .iter()
+        .map(|member| member.thumbnail_path.is_some())
+        .collect::<Vec<_>>();
+    assert_eq!(pictures, [false, true, false], "缩略图跟着成员回来");
+    assert_eq!(listed.group.noun.as_deref(), Some("轨"));
+    let notes = listed.members.iter().map(|member| member.note.clone());
+    let noted = vec![("durationMs".to_string(), serde_json::json!(90000))];
+    assert_eq!(
+        notes.collect::<Vec<_>>(),
+        [vec![], noted, vec![]],
+        "只列有值的字段"
+    );
+    assert!(listed.members.iter().all(|one| !one.modified_at.is_empty()));
+    let sizes = listed.members.iter().map(|member| member.size_bytes);
+    assert_eq!(sizes.collect::<Vec<_>>(), [9, 9, 10], "每个文件多大");
     assert_eq!(listed.group.position, 3);
     assert_eq!(members("alone.mp3"), None, "只有自己不成组");
     assert_eq!(
@@ -461,4 +508,39 @@ fn group_members_follow_natural_order_with_titles_and_progress() {
 
     drop(connection);
     fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
+/// 写了 `sameFolder` 的组，别的文件夹里同名的不算进来。
+#[test]
+fn a_group_can_be_kept_inside_one_folder() {
+    let draft = || serde_json::json!({ "draftTitle": "海报" });
+    let (state, root, repo_id, ids) = super::grouping::library(
+        "same-folder",
+        &[
+            ("甲/海报.dqq", draft()),
+            ("甲/海报 2.dqq", draft()),
+            ("乙/海报.dqq", draft()),
+        ],
+    );
+    install_library_kind_plugin(
+        &state,
+        "user.kind-draft",
+        serde_json::json!({
+            "id": "draft",
+            "match": [{ "extensions": ["dqq"] }],
+            "group": {
+                "label": "设计稿", "by": ["draftTitle"], "title": "draftTitle", "sameFolder": true
+            }
+        }),
+    );
+    let connection = super::grouping::open(&state, &repo_id);
+    let kinds = AssetKinds::load(&state);
+    let members = |path: &str| {
+        let found = kinds.group_members(&connection, &library_of(&state, &repo_id), &ids[path]);
+        found.expect("group").map(|group| group.members.len())
+    };
+    assert_eq!(members("甲/海报.dqq"), Some(2));
+    assert_eq!(members("乙/海报.dqq"), None);
+    drop(connection);
+    let _ = fs::remove_dir_all(root);
 }

@@ -2,11 +2,16 @@
 
 use super::*;
 
+/// 把元数据整份换成 `target`，写一条修订。
+///
+/// 每一项的来源按 `origins` 写。换回来的记成等着重读：那时的值可能是文件换内容以前读的，下次同步核对一遍。
+/// 以前的修订没有记来源（`origins` 为空）时，值没变的保留现在的来源，换回旧值的当成用户填的。
 pub(super) fn apply_revision_state(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     target: &serde_json::Value,
+    origins: Option<&Origins>,
     operation: &str,
     source: &str,
 ) -> Result<(), rusqlite::Error> {
@@ -20,78 +25,90 @@ pub(super) fn apply_revision_state(
     let now = now_rfc3339();
 
     for target_asset_id in target_asset_ids {
-        let member_before = load_metadata_map_from_transaction(tx, &target_asset_id)?;
+        let member_before = MetadataState::load(tx, &target_asset_id)?;
         // 没变的值保留原来的修改时间：收听状态要靠它和播放时间比先后，撤销别的字段不能算改过状态。
-        let changed_at = load_metadata_entries(tx, &target_asset_id)?
-            .into_iter()
-            .map(|entry| (entry.key, (entry.value, entry.updated_at)))
-            .collect::<HashMap<_, _>>();
-        tx.execute(
-            "DELETE FROM metadata WHERE asset_id = ?1",
-            [&target_asset_id],
-        )?;
-        for (key, value) in &target_map {
-            let updated_at = changed_at
-                .get(key)
-                .filter(|(before, _)| before == value)
-                .map_or(&now, |(_, updated_at)| updated_at);
-            tx.execute(
-                r#"
-                INSERT INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-                VALUES (?1, ?2, ?3, ?4, 1, ?5)
-                "#,
-                params![
-                    target_asset_id,
-                    key,
-                    infer_value_type(value),
-                    value.to_string(),
-                    updated_at
-                ],
-            )?;
+        let known = load_known_rows(tx, &target_asset_id)?;
+        // 代表哪个文件夹要看文件在哪，互为别名的几个素材各写各的。
+        let mut target_map = target_map.clone();
+        if target_asset_id != asset_id {
+            target_map.remove(whole_folder::FOLDER_LEVELS_KEY);
+            if let Some(levels) = known.get(whole_folder::FOLDER_LEVELS_KEY) {
+                target_map.insert(whole_folder::FOLDER_LEVELS_KEY.into(), levels.value.clone());
+            }
         }
+        asset_store::replace_metadata(
+            tx,
+            &target_asset_id,
+            target_map.iter().map(|(key, value)| {
+                let kept = known.get(key).filter(|kept| kept.value == *value);
+                let filled_by = match (origins, kept) {
+                    (Some(origins), _) => origins.get(key).map(String::as_str),
+                    (None, kept) => kept.and_then(|kept| kept.filled_by.as_deref()),
+                };
+                let same = kept.filter(|kept| kept.filled_by.as_deref() == filled_by);
+                asset_store::MetadataRow {
+                    key,
+                    value,
+                    at: kept.map_or(&now, |kept| &kept.updated_at),
+                    filled_by,
+                    stale: same.map_or_else(|| can_be_reread(key, filled_by), |same| same.stale),
+                }
+            }),
+        )?;
         if target_map.contains_key("tagGroups") {
-            replace_asset_tags(
+            asset_store::replace_tags(
                 tx,
                 &target_asset_id,
                 &metadata_tags_from_tag_groups(target_map.get("tagGroups")),
             )?;
         }
 
-        let next_version: i64 = tx.query_row(
-            "SELECT version + 1 FROM assets WHERE repo_id = ?1 AND asset_id = ?2",
-            params![repo_id, target_asset_id],
-            |row| row.get(0),
-        )?;
-
-        tx.execute(
-            "UPDATE assets SET version = ?3, updated_at = ?4, modified_at = ?4 WHERE repo_id = ?1 AND asset_id = ?2",
-            params![repo_id, target_asset_id, next_version, now],
-        )?;
-        let revision_id = format!("rev-{}-{}", target_asset_id, next_version);
-        tx.execute(
-            r#"
-            INSERT INTO revisions (
-              revision_id, repo_id, asset_id, timestamp, operation, before_json, after_json, source
-            )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-            "#,
-            params![
-                revision_id,
-                repo_id,
-                target_asset_id,
-                now,
-                operation,
-                serde_json::to_string(&member_before)
-                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
-                serde_json::to_string(&target_map)
-                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
-                source
-            ],
-        )?;
-        save_revision_cursor(tx, repo_id, &target_asset_id, Some(&revision_id), None)?;
+        let version = asset_store::bump_asset_version(tx, &target_asset_id, &now)?;
+        let after = MetadataState {
+            values: target_map,
+            origins: MetadataState::load(tx, &target_asset_id)?.origins,
+        };
+        let revision = NewRevision {
+            repo_id,
+            asset_id: &target_asset_id,
+            version,
+            at: &now,
+            operation,
+            source,
+        };
+        record_revision(tx, &revision, member_before, after)?;
     }
 
     Ok(())
+}
+
+/// 恢复以前库里的一行，值没变的原样留着。
+struct KnownRow {
+    value: serde_json::Value,
+    updated_at: String,
+    filled_by: Option<String>,
+    stale: bool,
+}
+
+fn load_known_rows(
+    tx: &Transaction<'_>,
+    asset_id: &str,
+) -> Result<HashMap<String, KnownRow>, rusqlite::Error> {
+    tx.prepare_cached(
+        "SELECT key, value_json, updated_at, filled_by, stale FROM metadata WHERE asset_id = ?1",
+    )?
+    .query_map([asset_id], |row| {
+        Ok((
+            row.get(0)?,
+            KnownRow {
+                value: parse_json_column(&row.get::<_, String>(1)?)?,
+                updated_at: row.get(2)?,
+                filled_by: row.get(3)?,
+                stale: row.get(4)?,
+            },
+        ))
+    })?
+    .collect()
 }
 
 pub(super) fn source_metadata_mirror_keys(service_root: &Path, plugin_id: &str) -> Vec<String> {
@@ -111,9 +128,12 @@ pub(super) fn source_metadata_mirror_keys(service_root: &Path, plugin_id: &str) 
         .unwrap_or_default()
 }
 
+/// 把来源条目里允许公开的字段照写到元数据，记成来源插件 `source_plugin` 填的。
+/// 这些字段每次同步都以来源为准，不看以前是谁填的；只有在线条目有来源条目，界面上不能改它们的元数据。
 pub(super) fn sync_mirrored_source_metadata(
     connection: &Connection,
     asset_id: &str,
+    source_plugin: &str,
     source_payload: Option<&serde_json::Value>,
     metadata_keys: &[String],
 ) -> Result<(), rusqlite::Error> {
@@ -125,15 +145,55 @@ pub(super) fn sync_mirrored_source_metadata(
     };
     for key in metadata_keys {
         if let Some(value) = source_payload.get(key).cloned() {
-            upsert_metadata_value(connection, asset_id, key, &value)?;
+            asset_store::fill_metadata(
+                connection,
+                asset_id,
+                key,
+                &value,
+                source_plugin,
+                &now_rfc3339(),
+            )?;
         }
     }
     Ok(())
 }
 
-pub(super) fn rebuild_netease_directory_cache(
+/// 网易云目录缓存的内容，什么时候读的不算。
+const NETEASE_CACHE_TABLES: [(&str, &str); 2] = [
+    ("netease_directory_cache", "directory_path, total_entries"),
+    (
+        "netease_directory_entries",
+        "directory_path, order_index, path, name, kind, extension, size_bytes, modified_at, is_virtual, provider_id, provider_item_id, source_payload_json, local_absolute_path",
+    ),
+];
+
+/// 全量同步带来了网易云目录的最新内容：不一样才重写。一样的只在快过半个有效期时续上，免得浏览时又去联网。
+pub(super) fn refresh_netease_directory_cache(
+    tx: &Transaction<'_>,
+    repo_id: &LibraryKey,
+    files: &[DiscoveredFile],
+) -> Result<(), rusqlite::Error> {
+    let changed = rewrite_if_different(tx, repo_id, &NETEASE_CACHE_TABLES, || {
+        rebuild_netease_directory_cache(tx, repo_id, files)
+    })?;
+    if changed {
+        return Ok(());
+    }
+    let half = time::Duration::seconds(browser::NETEASE_DIRECTORY_CACHE_TTL_SECS / 2);
+    let old = (OffsetDateTime::now_utc() - half)
+        .format(&Rfc3339)
+        .map_err(|error| sync_sql_error(error.to_string()))?;
+    tx.execute(
+        "UPDATE netease_directory_cache SET refreshed_at = ?3
+         WHERE repo_id = ?1 AND refreshed_at < ?2",
+        params![repo_id, old, now_rfc3339()],
+    )?;
+    Ok(())
+}
+
+fn rebuild_netease_directory_cache(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     files: &[DiscoveredFile],
 ) -> Result<(), rusqlite::Error> {
     clear_netease_directory_cache(connection, repo_id)?;
@@ -182,12 +242,6 @@ pub(super) fn rebuild_netease_directory_cache(
     Ok(())
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct RevisionCursor {
-    pub(super) current_revision_id: Option<String>,
-    pub(super) redo_revision_id: Option<String>,
-}
-
 pub(super) fn revision_from_row(row: &rusqlite::Row<'_>) -> Result<RevisionEntry, rusqlite::Error> {
     let before_json: Option<String> = row.get(4)?;
     let after_json: Option<String> = row.get(5)?;
@@ -200,44 +254,6 @@ pub(super) fn revision_from_row(row: &rusqlite::Row<'_>) -> Result<RevisionEntry
         after: parse_json_column_optional(after_json)?,
         source: row.get(6)?,
     })
-}
-
-pub(super) fn load_revision_cursor(
-    connection: &Connection,
-    repo_id: &str,
-    asset_id: &str,
-) -> Result<Option<RevisionCursor>, rusqlite::Error> {
-    connection.query_row(
-        "SELECT current_revision_id, redo_revision_id FROM revision_cursors WHERE repo_id = ?1 AND asset_id = ?2",
-        params![repo_id, asset_id],
-        |row| {
-            Ok(RevisionCursor {
-                current_revision_id: row.get(0)?,
-                redo_revision_id: row.get(1)?,
-            })
-        },
-    )
-    .optional()
-}
-
-pub(super) fn save_revision_cursor(
-    tx: &Transaction<'_>,
-    repo_id: &str,
-    asset_id: &str,
-    current_revision_id: Option<&str>,
-    redo_revision_id: Option<&str>,
-) -> Result<(), rusqlite::Error> {
-    tx.execute(
-        r#"
-        INSERT INTO revision_cursors (repo_id, asset_id, current_revision_id, redo_revision_id)
-        VALUES (?1, ?2, ?3, ?4)
-        ON CONFLICT(repo_id, asset_id) DO UPDATE SET
-          current_revision_id = excluded.current_revision_id,
-          redo_revision_id = excluded.redo_revision_id
-        "#,
-        params![repo_id, asset_id, current_revision_id, redo_revision_id],
-    )?;
-    Ok(())
 }
 
 pub(super) fn load_revision_by_id(
@@ -256,156 +272,9 @@ pub(super) fn load_revision_by_id(
         .optional()
 }
 
-/// 素材在某个时间、某种操作的修订。多归属组一次修改给每个成员写的修订时间和操作相同，用来互相对应。
-pub(super) fn load_revision_at(
-    connection: &Connection,
-    asset_id: &str,
-    timestamp: &str,
-    operation: &str,
-) -> Result<Option<RevisionEntry>, rusqlite::Error> {
-    connection
-        .query_row(
-            r#"
-        SELECT revision_id, asset_id, timestamp, operation, before_json, after_json, source
-        FROM revisions
-        WHERE asset_id = ?1 AND timestamp = ?2 AND operation = ?3
-        ORDER BY revision_id DESC
-        LIMIT 1
-        "#,
-            [asset_id, timestamp, operation],
-            revision_from_row,
-        )
-        .optional()
-}
-
-pub(super) fn load_latest_revision(
-    connection: &Connection,
-    asset_id: &str,
-) -> Result<Option<RevisionEntry>, rusqlite::Error> {
-    connection
-        .query_row(
-            r#"
-        SELECT revision_id, asset_id, timestamp, operation, before_json, after_json, source
-        FROM revisions
-        WHERE asset_id = ?1 AND operation NOT IN ('revision.undo', 'revision.redo')
-        ORDER BY timestamp DESC, revision_id DESC
-        LIMIT 1
-        "#,
-            [asset_id],
-            revision_from_row,
-        )
-        .optional()
-}
-
-pub(super) fn load_previous_revision(
-    connection: &Connection,
-    revision: &RevisionEntry,
-) -> Result<Option<RevisionEntry>, rusqlite::Error> {
-    let before_json = serde_json::to_string(&revision.before)
-        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-    connection
-        .query_row(
-            r#"
-        SELECT revision_id, asset_id, timestamp, operation, before_json, after_json, source
-        FROM revisions
-        WHERE asset_id = ?1
-          AND (timestamp < ?2 OR (timestamp = ?2 AND revision_id < ?4))
-          AND operation NOT IN ('revision.undo', 'revision.redo')
-          AND after_json = ?3
-        ORDER BY timestamp DESC, revision_id DESC
-        LIMIT 1
-        "#,
-            params![
-                revision.asset_id,
-                revision.timestamp,
-                before_json,
-                revision.revision_id
-            ],
-            revision_from_row,
-        )
-        .optional()
-}
-
-/// 导入时写下的初始快照。它是历史的起点，撤销到这里为止。
-const SEED_OPERATION: &str = "metadata.seeded";
-
-/// 现在撤销会退回哪一次修订；没有可撤销的为 `None`。
-///
-/// 有游标时认游标，没有时（旧资源库还没撤销过）取最近一次修订。初始快照不能撤销，否则会清空导入的元数据。
-pub(super) fn load_undo_revision(
-    connection: &Connection,
-    repo_id: &str,
-    asset_id: &str,
-) -> Result<Option<RevisionEntry>, rusqlite::Error> {
-    let revision = match load_revision_cursor(connection, repo_id, asset_id)? {
-        Some(cursor) => match cursor.current_revision_id {
-            Some(revision_id) => load_revision_by_id(connection, &revision_id)?,
-            None => None,
-        },
-        None => load_latest_revision(connection, asset_id)?,
-    };
-    Ok(revision.filter(|revision| revision.operation != SEED_OPERATION))
-}
-
-/// 现在能不能撤销、能不能重做。和撤销、重做取修订用同一套规则。
-pub(super) fn load_revision_availability(
-    connection: &Connection,
-    repo_id: &str,
-    asset_id: &str,
-) -> Result<(bool, bool), rusqlite::Error> {
-    let can_undo = load_undo_revision(connection, repo_id, asset_id)?.is_some();
-    let can_redo = load_revision_cursor(connection, repo_id, asset_id)?
-        .and_then(|cursor| cursor.redo_revision_id)
-        .is_some();
-    Ok((can_undo, can_redo))
-}
-
-/// 重做了 `revision` 以后，下一次重做该应用哪一次修订。
-///
-/// 撤销沿「上一次修订」（[`load_previous_revision`]）往回走，重做要沿同一条路走回来，所以下一次修订必须
-/// 满足「它的上一次修订就是 `revision`」。撤销后又改过时同一处会有几条分支：新的修改会清掉重做游标，
-/// 只有最晚的那条分支还能走到，因此从晚到早取第一条。
-pub(super) fn load_next_revision(
-    connection: &Connection,
-    revision: &RevisionEntry,
-) -> Result<Option<RevisionEntry>, rusqlite::Error> {
-    let after_json = serde_json::to_string(&revision.after)
-        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-    let mut stmt = connection.prepare(
-        r#"
-        SELECT revision_id, asset_id, timestamp, operation, before_json, after_json, source
-        FROM revisions
-        WHERE asset_id = ?1
-          AND (timestamp > ?2 OR (timestamp = ?2 AND revision_id > ?4))
-          AND operation NOT IN ('revision.undo', 'revision.redo')
-          AND before_json = ?3
-        ORDER BY timestamp DESC, revision_id DESC
-        "#,
-    )?;
-    let candidates = stmt
-        .query_map(
-            params![
-                revision.asset_id,
-                revision.timestamp,
-                after_json,
-                revision.revision_id
-            ],
-            revision_from_row,
-        )?
-        .collect::<Result<Vec<_>, _>>()?;
-    for candidate in candidates {
-        if load_previous_revision(connection, &candidate)?
-            .is_some_and(|previous| previous.revision_id == revision.revision_id)
-        {
-            return Ok(Some(candidate));
-        }
-    }
-    Ok(None)
-}
-
 pub(super) fn insert_event(
     tx: &Transaction<'_>,
-    repo: &RepositorySummary,
+    repo: &RepositoryRecord,
     asset_id: &str,
     event_type: &str,
     path: &str,
@@ -423,7 +292,7 @@ pub(super) fn insert_event(
         "#,
         params![
             event_id,
-            repo.repo_id,
+            repo.library,
             asset_id,
             event_type,
             path,
@@ -443,7 +312,7 @@ pub(super) fn insert_default_metadata(
     added_to_library_at: &str,
     file_created_at: Option<&str>,
     palette: &[String],
-    plugin_defaults: Option<&BTreeMap<String, serde_json::Value>>,
+    plugin_defaults: Option<&FileDefaults>,
 ) -> Result<(), rusqlite::Error> {
     ensure_default_metadata(
         tx,
@@ -468,24 +337,19 @@ pub(super) fn ensure_default_metadata(
     added_to_library_at: &str,
     file_created_at: Option<&str>,
     palette: &[String],
-    plugin_defaults: Option<&BTreeMap<String, serde_json::Value>>,
+    plugin_defaults: Option<&FileDefaults>,
     overwrite_existing: bool,
 ) -> Result<(), rusqlite::Error> {
     if let Some(plugin_defaults) = plugin_defaults {
-        for (key, value) in plugin_defaults {
-            tx.execute(
-                r#"
-                INSERT OR IGNORE INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-                VALUES (?1, ?2, ?3, ?4, 1, ?5)
-                "#,
-                params![
-                    asset_id,
-                    key,
-                    infer_value_type(value),
-                    value.to_string(),
-                    added_to_library_at
-                ],
-            )?;
+        for (key, filled) in &plugin_defaults.fields {
+            let by = Some(filled.by.as_str());
+            asset_store::seed_metadata(tx, asset_id, key, &filled.value, by, added_to_library_at)?;
+        }
+        if let Some(title) = plugin_defaults.fields.get("title") {
+            fill_seeded_title(tx, asset_id, title, added_to_library_at)?;
+        }
+        for by in &plugin_defaults.partial {
+            asset_store::owe_metadata(tx, asset_id, by)?;
         }
     }
     let mut defaults = vec![
@@ -524,79 +388,20 @@ pub(super) fn ensure_default_metadata(
         defaults.push(("palette".to_string(), serde_json::json!(palette)));
     }
     for (key, value) in defaults {
+        // 主色和色板是宿主从画面里取的，标题是文件名，别的是通用的初值。
+        let by = match key.as_str() {
+            "color" | "palette" => Some(HOST_ORIGIN),
+            "title" => Some(FILENAME_ORIGIN),
+            _ => None,
+        };
         if overwrite_existing
-            && !plugin_defaults.is_some_and(|defaults| defaults.contains_key(&key))
+            && !plugin_defaults.is_some_and(|defaults| defaults.fields.contains_key(&key))
         {
-            tx.execute(
-                r#"
-                INSERT OR REPLACE INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-                VALUES (?1, ?2, ?3, ?4, 1, ?5)
-                "#,
-                params![
-                    asset_id,
-                    key,
-                    infer_value_type(&value),
-                    value.to_string(),
-                    added_to_library_at
-                ],
-            )?;
+            asset_store::reset_metadata(tx, asset_id, &key, &value, by, added_to_library_at)?;
         } else {
-            tx.execute(
-                r#"
-                INSERT OR IGNORE INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-                VALUES (?1, ?2, ?3, ?4, 1, ?5)
-                "#,
-                params![
-                    asset_id,
-                    key,
-                    infer_value_type(&value),
-                    value.to_string(),
-                    added_to_library_at
-                ],
-            )?;
+            asset_store::seed_metadata(tx, asset_id, &key, &value, by, added_to_library_at)?;
         }
     }
-    Ok(())
-}
-
-pub(super) fn upsert_metadata_value(
-    connection: &Connection,
-    asset_id: &str,
-    key: &str,
-    value: &serde_json::Value,
-) -> Result<(), rusqlite::Error> {
-    let now = now_rfc3339();
-    connection.execute(
-        r#"
-        INSERT INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-        VALUES (?1, ?2, ?3, ?4, 1, ?5)
-        ON CONFLICT(asset_id, key)
-        DO UPDATE SET
-          value_type = excluded.value_type,
-          value_json = excluded.value_json,
-          version = metadata.version + 1,
-          updated_at = excluded.updated_at
-        "#,
-        params![
-            asset_id,
-            key,
-            infer_value_type(value),
-            value.to_string(),
-            now
-        ],
-    )?;
-    Ok(())
-}
-
-pub(super) fn delete_metadata_value(
-    connection: &Connection,
-    asset_id: &str,
-    key: &str,
-) -> Result<(), rusqlite::Error> {
-    connection.execute(
-        "DELETE FROM metadata WHERE asset_id = ?1 AND key = ?2",
-        params![asset_id, key],
-    )?;
     Ok(())
 }
 
@@ -606,7 +411,7 @@ pub(super) fn sync_thumbnail_palette_metadata(
     thumbnail_path: Option<&str>,
 ) -> Result<(), rusqlite::Error> {
     let Some(thumbnail_path) = thumbnail_path else {
-        return delete_metadata_value(connection, asset_id, "thumbnailPalette");
+        return asset_store::remove_metadata(connection, asset_id, THUMBNAIL_PALETTE);
     };
 
     let colors = extract_thumbnail_palette(Path::new(thumbnail_path)).map_err(|error| {
@@ -616,14 +421,16 @@ pub(super) fn sync_thumbnail_palette_metadata(
         )))
     })?;
     if colors.is_empty() {
-        return delete_metadata_value(connection, asset_id, "thumbnailPalette");
+        return asset_store::remove_metadata(connection, asset_id, THUMBNAIL_PALETTE);
     }
 
-    upsert_metadata_value(
+    asset_store::fill_metadata(
         connection,
         asset_id,
-        "thumbnailPalette",
+        THUMBNAIL_PALETTE,
         &serde_json::json!(colors),
+        HOST_ORIGIN,
+        &now_rfc3339(),
     )
 }
 
@@ -707,4 +514,24 @@ pub(super) fn color_distance_sq(left: (u8, u8, u8), right: (u8, u8, u8)) -> i32 
     let dg = left.1 as i32 - right.1 as i32;
     let db = left.2 as i32 - right.2 as i32;
     dr * dr + dg * dg + db * db
+}
+
+/// 入库时标题种的是文件名（[`FILENAME_ORIGIN`]），插件后来读出真正的标题时换掉它。只认来源不比文字：
+/// 用户自己写成文件名或清空的没有来源，不动。
+fn fill_seeded_title(
+    tx: &Transaction<'_>,
+    asset_id: &str,
+    title: &FilledField,
+    now: &str,
+) -> Result<(), rusqlite::Error> {
+    let seeded: bool = tx
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM metadata
+             WHERE asset_id = ?1 AND key = 'title' AND filled_by = ?2)",
+        )?
+        .query_row([asset_id, FILENAME_ORIGIN], |row| row.get(0))?;
+    if seeded {
+        asset_store::fill_metadata(tx, asset_id, "title", &title.value, title.by.as_str(), now)?;
+    }
+    Ok(())
 }

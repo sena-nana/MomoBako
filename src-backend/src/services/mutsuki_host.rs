@@ -2,15 +2,48 @@
 //!
 //! 包发现、依赖解析、artifact 校验和 staging 由 Momo 负责；ABI 生命周期、有限队列和
 //! wire 请求由 mutsuki-plugin-host 负责。这里仅维护产品 generation、调用计数和协议路由；进程插件的
-//! 协议和重启在 `process.rs`，界面调用的通道在 `ui_lane.rs`。
+//! 协议和重启在 `process.rs`，界面调用的通道在 `ui_lane.rs`，图片解码在 `image_decoder.rs`，
+//! 漫画取页在 `page_reader.rs`，字体和 3D 模型在 `asset_reader.rs`，压缩包在 `archive_reader.rs`。
 
+mod archive_names;
+mod archive_reader;
+#[cfg(test)]
+pub(crate) mod archive_reader_tests;
+mod asset_reader;
+#[cfg(test)]
+mod asset_reader_tests;
+#[cfg(test)]
+mod defaults_tests;
+mod design_reader;
+#[cfg(test)]
+mod design_reader_tests;
+#[cfg(test)]
+mod example_plugin_tests;
+mod exporter;
+#[cfg(test)]
+mod exporter_tests;
+mod file_call;
+mod image_decoder;
+#[cfg(test)]
+mod image_decoder_tests;
+mod page_reader;
+#[cfg(test)]
+mod page_reader_tests;
 mod process;
+#[cfg(test)]
+mod reread_tests;
 mod restart;
+mod tables;
 #[cfg(test)]
 mod test_plugin;
+mod text_reader;
+#[cfg(test)]
+mod text_reader_tests;
 #[cfg(test)]
 mod ui_call_tests;
 mod ui_lane;
+mod work_folder;
+mod work_reader;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -30,10 +63,44 @@ use mutsuki_runtime_contracts::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub(crate) use self::archive_reader::{
+    close_all_archives, close_secret_archives, open_archive, peek_archive, sum_sizes, Stop,
+};
+pub use self::archive_reader::{
+    plugin_opens_archive, ArchiveFile, ArchiveLock, OpenArchive, Opened,
+};
+pub(crate) use self::asset_reader::reader_thumbnail;
+pub use self::asset_reader::{
+    open_font, open_model, plugin_opens, retry_open, FontAxis, FontFace, FontFile, FontInstance,
+    GlyphBlock, GlyphSet, ModelFile, ModelInfo, ModelTexture, ReaderKind, UpAxis,
+};
+pub use self::design_reader::{
+    draw_design, open_design, plugin_opens_design, retry_design, DesignBoard, DesignFile,
+    DesignFont, DesignLayer, DesignLink, DesignPart, DesignPicture, FoundFont,
+};
+pub(crate) use self::exporter::{plugin_exporter, write_with_plugin};
+pub(crate) use self::image_decoder::retry_image_decode;
+pub use self::image_decoder::{
+    decode_image_with_plugin, open_animation, plugin_decodes, PluginImage, HOST_ANIMATED,
+};
+pub(crate) use self::page_reader::{book_cover, decode_page as decode_picture};
+pub use self::page_reader::{
+    list_book_pages, plugin_reads_pages, read_book_pages, retry_book, BookPage, BookPages,
+    PageHeading,
+};
 use self::process::{ProcessLaunch, ProcessPolicy, ProcessSupervisor};
 use self::restart::RestartPolicy;
+use self::tables::ReaderTables;
+pub use self::text_reader::{
+    open_text_book, plugin_reads_text, read_text_font, read_text_picture, read_text_section,
+    BlockAlign, BlockKind, TextBlock, TextBook, TextHeading, TextPicture, TextSection, TextSpan,
+};
 pub use self::ui_lane::PluginUiCancellation;
 use self::ui_lane::{SessionBackend, SessionFactory, SessionFailure, UiBackend, UiLane};
+pub(crate) use self::work_reader::{open_work, plugin_opens_work, retry_work, work_thumbnail};
+pub use self::work_reader::{
+    WorkCommit, WorkDocument, WorkInfo, WorkLanguage, WorkLaunch, WorkPlace, WorkSkipped, WorkText,
+};
 use crate::services::mutsuki_runner::MomoTaskRuntime;
 use crate::services::plugin_error::{PluginCallError, PLUGIN_CALL_FAILED, PLUGIN_UNAVAILABLE};
 use crate::services::plugin_events;
@@ -60,6 +127,8 @@ pub struct MomoPluginRuntime {
     runtime: RepositoryRuntime,
     task_runtime: Arc<MomoTaskRuntime>,
     slots: RwLock<BTreeMap<String, Arc<PluginSlot>>>,
+    /// 这一代里替宿主打开文件的插件，跟着 `slots` 一起换。
+    readers: RwLock<Arc<ReaderTables>>,
     generation: AtomicU64,
     next_invocation: AtomicU64,
 }
@@ -92,6 +161,7 @@ impl MomoPluginRuntime {
             runtime,
             task_runtime,
             slots: RwLock::new(BTreeMap::new()),
+            readers: RwLock::default(),
             generation: AtomicU64::new(0),
             next_invocation: AtomicU64::new(1),
         }
@@ -100,7 +170,13 @@ impl MomoPluginRuntime {
     /// 加载新的插件 generation，并对旧 session 执行 drain-and-swap。
     pub fn reload(&self) -> Result<(), String> {
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        let next = self.load_slots(generation)?;
+        let service_root = self.runtime.service_root();
+        let specs = native_plugin_specs(&service_root);
+        let next = self.load_slots(generation, &specs)?;
+        let readers = ReaderTables::new(&service_root, &specs);
+        if generation == 1 {
+            readers.clear_leftovers();
+        }
         let previous = {
             let mut slots = self
                 .slots
@@ -110,17 +186,32 @@ impl MomoPluginRuntime {
             for slot in previous.values() {
                 slot.draining.store(true, Ordering::Release);
             }
+            *self
+                .readers
+                .write()
+                .map_err(|_| "Momo 打开文件的插件表的锁已损坏。".to_string())? = Arc::new(readers);
             previous
         };
         drain_slots(previous);
         Ok(())
     }
 
-    fn load_slots(&self, generation: u64) -> Result<BTreeMap<String, Arc<PluginSlot>>, String> {
+    fn readers(&self) -> Arc<ReaderTables> {
+        self.readers
+            .read()
+            .map(|tables| tables.clone())
+            .unwrap_or_default()
+    }
+
+    fn load_slots(
+        &self,
+        generation: u64,
+        specs: &[NativePluginSpec],
+    ) -> Result<BTreeMap<String, Arc<PluginSlot>>, String> {
         let mut slots = BTreeMap::new();
-        for spec in native_plugin_specs(&self.runtime.service_root()) {
+        for spec in specs {
             let plugin_id = spec.manifest.plugin_id.clone();
-            let loaded = match load_plugin(&self.runtime, &self.task_runtime, &spec, generation) {
+            let loaded = match load_plugin(&self.runtime, &self.task_runtime, spec, generation) {
                 Ok(loaded) => loaded,
                 Err(error) => {
                     crate::app_log!(
@@ -272,6 +363,16 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// 测试线程的宿主装了这个插件没有；没装的由测试适配器代替。
+#[cfg(test)]
+fn test_host_has(plugin_id: &str) -> bool {
+    active_host().is_ok_and(|host| {
+        host.slots
+            .read()
+            .is_ok_and(|slots| slots.contains_key(plugin_id))
+    })
+}
+
 fn active_host() -> Result<Arc<MomoPluginRuntime>, String> {
     #[cfg(test)]
     if let Some(host) = TEST_HOST.with(|host| host.borrow().clone()) {
@@ -284,17 +385,27 @@ fn active_host() -> Result<Arc<MomoPluginRuntime>, String> {
         .ok_or_else(|| "Momo 独立插件 Host 尚未启动。".to_string())
 }
 
+/// 把活交给另一个线程做时包一层：测试只给自己的线程装了宿主，要带过去；产品里什么也不做。
+pub(crate) fn with_this_host<T>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> impl FnOnce() -> T + Send + 'static {
+    #[cfg(test)]
+    let host = TEST_HOST.with(|host| host.borrow().clone());
+    move || {
+        #[cfg(test)]
+        TEST_HOST.with(|slot| *slot.borrow_mut() = host);
+        work()
+    }
+}
+
 pub fn call_plugin(plugin_id: &str, method: &str, payload: Value) -> Result<Value, String> {
     #[cfg(test)]
     if plugin_id == "momobako.local-filesystem"
         && (crate::services::repository::local_filesystem_adapter_enabled()
             || payload.get("repoRoot").is_some())
+        && !test_host_has(plugin_id)
     {
-        if let Err(error) = active_host() {
-            if error == "Momo 独立插件 Host 尚未启动。" {
-                return crate::services::repository::call_local_filesystem(method, payload);
-            }
-        }
+        return crate::services::repository::call_local_filesystem(method, payload);
     }
     #[cfg(test)]
     if plugin_id == "momobako.netease.source"
@@ -317,6 +428,27 @@ pub fn call_plugin(plugin_id: &str, method: &str, payload: Value) -> Result<Valu
     }
     let protocol_id = format!("momobako.{}", plugin_permissions::normalized_method(method));
     active_host()?.call(plugin_id, &protocol_id, payload)
+}
+
+/// 插件声明了这个方法没有。进程插件和没加载的看不出来，当作有，由调用自己报错。
+pub(crate) fn plugin_provides(plugin_id: &str, method: &str) -> bool {
+    let protocol_id = format!("momobako.{}", plugin_permissions::normalized_method(method));
+    let Ok(host) = active_host() else {
+        return true;
+    };
+    let Ok(slots) = host.slots.read() else {
+        return true;
+    };
+    match slots.get(plugin_id).and_then(|slot| slot.session.as_ref()) {
+        Some(PluginBackendSession::Abi(session)) => {
+            let provides = &session.manifest().provides;
+            provides
+                .protocols
+                .iter()
+                .any(|protocol| protocol.protocol_id == protocol_id)
+        }
+        _ => true,
+    }
 }
 
 /// 发一次界面调用；来源、素材和权限由 `repository/plugin/ui_call.rs` 查过，这里只管执行。
@@ -381,6 +513,7 @@ fn load_plugin(
     let gateway = Arc::new(PermissionedTaskGateway::new(
         &spec.manifest,
         task_runtime.clone(),
+        runtime.repository_state.clone(),
     ));
     let load_session = move |host_config: PluginHostConfig| {
         PluginSession::load(PluginLoadRequest {

@@ -132,6 +132,7 @@ unsafe fn open_reader(path: &Path, platform: Platform) -> Result<SystemStream, S
         duration_us: total_duration(&reader),
         audio: audio.as_ref().map(|(_, output)| *output),
         video: video.is_some(),
+        ..MediaInfo::default()
     };
     Ok(SystemStream {
         reader,
@@ -468,6 +469,7 @@ impl StreamDecoder for SystemStream {
             })
         }?;
         Ok(VideoRead::Frame(StreamFrame {
+            edition: 0,
             start_us,
             end_us,
             width,

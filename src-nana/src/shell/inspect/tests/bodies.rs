@@ -28,10 +28,7 @@ fn extension_dispatch_prefers_markdown_and_native_preview() {
     );
     assert_eq!(
         super::super::support::classify("zip"),
-        PreviewKind::Native {
-            view_id: "momobako.preview.archive".into(),
-            label: "压缩包".into()
-        }
+        PreviewKind::Unsupported
     );
     assert_eq!(
         super::super::support::classify("bin"),
@@ -127,6 +124,7 @@ fn image_errors_stay_failed_and_stale_pixels_are_ignored() {
         asset_id: None,
     });
     model.inspect.preview_pixels = Some(PreviewPixels {
+        natural: None,
         width: 1,
         height: 1,
         rgba: vec![1, 2, 3, 4],
@@ -134,6 +132,7 @@ fn image_errors_stay_failed_and_stale_pixels_are_ignored() {
     model.reduce(ShellMessage::PreviewPixelsLoaded {
         source: source("pics/other.png"),
         pixels: Ok(PreviewPixels {
+            natural: None,
             width: 2,
             height: 2,
             rgba: vec![9, 9, 9, 9],

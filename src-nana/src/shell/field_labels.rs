@@ -34,8 +34,22 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
         ("totalExpandedSize", Some(bytes)) if bytes >= 0.0 => {
             return super::admin::human_bytes(bytes as u64);
         }
+        ("progressPercent", Some(percent)) => return format!("{}%", percent.round()),
         ("bitrate", Some(rate)) => return format!("{rate} kbps"),
         ("sampleRate", Some(rate)) => return format!("{} kHz", rate / 1000.0),
+        ("wordCount" | "polygonCount" | "vertexCount", Some(count)) if count >= 10_000.0 => {
+            return format!("{} 万", (count / 1000.0).round() / 10.0);
+        }
+        _ => {}
+    }
+    match (key, value.as_str()) {
+        ("publishedAt", Some(text)) => {
+            if let Some(date) = written_date(text.trim()) {
+                return date;
+            }
+        }
+        ("readingDirection", Some("rtl")) => return "从右往左".into(),
+        ("readingDirection", Some("ltr")) => return "从左往右".into(),
         _ => {}
     }
     match value {
@@ -43,6 +57,12 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
         Value::Number(number) => number.to_string(),
         Value::String(text) => {
             let text = text.trim();
+            if let Some(language) = is_language(key).then(|| language_name(text)).flatten() {
+                return language.to_string();
+            }
+            if let Some(word) = value_word(key, text) {
+                return word.to_string();
+            }
             super::files::local_time::format(text).unwrap_or_else(|| text.to_string())
         }
         Value::Array(items) => items
@@ -55,19 +75,83 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
     }
 }
 
+/// 「2021-04-08」「2021-04」「2021」写成「2021 年 4 月 8 日」；带时刻的和别的写法没有。
+fn written_date(text: &str) -> Option<String> {
+    let mut words = String::new();
+    let mut parts = text.split('-');
+    for (unit, most) in [("年", 9999), ("月", 12), ("日", 31)] {
+        let Some(part) = parts.next() else {
+            break;
+        };
+        let number = part.parse::<u32>().ok()?;
+        if number == 0 || number > most || unit == "年" && part.len() != 4 {
+            return None;
+        }
+        let space = if words.is_empty() { "" } else { " " };
+        words.push_str(&format!("{space}{number} {unit}"));
+    }
+    parts.next().is_none().then_some(words)
+}
+
+/// 状态这类固定取值的中文；不认得的为空，照原样显示。
+fn value_word(key: &str, value: &str) -> Option<&'static str> {
+    Some(match (key, value) {
+        ("progressStatus", "inProgress") => "未完成",
+        ("progressStatus", "finished") => "已完成",
+        ("listeningStatus", "unlistened") => "未收听",
+        ("listeningStatus", "listening") => "收听中",
+        ("listeningStatus", "listened") => "已听完",
+        ("lyricStatus", "local") => "有歌词",
+        ("collectedBy", "picker") => "自己选的",
+        ("collectedBy", "drop") => "拖进来的",
+        ("collectedBy", "webDrop") => "从网页拖的",
+        ("collectedBy", "paste") => "粘贴的",
+        ("collectedBy", "screenshot") => "截屏",
+        ("collectedBy", "download") => "下载的",
+        ("collectedBy", "archive") => "从压缩包取的",
+        ("collectedBy", "watch") => "盯着的文件夹",
+        ("collectedBy", "extension") => "浏览器扩展",
+        ("collectedBy", "eagle") => "Eagle",
+        _ => return None,
+    })
+}
+
+fn is_language(key: &str) -> bool {
+    matches!(key, "subtitleLanguages" | "audioLanguages" | "language")
+}
+
+/// 语言代码的中文名，两字母和三字母的写法都认。认不出时为空。
+pub(super) fn language_name(code: &str) -> Option<&'static str> {
+    Some(match code.to_ascii_lowercase().as_str() {
+        "zh-hans" | "zh-cn" => "简体中文",
+        "zh-hant" | "zh-tw" | "zh-hk" => "繁体中文",
+        "zh" | "chi" | "zho" => "中文",
+        "yue" => "粤语",
+        "ja" | "jpn" => "日语",
+        "en" | "eng" => "英语",
+        "ko" | "kor" => "韩语",
+        "fr" | "fre" | "fra" => "法语",
+        "de" | "ger" | "deu" => "德语",
+        "es" | "spa" => "西班牙语",
+        "ru" | "rus" => "俄语",
+        _ => return None,
+    })
+}
+
 /// 分面字段的名字。`shotAt:year` 这样按年、按月归并的字段按原字段叫。
 pub(super) fn facet_label(key: &str) -> &str {
     field_label(key.split(':').next().unwrap_or(key))
 }
 
-/// 分面取值显示成什么：进度状态和是否写成中文，其余原样。
+/// 分面取值显示成什么：进度状态、语言和是否写成中文，其余原样。
 pub(super) fn facet_value_text(key: &str, value: &str) -> String {
-    match (key, value) {
-        ("progressStatus", "inProgress") => "未完成",
-        ("progressStatus", "finished") => "已完成",
-        (_, "true") => "是",
-        (_, "false") => "否",
-        _ => value,
+    if let Some(language) = is_language(key).then(|| language_name(value)).flatten() {
+        return language.to_string();
+    }
+    match value {
+        "true" => "是",
+        "false" => "否",
+        _ => value_word(key, value).unwrap_or(value),
     }
     .to_string()
 }
@@ -89,6 +173,7 @@ pub(super) fn field_label(key: &str) -> &str {
         "subtitleLanguages" => "字幕语言",
         "audioLanguages" => "音频语言",
         "fansubGroup" => "字幕组",
+        "scanlationGroup" => "汉化组",
         "bangumiId" => "Bangumi ID",
         "watchStatus" => "观看状态",
         "archiveFormat" => "压缩格式",
@@ -97,9 +182,18 @@ pub(super) fn field_label(key: &str) -> &str {
         "mainEntry" => "主条目",
         "coverCandidate" => "封面候选",
         "containsExtensions" => "包含的扩展名",
+        "contentKinds" => "里面有",
+        "previewEntries" => "拼图用的文件",
+        "packingNames" => "装箱单",
+        "packingDetails" => "装箱单说明",
+        "contents" => "内容",
+        "hasPassword" => "有密码",
+        "splitSet" => "分卷",
+        "splitNumber" => "第几卷",
         "checksum" => "校验值",
         "createdAt" => "创建时间",
         "libraryKind" => "资源库类型",
+        "manualGroup" => "组",
         "workId" => "作品 ID",
         "rjCode" => "RJ 号",
         "workTitle" => "作品标题",
@@ -124,6 +218,10 @@ pub(super) fn field_label(key: &str) -> &str {
         "cover" => "封面",
         "coverSourceWorkId" => "封面来源作品",
         "sourceUrl" => "来源链接",
+        "moreSourceUrls" => "别的来源链接",
+        "originReferrer" => "来源网页地址",
+        "collectedBy" => "怎么收的",
+        "collectedAt" => "收进来的时间",
         "purchaseSource" => "购买来源",
         "workRoot" => "作品目录",
         "trackPath" => "音轨路径",
@@ -131,10 +229,13 @@ pub(super) fn field_label(key: &str) -> &str {
         "trackCount" => "音轨数",
         "trackDurationMs" => "音轨时长",
         "durationMs" => "时长",
+        "frameCount" => "帧数",
         "lyricStatus" => "歌词状态",
         "listeningStatus" => "收听状态",
         "listeningProgress" => "收听进度",
         "lastListenedAt" => "最近收听",
+        "lastOpenedAt" => "最近打开",
+        "progressPercent" => "进度",
         "comment" => "注释",
         "note" => "注释",
         "link" => "链接",
@@ -182,8 +283,9 @@ pub(super) fn field_label(key: &str) -> &str {
         "style" => "样式",
         "weight" => "字重",
         "scripts" => "文字系统",
-        "glyphCoverage" => "字形覆盖",
+        "glyphCoverage" => "收字数",
         "foundry" => "字体厂商",
+        "variable" => "可变字体",
         "platform" => "平台",
         "region" => "地区",
         "developer" => "开发者",
@@ -206,6 +308,8 @@ pub(super) fn field_label(key: &str) -> &str {
         "readingDirection" => "阅读方向",
         "format" => "格式",
         "polygonCount" => "面数",
+        "vertexCount" => "顶点数",
+        "dimensions" => "尺寸",
         "materials" => "材质",
         "textures" => "贴图",
         "rigged" => "骨骼绑定",
@@ -218,6 +322,15 @@ pub(super) fn field_label(key: &str) -> &str {
         "entryCommands" => "启动命令",
         "lockfiles" => "锁文件",
         "archived" => "已归档",
+        "colorMode" => "颜色模式",
+        "draftTitle" => "稿名",
+        "draftNumber" => "第几稿",
+        "requirement" => "系统要求",
+        "engine" => "引擎",
+        "languages" => "语言比例",
+        "summary" => "简介",
+        "launchCount" => "启动次数",
+        "lastLaunchedAt" => "上次启动",
         "vendor" => "厂商",
         "architecture" => "架构",
         "installerType" => "安装包类型",
@@ -275,11 +388,23 @@ mod tests {
             ("bitrate", json!(320), "320 kbps"),
             ("sampleRate", json!(44_100), "44.1 kHz"),
             ("voiceActors", json!(["甲", "", "乙"]), "甲、乙"),
+            (
+                "audioLanguages",
+                json!(["ja", "chi", "ita"]),
+                "日语、中文、ita",
+            ),
+            ("title", json!("en"), "en"),
             ("year", json!(2020), "2020"),
             ("releaseDate", json!("2020-05-01"), "2020-05-01"),
             ("album", json!(null), ""),
+            ("wordCount", json!(123_600), "12.4 万"),
+            ("wordCount", json!(3_214), "3214"),
+            ("polygonCount", json!(1_204_000), "120.4 万"),
+            ("publishedAt", json!("2021-04"), "2021 年 4 月"),
         ] {
             assert_eq!(field_text(key, &value), text, "{key} {value}");
         }
+        assert_eq!(facet_value_text("subtitleLanguages", "zh-Hans"), "简体中文");
+        assert_eq!(facet_value_text("artist", "ja"), "ja");
     }
 }

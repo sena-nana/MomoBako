@@ -45,11 +45,15 @@ use nana_ui_core::{
 use crate::theme_map::tiers::{self, Edge};
 
 use super::admin::AdminMessage;
+use super::archive_page::{ArchiveMessage, archive_message};
+use super::commands::{Command, key_text};
 use super::continue_list::{ContinueMessage, continue_message};
 use super::files::{BranchSource, FilesMessage};
 use super::input::InputMessage;
+use super::library_views::LibraryViewMessage;
 use super::player::PlayerMessage;
 use super::sidebar::GapMessage;
+use super::take::{self, TakeMessage};
 use super::view_part_overlay::session::{OverlaySession, register};
 use super::{ShellMessage, ShellViewModel, SidebarMessage};
 
@@ -111,6 +115,11 @@ pub(crate) enum MenuAction {
     Files(FilesMessage),
     Input(InputMessage),
     Admin(AdminMessage),
+    Archive(ArchiveMessage),
+    /// 复制、用什么打开和导出。
+    Take(TakeMessage),
+    /// 封面视图里的组。
+    LibraryView(LibraryViewMessage),
     /// 切换播放列表成员。
     Membership {
         playlist_id: String,
@@ -135,6 +144,9 @@ impl MenuAction {
             Self::Files(message) => ShellMessage::Files(message),
             Self::Input(message) => ShellMessage::Input(message),
             Self::Admin(message) => ShellMessage::Admin(message),
+            Self::Archive(message) => archive_message(message),
+            Self::Take(message) => take::message(message),
+            Self::LibraryView(message) => ShellMessage::LibraryView(message),
             Self::Membership {
                 playlist_id,
                 kind,
@@ -169,6 +181,8 @@ pub(crate) struct MenuEntry {
     pub id: String,
     pub label: String,
     pub icon: Option<Icon>,
+    /// 写在右边的按键，没有时为空串。
+    pub key: String,
     pub checked: bool,
     pub disabled: bool,
     pub danger: bool,
@@ -188,6 +202,7 @@ impl MenuEntry {
             id: id.to_string(),
             label: label.into(),
             icon,
+            key: String::new(),
             checked: false,
             disabled: false,
             danger: false,
@@ -196,6 +211,19 @@ impl MenuEntry {
             note: false,
             action: None,
             children: Vec::new(),
+        }
+    }
+
+    /// 命令表里的一条：名字和现在的按键都从表里取。
+    pub(crate) fn command(
+        id: &str,
+        command: Command,
+        model: &ShellViewModel,
+        icon: Option<Icon>,
+    ) -> Self {
+        Self {
+            key: key_text(&model.settings, command),
+            ..Self::new(id, command.label(model), icon)
         }
     }
 
@@ -554,7 +582,7 @@ impl OverlaySession for MenuPresence {
     }
 }
 
-/// 菜单宽：至少 180，按这一层所有可能露出来的文案撑开（确认句、写原因的小字、分组后面的 ›），待确认时
+/// 菜单宽：至少 180，按这一层所有可能露出来的文案撑开（确认句、写原因的小字、分组后面的 ›、按键），待确认时
 /// 宽度不跳。中文按字号算，其余按半个字号多一点。子菜单按自己的条目另算。
 fn menu_width(entries: &[MenuEntry]) -> f32 {
     fn text(label: &str, size: f32) -> f32 {
@@ -581,7 +609,12 @@ fn menu_width(entries: &[MenuEntry]) -> f32 {
                 0.0
             };
             let mark = if entry.children.is_empty() { 0.0 } else { 20.0 };
-            24.0 + icon + label + mark
+            let key = if entry.key.is_empty() {
+                0.0
+            } else {
+                16.0 + text(&entry.key, 12.0)
+            };
+            24.0 + icon + label + mark + key
         })
         .fold(0.0_f32, f32::max);
     (widest + 12.0).max(MENU_MIN_WIDTH)
@@ -730,6 +763,8 @@ fn item(
     let mut item = ActionMenuItem::new(entry.shown_label()).danger(entry.danger);
     if group {
         item = item.hint(BRANCH_MARK);
+    } else if !entry.key.is_empty() {
+        item = item.hint(entry.key.clone());
     }
     if entry.checked {
         item = item.check(true).leading(CHECK);

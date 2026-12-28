@@ -1,7 +1,7 @@
 //! 「下载到其他资源库」的暂存目录。
 //!
 //! 宿主给每次下载新建一个只属于它的空目录，作为载荷的 `destination.stagingPath` 交给来源插件；插件把这次下载的文件
-//! 都写在里面，宿主再导入目标资源库。导入完成（包括跳过已有的同名文件）以后由宿主清理：只删插件报告的、确实在这个
+//! 都写在里面，宿主再导入目标资源库。收完（包括库里已经有、没再收的）以后由宿主清理：只删插件报告的、确实在这个
 //! 目录里的文件，再删这个目录里变空的文件夹和这个目录本身；别的东西一概不删。导入失败时整个目录留着，位置写进日志，
 //! 方便用户找回（见 `dispatch/download.rs`）。
 
@@ -10,6 +10,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::backend::services::repository::is_forbidden_name_char;
 
 /// 同一进程里新建暂存目录的序号，和时间、进程号一起组成目录名。
 static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
@@ -40,14 +42,7 @@ fn safe_component(value: &str) -> String {
     let name: String = value
         .trim()
         .chars()
-        .map(|ch| {
-            if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control()
-            {
-                '_'
-            } else {
-                ch
-            }
-        })
+        .map(|ch| if is_forbidden_name_char(ch) { '_' } else { ch })
         .collect();
     if name.trim_matches('.').is_empty() {
         "repository".into()

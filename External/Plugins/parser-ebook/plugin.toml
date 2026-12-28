@@ -5,17 +5,27 @@ api_version = "mutsuki-plugin-v1"
 requires = []
 
 [artifact]
-artifact_type = "abi"
-path = "momobako_parser_ebook.dll"
+artifact_type = "process"
+path = "momobako_parser_ebook_runner.exe"
 sha256 = "sha256:build"
 
 [provides]
 protocols = [
-  { protocol_id = "momobako.metadata.candidates.batch", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.metadata.defaults.batch", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.book.list", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.book.extract", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.text.open", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.text.read", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.text.file", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
 ]
-protocol_classes = { "momobako.metadata.candidates.batch" = "effect" }
+protocol_classes = { "momobako.metadata.defaults.batch" = "effect", "momobako.book.list" = "effect", "momobako.book.extract" = "effect", "momobako.text.open" = "effect", "momobako.text.read" = "effect", "momobako.text.file" = "effect" }
 handler_bindings = [
-  { binding_id = "binding:momobako.parser.ebook:momobako.metadata.candidates.batch", plugin_id = "momobako.parser.ebook", protocol_id = "momobako.metadata.candidates.batch", target_protocol_id = "momobako.metadata.candidates.batch", target_runner_hint = "momobako.parser.ebook.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.parser.ebook:momobako.metadata.defaults.batch", plugin_id = "momobako.parser.ebook", protocol_id = "momobako.metadata.defaults.batch", target_protocol_id = "momobako.metadata.defaults.batch", target_runner_hint = "momobako.parser.ebook.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.parser.ebook:momobako.book.list", plugin_id = "momobako.parser.ebook", protocol_id = "momobako.book.list", target_protocol_id = "momobako.book.list", target_runner_hint = "momobako.parser.ebook.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.parser.ebook:momobako.book.extract", plugin_id = "momobako.parser.ebook", protocol_id = "momobako.book.extract", target_protocol_id = "momobako.book.extract", target_runner_hint = "momobako.parser.ebook.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.parser.ebook:momobako.text.open", plugin_id = "momobako.parser.ebook", protocol_id = "momobako.text.open", target_protocol_id = "momobako.text.open", target_runner_hint = "momobako.parser.ebook.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.parser.ebook:momobako.text.read", plugin_id = "momobako.parser.ebook", protocol_id = "momobako.text.read", target_protocol_id = "momobako.text.read", target_runner_hint = "momobako.parser.ebook.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.parser.ebook:momobako.text.file", plugin_id = "momobako.parser.ebook", protocol_id = "momobako.text.file", target_protocol_id = "momobako.text.file", target_runner_hint = "momobako.parser.ebook.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
 ]
 resource_schemas = []
 resource_providers = []
@@ -26,16 +36,16 @@ subscriptions = []
 timers = []
 state_schemas = []
 host_extensions = [
-  { extension_id = "host.extension.momobako.parser.ebook.abi", kind = "plugin_backend", supported_deployments = ["abi"], reload_policy = "static", drain_required = false },
+  { extension_id = "host.extension.momobako.parser.ebook.process", kind = "plugin_backend", supported_deployments = ["process"], reload_policy = "static", drain_required = true },
 ]
 plugin_backends = [
-  { backend_id = "plugin.backend.momobako.parser.ebook.abi", deployment_kind = "abi", task_client_protocol = "mutsuki.task.v1", resource_client_protocol = "mutsuki.resource-plan.v1", codec_id = "mutsuki.codec.typed-msgpack.v1", bridge_id = "mutsuki.bridge.abi.binary.v2" },
+  { backend_id = "plugin.backend.momobako.parser.ebook.process", deployment_kind = "process", task_client_protocol = "mutsuki.task.v1", resource_client_protocol = "mutsuki.resource-plan.v1", codec_id = "mutsuki.codec.typed-msgpack.v1", bridge_id = "momobako.bridge.process.jsonl.v1" },
 ]
 codecs = [
   { codec_id = "mutsuki.codec.typed-msgpack.v1", media_type = "application/msgpack", version = "2", connection_scoped = true },
 ]
 bridges = [
-  { bridge_id = "mutsuki.bridge.abi.binary.v2", deployment_kind = "abi", codec_ids = ["mutsuki.codec.typed-msgpack.v1"], drain_policy = "drain_and_swap" },
+  { bridge_id = "momobako.bridge.process.jsonl.v1", deployment_kind = "process", codec_ids = ["mutsuki.codec.typed-msgpack.v1"], drain_policy = "drain_and_swap" },
 ]
 scheduler_policies = []
 workflows = []
@@ -44,7 +54,7 @@ workflows = []
 runner_id = "momobako.parser.ebook.runner"
 plugin_id = "momobako.parser.ebook"
 plugin_generation = 1
-accepted_protocol_ids = ["momobako.metadata.candidates.batch"]
+accepted_protocol_ids = ["momobako.metadata.defaults.batch", "momobako.book.list", "momobako.book.extract", "momobako.text.open", "momobako.text.read", "momobako.text.file"]
 purity = "effectful"
 execution_class = "io"
 invocation_mode = "sync_exclusive"

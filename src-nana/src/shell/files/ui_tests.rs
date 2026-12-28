@@ -19,6 +19,7 @@ use super::{
 
 fn row(path: &str, kind: &str, extension: Option<&str>) -> FileRow {
     FileRow::from_entry(&FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
@@ -65,7 +66,8 @@ fn listed() -> FilesState {
         row("assets", "directory", None),
         row("cover.png", "file", Some("png")),
         row("notes/page.pdf", "file", Some("pdf")),
-    ];
+    ]
+    .into();
     state
 }
 
@@ -123,6 +125,7 @@ fn single_click_keeps_the_list_and_double_click_opens_the_preview() {
 fn preview_back_keeps_the_directory_and_the_selected_file() {
     let mut model = ShellViewModel::default();
     model.workspace.repositories.push(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "库".into(),
         path: "C:/repo".into(),
@@ -133,11 +136,12 @@ fn preview_back_keeps_the_directory_and_the_selected_file() {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model.workspace.active_repo_id = Some("repo".into());
     model.files.current_path = "photos".into();
-    model.files.rows = vec![row("cover.png", "file", Some("png"))];
+    model.files.rows = vec![row("cover.png", "file", Some("png"))].into();
     model.reduce(ShellMessage::Files(FilesMessage::OpenRow(
         "cover.png".into(),
     )));
@@ -304,25 +308,6 @@ fn escape_leaves_menus_to_the_framework_and_keeps_busy_dialogs() {
 }
 
 #[test]
-fn tag_group_follows_the_default_until_toggled_for_that_file() {
-    let mut state = FilesState::default();
-    assert!(
-        !state.tags_expanded("cover.png", false),
-        "没有标签时默认收起"
-    );
-    assert!(state.tags_expanded("cover.png", true), "有标签时默认展开");
-    state.reduce(
-        &writable(),
-        FilesMessage::ToggleTags {
-            path: "cover.png".into(),
-            expanded: false,
-        },
-    );
-    assert!(state.tags_expanded("cover.png", false));
-    assert!(!state.tags_expanded("page.pdf", false), "别的文件仍按默认");
-}
-
-#[test]
 fn list_width_ignores_subpixel_jitter_and_invalid_values() {
     let mut state = FilesState::default();
     state.reduce(&writable(), FilesMessage::ListResized(516.0));
@@ -339,6 +324,7 @@ fn list_width_ignores_subpixel_jitter_and_invalid_values() {
 fn library() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.present_repository(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "动画素材".into(),
         path: "D:/Libraries/Anime".into(),
@@ -349,6 +335,7 @@ fn library() -> ShellViewModel {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model
@@ -369,28 +356,6 @@ fn tag_draft_submits_through_the_inspect_draft() {
     assert_eq!(model.inspect.draft_tags().len(), 1, "空标签不加");
 }
 
-#[test]
-fn archive_export_without_a_path_asks_for_one_first() {
-    let mut model = library();
-    model.files.present_export();
-    model.reduce(ShellMessage::Files(FilesMessage::SubmitExport));
-    assert!(
-        model
-            .files
-            .take_effects()
-            .iter()
-            .all(|effect| !matches!(effect, FilesEffect::ExportArchive { .. }))
-    );
-    let commands = model.input.take_platform_commands(WindowId(1), false);
-    assert!(
-        commands
-            .iter()
-            .any(|command| matches!(command, WindowCommand::OpenFileDialog { .. })),
-        "没有保存位置时先弹系统保存对话框：{commands:?}"
-    );
-    assert!(model.files.export.error.is_empty());
-}
-
 /// 回收站里双击文件留在列表：预览页不换上，
 /// 已经单击选中的那一条不再读一次详情。双击文件夹仍按回收站位置进入目录。
 #[test]
@@ -400,7 +365,8 @@ fn double_clicking_a_trash_file_stays_on_the_list() {
     model.files.rows = vec![
         row("assets", "directory", None),
         row("cover.png", "file", Some("png")),
-    ];
+    ]
+    .into();
     model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(
         "cover.png".into(),
     )));
@@ -430,7 +396,7 @@ fn double_clicking_a_trash_file_stays_on_the_list() {
 
     let mut fresh = library();
     fresh.workspace.panel = WorkspacePanel::Trash;
-    fresh.files.rows = vec![row("cover.png", "file", Some("png"))];
+    fresh.files.rows = vec![row("cover.png", "file", Some("png"))].into();
     fresh.reduce(ShellMessage::Files(FilesMessage::OpenRow(
         "cover.png".into(),
     )));
@@ -470,6 +436,17 @@ fn only_the_detail_a_single_click_asked_for_stays_out_of_the_preview() {
         state.preview_open(Some("notes/page.pdf")),
         "双击盖过还没回来的单击读取"
     );
+
+    for _ in 0..2 {
+        state.reduce(&writable(), FilesMessage::ActivateRow("cover.png".into()));
+    }
+    for _ in 0..2 {
+        state.note_detail_arrived("cover.png");
+        assert!(
+            !state.preview_open(Some("cover.png")),
+            "连着单击两下，两次读取回来都留在列表"
+        );
+    }
 }
 
 /// 只有摘要的素材详情，模拟搜索结果读回来的应答。
@@ -477,6 +454,8 @@ fn bare_detail(path: &str) -> AssetDetail {
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: path.replace('/', "-"),
             repo_id: "acceptance-repo".into(),
@@ -509,10 +488,7 @@ fn bare_detail(path: &str) -> AssetDetail {
 
 #[test]
 fn a_search_hit_on_the_clicked_file_still_opens_the_preview() {
-    let (_, mut model) = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files-selected")
-        .expect("单击选中 notes/page.pdf 的场景");
+    let mut model = crate::shell::acceptance_scene("live-files-selected");
     assert_eq!(model.page, ShellPage::SelectedFile);
     assert!(
         !model
@@ -534,10 +510,7 @@ fn a_search_hit_on_the_clicked_file_still_opens_the_preview() {
 /// 单击文件以后再单击文件夹，列表不换成那个文件的预览页；文件的详情还没读回来时点文件夹也一样。
 #[test]
 fn clicking_a_folder_after_a_file_keeps_the_list() {
-    let (_, mut model) = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files-selected")
-        .expect("单击选中 notes/page.pdf 的场景");
+    let mut model = crate::shell::acceptance_scene("live-files-selected");
     model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(
         "assets".into(),
     )));

@@ -27,6 +27,7 @@ fn writable() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.active_repo_id = Some("repo".into());
     model.workspace.repositories = vec![WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "资料库".into(),
         path: "C:/repo".into(),
@@ -37,6 +38,7 @@ fn writable() -> ShellViewModel {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     }];
     model.files.current_path = "inbox".into();

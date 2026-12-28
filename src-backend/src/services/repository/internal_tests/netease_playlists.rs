@@ -22,16 +22,17 @@ fn find_existing_repository_for_backend_matches_netease_account_id() {
     };
     let seed = RepositorySeed {
         repo_id: "netease-one",
+        library_id: &LibraryId::written("netease-one"),
         name: "网易云 A",
         root_path: "",
         status: "ready",
-        assets: &[],
     };
-    upsert_registry_entry(
+    register_repository(
         &registry,
         Path::new("netease-cloud-music://account/123"),
         &seed,
         &backend,
+        Entry::New,
     )
     .expect("registry entry should be stored");
 
@@ -69,16 +70,17 @@ fn find_existing_repository_for_backend_matches_numeric_netease_account_id() {
     };
     let seed = RepositorySeed {
         repo_id: "netease-one",
+        library_id: &LibraryId::written("netease-one"),
         name: "网易云 A",
         root_path: "",
         status: "ready",
-        assets: &[],
     };
-    upsert_registry_entry(
+    register_repository(
         &registry,
         Path::new("netease-cloud-music://account/123"),
         &seed,
         &backend,
+        Entry::New,
     )
     .expect("registry entry should be stored");
 
@@ -137,12 +139,12 @@ fn list_repositories_reports_netease_local_cache_statuses() {
     ] {
         let seed = RepositorySeed {
             repo_id,
+            library_id: &LibraryId::written(repo_id),
             name,
             root_path: "",
             status: "ready",
-            assets: &[],
         };
-        upsert_registry_entry(&registry, Path::new(&path), &seed, &backend)
+        register_repository(&registry, Path::new(&path), &seed, &backend, Entry::New)
             .expect("registry entry should be stored");
     }
 
@@ -213,20 +215,22 @@ fn configure_netease_repository_cache_updates_registry_metadata_and_moves_state(
     };
     let seed = RepositorySeed {
         repo_id: "netease-one",
+        library_id: &LibraryId::written("netease-one"),
         name: "网易云 A",
         root_path: "",
         status: "ready",
-        assets: &[],
     };
-    upsert_registry_entry(
+    register_repository(
         &registry,
         Path::new("netease-cloud-music://account/123"),
         &seed,
         &backend,
+        Entry::New,
     )
     .expect("registry entry should be stored");
-    let old_meta_dir =
-        repository_state_storage_dir(&service_root, "netease-one").join(REPO_META_DIR);
+    let old_meta_dir = repository_state_storage_dir(&service_root, "netease-one")
+        .unwrap()
+        .join(REPO_META_DIR);
     fs::create_dir_all(old_meta_dir.join("indexes")).expect("old index dir should be created");
     fs::write(old_meta_dir.join("indexes").join("legacy.json"), "{}")
         .expect("old index should be written");
@@ -255,7 +259,7 @@ fn configure_netease_repository_cache_updates_registry_metadata_and_moves_state(
     let metadata_raw = fs::read_to_string(metadata_path).expect("metadata should be written");
     let metadata: RepositoryMetadataFileImport =
         serde_json::from_str(&metadata_raw).expect("metadata should parse");
-    assert_eq!(metadata.repo_id, "netease-one");
+    assert_eq!(metadata.repo_id.as_str(), "netease-one");
     assert_eq!(
         metadata
             .backend_config
@@ -301,11 +305,7 @@ fn add_playlist_items_by_paths_expands_directories_and_deduplicates_files() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let playlist_id = "playlist-by-paths";
     let now = now_rfc3339();
@@ -320,7 +320,7 @@ fn add_playlist_items_by_paths_expands_directories_and_deduplicates_files() {
             "#,
             params![
                 playlist_id,
-                repo_id,
+                library_of(&state, &repo_id),
                 "路径展开测试歌单",
                 "momobako.playlist.audio-sequence",
                 "momobako.preview.media",
@@ -341,6 +341,7 @@ fn add_playlist_items_by_paths_expands_directories_and_deduplicates_files() {
                     "Albums/Disc 1/track-01.mp3".to_string(),
                     "Singles/track-03.mp3".to_string(),
                 ],
+                expected: Vec::new(),
             })
             .expect("playlist items should be added by paths");
 
@@ -374,11 +375,7 @@ fn add_playlist_items_by_paths_expands_virtual_playlist_folders() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let playlist_id = "playlist-virtual-by-paths";
     let now = now_rfc3339();
@@ -393,7 +390,7 @@ fn add_playlist_items_by_paths_expands_virtual_playlist_folders() {
             "#,
             params![
                 playlist_id,
-                repo_id,
+                library_of(&state, &repo_id),
                 "网易云虚拟歌单",
                 "momobako.playlist.audio-sequence",
                 "momobako.preview.media",
@@ -406,13 +403,19 @@ fn add_playlist_items_by_paths_expands_virtual_playlist_folders() {
 
     for (asset_id, path, song_id, song_name) in [
         (
-            asset_id_for_path(&repo_id, "创建的歌单/夜跑歌单/周杰伦 - 稻香.mp3"),
+            asset_id_for_path(
+                &library_of(&state, &repo_id),
+                "创建的歌单/夜跑歌单/周杰伦 - 稻香.mp3",
+            ),
             "创建的歌单/夜跑歌单/周杰伦 - 稻香.mp3",
             2001_i64,
             "稻香",
         ),
         (
-            asset_id_for_path(&repo_id, "创建的歌单/夜跑歌单/陈奕迅 - 孤勇者.mp3"),
+            asset_id_for_path(
+                &library_of(&state, &repo_id),
+                "创建的歌单/夜跑歌单/陈奕迅 - 孤勇者.mp3",
+            ),
             "创建的歌单/夜跑歌单/陈奕迅 - 孤勇者.mp3",
             2002_i64,
             "孤勇者",
@@ -430,7 +433,7 @@ fn add_playlist_items_by_paths_expands_virtual_playlist_folders() {
                 "#,
                 params![
                     asset_id,
-                    repo_id,
+                    library_of(&state, &repo_id),
                     path,
                     Path::new(path)
                         .file_name()
@@ -460,6 +463,7 @@ fn add_playlist_items_by_paths_expands_virtual_playlist_folders() {
             repo_id: repo_id.clone(),
             playlist_id: playlist_id.to_string(),
             paths: vec!["创建的歌单/夜跑歌单".to_string()],
+            expected: Vec::new(),
         })
         .expect("virtual playlist folder should expand into playable tracks");
 

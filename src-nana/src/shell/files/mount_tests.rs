@@ -6,7 +6,7 @@
 //! 点对话框遮罩等于取消，点卡片里面不取消；
 //! 三是元数据保存冲突：冲突说明紧挨注释、草稿保留，点「采用服务器版本」换成服务器内容；
 //! 四是预览页只有预览框架贴在页底的那一条播放条，页底不再多出间距；
-//! 五是音视频预览失败时预览框里写出标题和原因，不再只画唱片舞台；
+//! 五是音视频预览失败时就近写出原因；
 //! 六是目录还有下一页时写「滚动继续加载」，续读中改成「继续读取目录...」；分类视图和智能文件夹不跟目录的下一页。
 
 use nana_ui::runtime::{AccessibilityNode, AccessibilityRole, LayoutViewport};
@@ -27,28 +27,29 @@ fn input_paths(model: &ShellViewModel) -> Vec<String> {
     let document = crate::acceptance_document_for_model(model.clone()).expect("挂载壳层");
     let document_id = document.document();
     let context = document.context();
-    let mut paths = context
-        .world()
-        .nodes_of_component(
-            document_id,
-            crate::component_type::<nana_ui::runtime::TextInput>(),
-        )
-        .map(|node| {
-            context
-                .assembly_path(node)
-                .unwrap_or_else(|| panic!("输入框 {node:?} 没有键路径"))
-        })
-        .collect::<Vec<_>>();
+    let mut paths = [
+        crate::component_type::<nana_ui::runtime::TextInput>(),
+        crate::component_type::<nana_ui::runtime::TextArea>(),
+    ]
+    .into_iter()
+    .flat_map(|component| {
+        context
+            .world()
+            .nodes_of_component(document_id, component)
+            .collect::<Vec<_>>()
+    })
+    .map(|node| {
+        context
+            .assembly_path(node)
+            .unwrap_or_else(|| panic!("输入框 {node:?} 没有键路径"))
+    })
+    .collect::<Vec<_>>();
     paths.sort();
     paths
 }
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 fn has_input(paths: &[String], key: &str) -> bool {
@@ -251,6 +252,8 @@ fn media_detail(path: &str) -> AssetDetail {
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: path.replace('/', "-"),
             repo_id: "acceptance-repo".into(),

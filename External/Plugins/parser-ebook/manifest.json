@@ -3,25 +3,25 @@
   "legacyPluginIds": [
     "builtin.parser-ebook"
   ],
-  "name": "E-book Parser",
+  "name": "电子书",
   "version": "0.1.0",
-  "kind": "parser",
-  "category": "parser",
-  "description": "从 EPUB 里读书名、作者、出版社、语言、ISBN、系列、卷号和出版日期，作为元数据候选。",
+  "kind": "service",
+  "category": "service",
+  "description": "打开 PDF、DjVu、EPUB、MOBI、AZW3 和 FB2，读书里写着的书名、作者、出版社、ISBN、系列和目录。",
   "capabilities": [
-    "parser",
-    "ebook-metadata",
-    "candidate-results"
+    "page-reader",
+    "text-reader",
+    "metadata-defaults"
   ],
   "enabled": true,
   "sdk": "backend",
   "entry": {
     "backend": {
-      "library": "momobako_parser_ebook"
+      "executable": "momobako_parser_ebook_runner.exe"
     }
   },
   "source": "builtin",
-  "runtime": "native-dylib",
+  "runtime": "process",
   "permissions": [
     "readRepository",
     "readMetadata",
@@ -30,22 +30,34 @@
   "requires": [],
   "optional": [],
   "contributes": {
-    "parser": {
-      "action": "metadata.candidates.batch",
+    "pageReader": {
+      "listAction": "book.list",
+      "extractAction": "book.extract",
       "extensions": [
-        "epub"
+        "pdf",
+        "djvu",
+        "djv"
       ],
-      "outputs": [
-        "title",
-        "author",
-        "publisher",
-        "language",
-        "isbn",
-        "series",
-        "volumeNumber",
-        "publishedAt"
-      ],
-      "candidateOnly": true
+      "scalable": true
+    },
+    "textReader": {
+      "openAction": "text.open",
+      "readAction": "text.read",
+      "fileAction": "text.file",
+      "extensions": [
+        "epub",
+        "mobi",
+        "azw",
+        "azw3",
+        "prc",
+        "fb2",
+        "fbz"
+      ]
+    },
+    "metadataDefaults": {
+      "action": "metadata.defaults.batch",
+      "candidateOnly": false,
+      "preserveExisting": true
     }
   },
   "compat": {

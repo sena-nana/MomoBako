@@ -18,7 +18,7 @@ use super::{LoadedUi, surface::SurfaceView};
 use crate::backend::services::mutsuki_host::PluginUiCancellation;
 use crate::backend::services::plugin_error::{self, PluginCallError};
 use crate::backend::services::repository::{
-    PluginUiAction, PluginUiCallKind, PluginUiCallRequest, PluginUiCallResponse, PluginUiDone,
+    Condition, PluginUiAction, PluginUiCallKind, PluginUiCallRequest, PluginUiCallResponse,
     PluginUiEvent,
 };
 use crate::shell::files::{FileContext, FileRow, FilesMessage};
@@ -154,10 +154,6 @@ pub enum UiEffect {
         repo_id: String,
         plugin_id: String,
         actions: Vec<PluginUiAction>,
-    },
-    Undo {
-        repo_id: String,
-        done: Vec<PluginUiDone>,
     },
 }
 
@@ -493,7 +489,9 @@ fn viewed(
         (Some(query), _) => {
             // 只有取数据的界面才在意每个素材的内容。
             let ctx = FileContext::from_model(model);
-            let rows = if ui.fetches {
+            // 结果多时内容是陆续读的，读到一批就重新取数据不值得，照清单的版本认。
+            let listed = model.files.found_revision(&ctx).filter(|_| ui.fetches);
+            let rows = if ui.fetches && listed.is_none() {
                 model.files.listed_rows(&ctx)
             } else {
                 Vec::new()
@@ -503,7 +501,7 @@ fn viewed(
                 .map(|row| (&row.path, &row.tags, content(&row.metadata)))
                 .collect::<Vec<_>>();
             (
-                revision(&(&query, rows, config(&ui.plugin_id))),
+                revision(&(&query, listed, rows, config(&ui.plugin_id))),
                 Arc::new(json!({ "query": query })),
             )
         }
@@ -706,15 +704,9 @@ fn handle_event(model: &mut ShellViewModel, event: UiEvent) -> Option<ShellMessa
                 eprintln!("Nana 插件 {} 的 filter 要有字段和值", ui.plugin_id);
                 return None;
             };
-            // 条件串按逗号和换行分开，值里带着的话会变成别的条件。
-            if format!("{field}{value}").contains([',', '，', '\n', '=']) {
-                eprintln!("Nana 插件 {} 的筛选条件写不进搜索：{field}", ui.plugin_id);
-                return None;
-            }
             return Some(ShellMessage::Inspect(InspectMessage::ApplyShortcut {
-                metadata: format!("{field}={value}"),
-                sort_field: String::new(),
-                sort_direction: Default::default(),
+                conditions: vec![Condition::field(&field, "is", vec![value.to_string()])],
+                sort: Vec::new(),
             }));
         }
         "refresh" => {

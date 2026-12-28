@@ -91,7 +91,7 @@ fn an_svg_is_rasterized_crisply_with_straight_alpha() {
   <rect x="0" y="0" width="12" height="12" fill="#ff0000"/>
   <rect x="12" y="0" width="12" height="12" fill="#ff0000" fill-opacity="0.5"/>
 </svg>"##;
-    let pixels = decode_preview_pixels(svg).expect("SVG 能画");
+    let pixels = decode_transparent_pixels(svg).expect("SVG 能画");
     assert_eq!(
         (pixels.width, pixels.height),
         (2048, 1024),
@@ -104,6 +104,16 @@ fn an_svg_is_rasterized_crisply_with_straight_alpha() {
         "右半半透明的还是红色（直通 alpha）：{half:?}"
     );
     assert!((120..=135).contains(&half[3]), "右半一半透明：{half:?}");
+}
+
+/// 透明底的黑图标垫上浅色：全屏看图固定是深底，不垫就看不见。
+#[test]
+fn a_black_icon_stays_visible_on_the_dark_stage() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect width="12" height="12"/></svg>"##;
+    let pixels = decode_preview_pixels(svg).expect("SVG 能画");
+    assert_eq!(pixel(&pixels, 512, 512), [0, 0, 0, 255]);
+    let ground = pixel(&pixels, 1536, 512);
+    assert!(ground[0] > 200 && ground[3] == 255, "{ground:?}");
 }
 
 /// 文档尺寸比 2048 大的 SVG 缩到最长边 2048 以内，不放大。
@@ -129,7 +139,10 @@ fn an_oversized_image_is_scaled_to_the_texture_limit() {
     let wide = image::RgbImage::from_pixel(9000, 20, image::Rgb([10, 200, 30]));
     let mut bytes = Vec::new();
     image::DynamicImage::ImageRgb8(wide)
-        .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
         .expect("PNG 编码");
     let pixels = decode_preview_pixels(&bytes).expect("长图能解");
     assert_eq!(pixels.width, 8192, "最长边缩到上限");

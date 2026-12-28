@@ -7,6 +7,7 @@ use crate::theme_map::{SIDEBAR_DEFAULT_PX, SIDEBAR_MAX_PX, SIDEBAR_MIN_PX};
 
 fn repo(id: &str, status: &str) -> WorkspaceRepository {
     WorkspaceRepository {
+        synced: false,
         repo_id: id.into(),
         name: id.into(),
         path: format!("C:/{id}"),
@@ -17,6 +18,7 @@ fn repo(id: &str, status: &str) -> WorkspaceRepository {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     }
 }

@@ -17,6 +17,8 @@ use serde_json::{Map, Value};
 
 use crate::backend::services::repository::PluginManifest;
 
+use super::ShellViewModel;
+use super::admin::source_target;
 use super::files::FileRow;
 use super::player::AUDIO_SEQUENCE_TYPE;
 
@@ -34,6 +36,17 @@ pub struct SourceContext {
     pub source_unavailable: bool,
     /// 有没有能下载到的其他资源库：就绪、可写、不是当前这个。
     pub has_target_repository: bool,
+}
+
+impl SourceContext {
+    pub(super) fn of(model: &ShellViewModel) -> Self {
+        let repository = model.workspace.active_repository();
+        Self {
+            managed_cache_root: repository.and_then(|item| item.cache_path.clone()),
+            source_unavailable: repository.is_some_and(|item| item.source_unavailable()),
+            has_target_repository: source_target::has_target_repository(&model.workspace),
+        }
+    }
 }
 
 /// 右键可以画出的一条插件动作。

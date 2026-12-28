@@ -1,81 +1,13 @@
-//! 搜索面板和筛选栏的自绘：颜色芯片前的色块、结果行的文件图标块。
+//! 结果行文件图标块的自绘：135° 渐变底加 lucide `FileImage` 线框。
 //!
-//! 色块要画元数据里的真实颜色，不能折成语义色，所以用 `PaintColor::Rgba`；
-//! 色块外圈是 70% 的 `--border-strong`。结果图标块是
-//! 135° 渐变底加 lucide `FileImage` 线框：渐变从弱化色往主题的媒体遮罩色压暗，线框是媒体前景色，
-//! 深浅主题里都是暗底白线。
-
-use std::hash::{Hash, Hasher};
+//! 渐变从弱化色往主题的媒体遮罩色压暗，线框是媒体前景色，深浅主题里都是暗底白线。
 
 use nana_ui::runtime::{
     BoxPaint, Gradient, LayoutBox, LineCap, LineJoin, PaintContext, PaintPath, Painter, StrokeStyle,
 };
-use nana_ui_core::{RadiusTier, SemanticColorMix, SemanticColorRole};
+use nana_ui_core::{RadiusTier, SemanticColorRole};
 
-use super::presenter::SwatchColor;
 use crate::theme_map::mix_rgb;
-
-/// 色块直径 9px：色块尺寸不是间距，照写像素。
-pub(crate) const SWATCH_SIZE: f32 = 9.0;
-/// 色块外圈宽度：一根发丝边，对应 `box-shadow: 0 0 0 1px`。
-const SWATCH_RING: f32 = crate::theme_map::tiers::hairline_px();
-
-/// 颜色芯片：先画芯片自己的外观，再在左内边距里画色块。色块左缘是芯片的发丝边框加主题的小号控件内边距。
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct SwatchChipPainter {
-    pub color: SwatchColor,
-}
-
-impl Painter for SwatchChipPainter {
-    fn paint(&self, cx: &mut PaintContext<'_>) {
-        cx.draw_default();
-    }
-
-    fn paint_over_children(&self, cx: &mut PaintContext<'_>) {
-        let [_, height] = cx.size();
-        let inset = nana_ui_core::HAIRLINE + cx.metrics().small_control_padding_x();
-        let top = ((height - SWATCH_SIZE) * 0.5).max(0.0);
-        let ring = LayoutBox {
-            x: inset - SWATCH_RING,
-            y: top - SWATCH_RING,
-            width: SWATCH_SIZE + SWATCH_RING * 2.0,
-            height: SWATCH_SIZE + SWATCH_RING * 2.0,
-        };
-        let dot = LayoutBox {
-            x: inset,
-            y: top,
-            width: SWATCH_SIZE,
-            height: SWATCH_SIZE,
-        };
-        let fill = match self.color {
-            SwatchColor::Rgb([red, green, blue]) => nana_ui::runtime::PaintColor::Rgba([
-                f32::from(red) / 255.0,
-                f32::from(green) / 255.0,
-                f32::from(blue) / 255.0,
-                1.0,
-            ]),
-            SwatchColor::Accent => nana_ui::runtime::PaintColor::Role(SemanticColorRole::Accent),
-        };
-        // 全圆角矩形走和控件相同的圆角着色，平滑圆角设置下是超椭圆。
-        // 外圈按 70% 在 sRGB 里混进芯片底色。
-        let ring_color = SemanticColorMix::new(
-            SemanticColorRole::BorderStrong,
-            SemanticColorRole::Background,
-            0.7,
-        );
-        cx.rounded_rect(ring, RadiusTier::Full, BoxPaint::fill(ring_color));
-        cx.rounded_rect(dot, RadiusTier::Full, BoxPaint::fill(fill));
-    }
-
-    fn paint_key(&self) -> u64 {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        match self.color {
-            SwatchColor::Rgb(rgb) => rgb.hash(&mut hasher),
-            SwatchColor::Accent => 0u8.hash(&mut hasher),
-        }
-        hasher.finish()
-    }
-}
 
 /// 图标块渐变两端压进媒体遮罩色的比例：左上浅、右下深。
 const TILE_SHADE_FROM: f32 = 0.2;

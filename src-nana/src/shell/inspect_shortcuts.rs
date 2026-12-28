@@ -1,25 +1,19 @@
 //! 库类型搜索快捷方式。
 //!
-//! 清单里的对象直接登记。ASMR 官方插件的字符串 id 映射成筛选和排序。
-//! 没有筛选内容的字符串不进筛选栏。快捷方式只在当前文件或搜索结果里有该库类型的条目时
-//! 才显示，条目按插件的 `matchEntry` 过滤。
+//! 写了什么、按什么筛和排都由插件在清单里声明，没有筛选内容的跳过。
+//! 当前文件或搜索结果里有这种类型的条目时才显示。
 
-use std::collections::BTreeMap;
+use crate::backend::services::repository::{Condition, PluginManifest, SearchSort};
 
-use serde_json::Value;
+use super::conditions::fields;
 
-use crate::backend::services::repository::PluginManifest;
-
-use super::inspect::SortDirection;
-
-/// 筛选栏上的一个库类型快捷方式。
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// 更多条件上的一个库类型快捷方式。
+#[derive(Clone, Debug, PartialEq)]
 pub struct SearchShortcut {
     pub id: String,
     pub label: String,
-    pub metadata: String,
-    pub sort_field: String,
-    pub sort_direction: SortDirection,
+    pub conditions: Vec<Condition>,
+    pub sort: Vec<SearchSort>,
     /// 贡献它的 `libraryExtension.libraryKind`，用来判断条目是否属于这个库类型。
     pub library_kind: String,
     /// 贡献它的插件，和 id 一起区分同名快捷方式。
@@ -60,92 +54,42 @@ pub fn shortcuts_from_plugins(plugins: &[PluginManifest]) -> Vec<SearchShortcut>
     shortcuts
 }
 
-/// 条目元数据是否属于这个库类型。`libraryKind` 一致即属于；ASMR 插件的 `matchEntry`
-/// 还认作品号和 RJ 号。
-pub fn matches_entry(kind: &str, metadata: &BTreeMap<String, Value>) -> bool {
-    if kind.is_empty() {
-        return false;
-    }
-    if metadata.get("libraryKind").and_then(Value::as_str) == Some(kind) {
-        return true;
-    }
-    kind == "asmr" && (js_truthy(metadata.get("workId")) || js_truthy(metadata.get("rjCode")))
-}
-
-/// JavaScript 的 `Boolean(value)`。
-fn js_truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number
-            .as_f64()
-            .is_some_and(|value| value != 0.0 && !value.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Array(_)) | Some(Value::Object(_)) => true,
-    }
-}
-
 fn parse_shortcut(kind: &str, item: &serde_json::Value) -> Option<SearchShortcut> {
-    if let Some(id) = item.as_str() {
-        return official_asmr(kind, id.trim());
-    }
     let id = text(item, "id")?;
     let label = text(item, "label").unwrap_or_else(|| id.clone());
-    let metadata = text(item, "metadataFilters").or_else(|| text(item, "metadata"))?;
-    let sort = item.get("sort");
-    let sort_field = sort
-        .and_then(|value| text(value, "field"))
-        .unwrap_or_default();
-    let sort_direction = if sort
-        .and_then(|value| value.get("direction"))
-        .and_then(|value| value.as_str())
-        == Some("desc")
-    {
-        SortDirection::Desc
-    } else {
-        SortDirection::Asc
-    };
+    let written = text(item, "metadataFilters").or_else(|| text(item, "metadata"))?;
+    let conditions = written.lines().filter_map(condition).collect::<Vec<_>>();
+    if conditions.is_empty() {
+        return None;
+    }
+    let sort = item.get("sort").and_then(|sort| {
+        let direction = text(sort, "direction").filter(|direction| direction == "desc");
+        Some(SearchSort {
+            field: text(sort, "field")?,
+            direction: direction.unwrap_or_else(|| "asc".into()),
+        })
+    });
     Some(SearchShortcut {
         id,
         label,
-        metadata,
-        sort_field,
-        sort_direction,
+        conditions,
+        sort: sort.into_iter().collect(),
         library_kind: kind.to_string(),
         plugin_id: String::new(),
     })
 }
 
-/// ASMR 官方清单只写了 id，四条快捷方式的筛选文案在这里补上。
-fn official_asmr(kind: &str, id: &str) -> Option<SearchShortcut> {
-    if kind != "asmr" {
-        return None;
-    }
-    let (label, metadata, sort_field, desc) = match id {
-        "works" => ("ASMR 作品", "libraryKind=asmr", "metadata.workId", false),
-        "lyrics" => ("含歌词", "libraryKind=asmr\nlyricStatus=local", "", false),
-        "continue" => (
-            "继续收听",
-            "libraryKind=asmr\nprogressStatus=inProgress",
-            "metadata.lastOpenedAt",
-            true,
-        ),
-        "random" => ("随机一首", "libraryKind=asmr", "random", false),
-        _ => return None,
+/// 清单里的一行「字段=值」。
+fn condition(line: &str) -> Option<Condition> {
+    let (field, value) = line.split_once('=')?;
+    let (field, value) = (field.trim(), value.trim());
+    let field = if field == "libraryKind" {
+        fields::KIND
+    } else {
+        field
     };
-    Some(SearchShortcut {
-        id: id.to_string(),
-        label: label.to_string(),
-        metadata: metadata.to_string(),
-        sort_field: sort_field.to_string(),
-        sort_direction: if desc {
-            SortDirection::Desc
-        } else {
-            SortDirection::Asc
-        },
-        library_kind: kind.to_string(),
-        plugin_id: String::new(),
-    })
+    (!field.is_empty() && !value.is_empty())
+        .then(|| Condition::field(field, "is", vec![value.to_string()]))
 }
 
 fn text(value: &serde_json::Value, key: &str) -> Option<String> {
@@ -199,19 +143,25 @@ mod tests {
         }
     }
 
+    /// 自带的 ASMR 清单四条都写全了；只写名字的没有筛选内容，跳过。
     #[test]
-    fn asmr_string_ids_become_filter_shortcuts() {
-        let shortcuts = shortcuts_from_plugins(&[plugin(serde_json::json!([
-            "works", "lyrics", "continue", "random", "missing"
-        ]))]);
+    fn the_bundled_shortcuts_are_complete() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../External/Plugins/library-asmr/manifest.json"
+        );
+        let text = std::fs::read_to_string(path).expect("清单");
+        let manifest: PluginManifest = serde_json::from_str(&text).expect("清单 JSON");
+        let shortcuts = shortcuts_from_plugins(&[manifest, plugin(serde_json::json!(["works"]))]);
         assert_eq!(shortcuts.len(), 4);
         assert_eq!(shortcuts[0].label, "ASMR 作品");
-        assert_eq!(shortcuts[0].metadata, "libraryKind=asmr");
-        assert_eq!(shortcuts[0].sort_field, "metadata.workId");
+        let asmr = Condition::field("asset.kind", "is", vec!["asmr".to_string()]);
+        assert_eq!(shortcuts[0].conditions, [asmr]);
+        assert_eq!(shortcuts[0].sort[0].field, "metadata.workId");
         assert_eq!(shortcuts[0].library_kind, "asmr");
         assert_eq!(shortcuts[0].plugin_id, "momobako.library.asmr");
-        assert_eq!(shortcuts[2].sort_direction, SortDirection::Desc);
-        assert_eq!(shortcuts[3].sort_field, "random");
+        assert_eq!(shortcuts[2].sort[0].direction, "desc");
+        assert_eq!(shortcuts[3].sort[0].field, "random");
     }
 
     #[test]
@@ -223,46 +173,9 @@ mod tests {
             "sort": { "field": "metadata.circle", "direction": "desc" }
         }]))]);
         assert_eq!(shortcuts.len(), 1);
-        assert_eq!(shortcuts[0].metadata, "libraryKind=asmr\ncircle=test");
-        assert_eq!(shortcuts[0].sort_direction, SortDirection::Desc);
-    }
-
-    #[test]
-    fn entries_match_by_library_kind_and_asmr_work_ids() {
-        let meta = |pairs: &[(&str, Value)]| {
-            pairs
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.clone()))
-                .collect()
-        };
-        assert!(matches_entry(
-            "asmr",
-            &meta(&[("libraryKind", Value::from("asmr"))])
-        ));
-        assert!(matches_entry(
-            "asmr",
-            &meta(&[("workId", Value::from("RJ01"))])
-        ));
-        assert!(matches_entry("asmr", &meta(&[("rjCode", Value::from(1))])));
-        assert!(!matches_entry(
-            "asmr",
-            &meta(&[("workId", Value::from(""))])
-        ));
-        assert!(!matches_entry(
-            "asmr",
-            &meta(&[("libraryKind", Value::from("audio"))])
-        ));
-        assert!(matches_entry(
-            "audio",
-            &meta(&[("libraryKind", Value::from("audio"))])
-        ));
-        assert!(!matches_entry(
-            "audio",
-            &meta(&[("workId", Value::from("RJ01"))])
-        ));
-        assert!(!matches_entry(
-            "",
-            &meta(&[("libraryKind", Value::from(""))])
-        ));
+        assert_eq!(shortcuts[0].conditions.len(), 2);
+        let circle = Condition::field("circle", "is", vec!["test".to_string()]);
+        assert_eq!(shortcuts[0].conditions[1], circle);
+        assert_eq!(shortcuts[0].sort[0].direction, "desc");
     }
 }

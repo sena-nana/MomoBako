@@ -107,7 +107,7 @@ pub(in super::super) fn migrate_netease_playback_cache(
             Ok(connection) => connection,
             Err(_) => return Ok(()),
         };
-    let asset_map = load_asset_path_map(&connection, &repo.summary.repo_id).map_err(db_error)?;
+    let asset_map = load_asset_path_map(&connection, &repo.library).map_err(db_error)?;
     let target_dir = netease_playback_cache_dir(cache_root);
     fs::create_dir_all(&target_dir).map_err(io_error)?;
 

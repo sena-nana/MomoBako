@@ -40,7 +40,7 @@ fn assert_wav_preview() {
         let mut session = open(&model, width, height, theme);
         let before = session.accessibility_dump();
         assert!(has(&before, "播放"), "{name} 缺少播放按钮");
-        assert!(has(&before, "audio/tone.wav"), "{name} 缺少预览路径");
+        assert!(has(&before, "tone"), "{name} 缺少文件名");
         let play = before
             .iter()
             .find(|node| node.label.as_deref() == Some("播放"))
@@ -324,6 +324,7 @@ fn login_settings() -> ShellViewModel {
 fn ready_library() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.present_repository(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "动画素材".into(),
         path: "D:/Libraries/Anime".into(),
@@ -334,6 +335,7 @@ fn ready_library() -> ShellViewModel {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model
@@ -343,6 +345,8 @@ fn asset(path: &str, extension: &str) -> AssetDetail {
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: "asset".into(),
             repo_id: "repo".into(),
@@ -431,7 +435,7 @@ fn assert_preview_owns_the_page(nodes: &[nana_ui_devtools::agent::AccessibilityD
     assert!(
         nodes
             .iter()
-            .any(|node| node.label.as_deref() == Some("文件预览")),
+            .any(|node| node.label.as_deref() == Some("更多信息")),
         "窄屏缺少文件预览"
     );
     assert!(

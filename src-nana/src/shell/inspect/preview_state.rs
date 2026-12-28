@@ -1,6 +1,8 @@
 //! 详情与像素回写、开始预览、预览内容回写、共享媒体会话与播放集条目打开。
 
+use super::tags::ClockHint;
 use super::*;
+use crate::shell::files::FileRow;
 
 impl InspectState {
     /// 测试用：按扩展名打开预览，并用水合后的元数据草稿替换上一份（等于双击打开）。
@@ -16,10 +18,10 @@ impl InspectState {
         let kind = support::classify(&extension);
         self.generation += 1;
         self.target_path = Some(detail.summary.path.clone());
+        let before = self.current_asset();
         self.repo_id = Some(detail.summary.repo_id.clone());
         self.asset_id = Some(detail.summary.asset_id.clone());
         self.asset_kind = detail.asset_kind.clone();
-        self.expected_version = detail.summary.version;
         self.progress = detail.progress.clone();
         self.history.note(detail);
         self.virtual_asset = detail.summary.is_virtual;
@@ -30,14 +32,9 @@ impl InspectState {
         self.conflict_detail = None;
         // 上一个素材的保存还在路上时 `saving` 留着：同一时刻只发一次保存，结果按 `in_flight` 认素材。
         // 预览页四个输入随后按列表改写，单击详情卡按导语叠层改写。正在输入时不让这份详情冲掉草稿。
-        if self.dirty() {
-            eprintln!("Nana 还没保存的元数据草稿不随素材详情换掉");
-        } else {
-            let draft = MetadataDraft::from_detail(detail);
-            self.baseline = draft.clone();
-            self.draft = draft;
-        }
+        self.take_detail_under(before.as_ref(), detail);
         self.settle_reopened(detail);
+        self.settle_tag_menu();
         self.palette = super::super::palette::from_metadata_entries(&detail.metadata);
         self.facts = FileFacts {
             extension: extension.clone(),
@@ -48,9 +45,36 @@ impl InspectState {
             ..FileFacts::default()
         };
         support::fill_recorded_facts(&mut self.facts, &detail.metadata);
-        self.timers.clear_metadata();
+        // 等着保存的改动从现在起重新等。
+        self.apply_clock(ClockHint::Metadata);
         if preview {
             self.start_preview(&detail.summary.repo_id, &detail.summary.path, kind);
+        } else {
+            self.loading = false;
+            self.body = PreviewBody::Empty;
+        }
+    }
+
+    /// 压缩包里的文件没有素材：照列表那一行写事实，`preview` 时再按扩展名读内容。
+    pub(in super::super) fn note_loose(&mut self, repo_id: &str, row: &FileRow, preview: bool) {
+        let extension = row.extension.as_deref().unwrap_or_default();
+        let extension = support::extension_of(extension, &row.name);
+        let kind = support::classify(&extension);
+        self.generation += 1;
+        self.target_path = Some(row.path.clone());
+        self.repo_id = Some(repo_id.to_string());
+        self.asset_kind = row.asset_kind.clone();
+        self.kind = Some(kind.clone());
+        self.error.clear();
+        self.facts = FileFacts {
+            extension,
+            size_label: row.size_label.clone(),
+            modified_at: row.modified_at.clone(),
+            thumbnail_path: row.thumbnail_path.clone(),
+            ..FileFacts::default()
+        };
+        if preview {
+            self.start_preview(repo_id, &row.path, kind);
         } else {
             self.loading = false;
             self.body = PreviewBody::Empty;
@@ -90,6 +114,12 @@ impl InspectState {
             self.error = message;
         }
         true
+    }
+
+    /// 打开着的图内容换了：画面放掉，按新的重新读。
+    pub(in super::super) fn reload_image(&mut self, repo_id: &str, path: &str) {
+        self.drop_frame();
+        self.start_preview(repo_id, path, PreviewKind::Image);
     }
 
     pub(super) fn start_preview(&mut self, repo_id: &str, path: &str, kind: PreviewKind) {

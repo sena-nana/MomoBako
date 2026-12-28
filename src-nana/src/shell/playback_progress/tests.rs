@@ -198,7 +198,7 @@ fn finish(model: &mut ShellViewModel, request: &ProgressRecordRequest) {
 /// 预览页读好一段 30 秒的普通音频，正在播放。`progress` 是素材详情带来的进度。
 fn preview(progress: Option<AssetProgress>) -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::SelectedFile);
-    model.files.rows = vec![file_row()];
+    model.files.rows = vec![file_row()].into();
     model.reduce(ShellMessage::SelectFile {
         path: PATH.into(),
         asset_id: Some(ASSET.into()),
@@ -233,10 +233,12 @@ fn preview(progress: Option<AssetProgress>) -> ShellViewModel {
 
 fn file_row() -> crate::shell::FileRow {
     crate::shell::FileRow {
+        work_folder: None,
         asset_kind: None,
         asset_group: None,
         size_bytes: 0,
         protected_tip: String::new(),
+        content: Default::default(),
         path: PATH.into(),
         name: "track.wav".into(),
         kind: "file".into(),
@@ -266,6 +268,8 @@ fn detail(progress: Option<AssetProgress>) -> AssetDetail {
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: ASSET.into(),
             repo_id: "acceptance-repo".into(),

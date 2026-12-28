@@ -6,32 +6,38 @@ rust-version = "1.98"
 publish = false
 
 [dependencies]
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# 同名的字幕文件常是 GBK 或 Big5 编码。
+encoding_rs = "0.8"
 image = "0.25"
 flate2 = "1.1.9"
-# 只开 mp3、flac、ogg/vorbis。关掉默认的 wav/mkv，WAV 仍走自有解析。
-symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "ogg", "vorbis"] }
-zip = { version = "8.6", default-features = false, features = ["deflate"] }
-unarc-rs = "0.6.1"
+# 只开要放的音频。WAV 走自有解析；Opus 由 symphonia-opus 解（声道顺序见 `shell/audio_decode/opus.rs`）。
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "aac", "alac", "isomp4", "aiff", "pcm", "mkv"] }
+symphonia-opus = "0.1.3"
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 momobako-backend = { path = "../src-backend" }
 # view-macro：结构块容器的 `css!` 和 `#[derive(Store)]`，绑定式视图要用。
 # svg：自带的 lucide 图标（播放条、设置、日志、插件页）只有 SVG 源，不开就画不出来。
 # packaged-resources：启动时读发布包的 manifest，并回答 `nana-packager validate --run` 的自检。
-nana-ui = { git = "https://github.com/sena-nana/NanaUI.git", rev = "2c450e53a99c5152b9005f39c52b5338424dd328", features = ["hosted", "bundled-fonts", "components", "icons-tabler", "svg", "view-macro", "packaged-resources"] }
-nana-ui-core = { git = "https://github.com/sena-nana/NanaUI.git", rev = "2c450e53a99c5152b9005f39c52b5338424dd328" }
+nana-ui = { git = "https://github.com/sena-nana/NanaUI.git", rev = "478b9c4c9323a77dd204791392749284ae81c05b", features = ["hosted", "bundled-fonts", "components", "icons-tabler", "svg", "view-macro", "packaged-resources"] }
+nana-ui-core = { git = "https://github.com/sena-nana/NanaUI.git", rev = "478b9c4c9323a77dd204791392749284ae81c05b" }
 # 运行时装载插件包里的 `.vue` 模板。
-nana-ui-template = { git = "https://github.com/sena-nana/NanaUI.git", rev = "2c450e53a99c5152b9005f39c52b5338424dd328" }
-nana-ui-platform = { git = "https://github.com/sena-nana/NanaUI.git", rev = "2c450e53a99c5152b9005f39c52b5338424dd328" }
+nana-ui-template = { git = "https://github.com/sena-nana/NanaUI.git", rev = "478b9c4c9323a77dd204791392749284ae81c05b" }
+nana-ui-platform = { git = "https://github.com/sena-nana/NanaUI.git", rev = "478b9c4c9323a77dd204791392749284ae81c05b" }
+# 3D 模型的画面：读 GLB、相机和画到宿主纹理上的渲染器。glam 要和它用同一版。
+nana-ui-viewport3d = { git = "https://github.com/sena-nana/NanaUI.git", rev = "478b9c4c9323a77dd204791392749284ae81c05b" }
+glam = "0.30"
 # 预览里的 SVG 用 NanaUI 已经带着的 resvg 光栅（和 NanaUI 画 SVG 图片同一份），不另引第三方库。
-nana-svg-raster = { git = "https://github.com/sena-nana/NanaUI.git", rev = "2c450e53a99c5152b9005f39c52b5338424dd328" }
+nana-svg-raster = { git = "https://github.com/sena-nana/NanaUI.git", rev = "478b9c4c9323a77dd204791392749284ae81c05b" }
 
 [target.'cfg(windows)'.dependencies]
 # 把库内文件按绝对路径拖出窗口（Windows 复制拖放 DoDragDrop）。
 drag = "2.1.1"
 raw-window-handle = "0.6.2"
-# 系统媒体传输控件（测试构建不调用注册函数）、Media Foundation 视频解码和 ShellExecuteW 外部打开。
+# 系统媒体传输控件（测试构建不调用注册函数）、Media Foundation 视频解码、ShellExecuteW 外部打开，
+# 「用什么打开」列出登记的程序（Shell_Common、Registry），截屏（GDI）、全局按键，和剪贴板换过几次（DataExchange）。
 # StructuredStorage 和 Variant 给源读取器的 PROPVARIANT 用：解码停在半路时读容器写的全长。
-windows = { version = "0.62", features = ["Foundation", "Media", "Storage_Streams", "Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_MediaFoundation"] }
+windows = { version = "0.62", features = ["Foundation", "Media", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_MediaFoundation"] }
 
 [build-dependencies]
 # 把图标和版本信息编进 Windows 可执行文件，见 build.rs。
@@ -43,10 +49,11 @@ embed-resource = "3.0.11"
 acceptance = []
 
 [dev-dependencies]
+base64 = "0.22"
 # 离屏验收给证据文件算哈希。
 sha2 = "0.10"
 momobako-nana = { path = ".", features = ["acceptance"] }
-nana-ui-devtools = { git = "https://github.com/sena-nana/NanaUI.git", rev = "2c450e53a99c5152b9005f39c52b5338424dd328", features = ["runtime-agent"] }
+nana-ui-devtools = { git = "https://github.com/sena-nana/NanaUI.git", rev = "478b9c4c9323a77dd204791392749284ae81c05b", features = ["runtime-agent"] }
 
 [[bin]]
 name = "momobako-nana"

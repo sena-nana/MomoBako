@@ -10,11 +10,7 @@ const EPISODE: &str = "影片-海岸线-S01E03.mkv";
 const AUDIO: &str = "音声-RJ000000-02 雨夜.flac";
 
 fn scene() -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "continue-list")
-        .map(|(_, model)| model)
-        .expect("场景")
+    crate::shell::acceptance_scene("continue-list")
 }
 
 fn send(model: &mut ShellViewModel, message: ContinueMessage) {

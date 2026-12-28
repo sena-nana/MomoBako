@@ -1,135 +1,57 @@
-//! 搜索与筛选状态：查询、筛选条件、筛选栏输入草稿、搜索结果和仓库摘要候选。
+//! 搜索与筛选状态：生效的条件、搜索结果和仓库摘要候选。
 //!
-//! 也管打开搜索命中。切换芯片、提交颜色形状、改评分、
-//! 应用高级条件、库类型快捷方式和清除都会切到搜索面板并重新查询；仓库不可写时这些动作不生效。
+//! 也管打开搜索命中。挑取值、改评分、库类型快捷方式和清除都会切到搜索面板并重新查询。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 
 use crate::backend::services::repository::{
-    FacetFilter, FileBrowserSnapshot, RepositorySnapshot, RepositoryTagGroup, SearchHit,
+    Condition, FileBrowserSnapshot, RepositorySnapshot, RepositoryTagGroup, SearchHit,
+    SearchRequest, SearchSort,
 };
 
+use super::super::conditions::{self, fields};
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::super::workspace_refresh::SilentMessage;
 use super::super::{ShellMessage, ShellPage, ShellViewModel};
 use super::{InspectEffect, InspectMessage, InspectState};
 
+mod criteria;
 pub(in crate::shell) mod facets;
-mod request;
+pub(in crate::shell) mod finder;
+pub(in crate::shell) mod pills;
 pub(in crate::shell) mod save;
-pub(crate) use facets::{FacetAsk, FacetState, FilterScope, load as load_facets};
+pub(in crate::shell) mod suggest;
+pub use criteria::Criteria;
 pub use facets::{FacetBoard, FacetJob};
-pub(crate) use request::{build_search_request, parse_limit, split_list, toggle_filter};
-
-/// 排序方向，对应筛选栏的「升序 / 降序」下拉。
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum SortDirection {
-    #[default]
-    Asc,
-    Desc,
-}
-
-impl SortDirection {
-    /// 下拉选项的值。
-    pub fn value(self) -> &'static str {
-        match self {
-            Self::Asc => "asc",
-            Self::Desc => "desc",
-        }
-    }
-
-    /// 下拉里显示的文字。
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Asc => "升序",
-            Self::Desc => "降序",
-        }
-    }
-
-    /// 只有 `desc` 是降序，其余都按升序。
-    pub fn parse(value: &str) -> Self {
-        if value == "desc" {
-            Self::Desc
-        } else {
-            Self::Asc
-        }
-    }
-}
-
-/// 高级区的文本输入。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AdvancedField {
-    ExcludeQuery,
-    ExcludePaths,
-    ExcludeTags,
-    ExcludeFormats,
-    Metadata,
-    ExcludeMetadata,
-    Number,
-    ExcludeNumber,
-    Date,
-    ExcludeDate,
-    SortField,
-    Limit,
-}
-
-/// 可以逐项切换的筛选列表。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FilterList {
-    Kinds,
-    Tags,
-    Colors,
-    Shapes,
-    ExcludeTags,
-    ExcludeFormats,
-}
-
-/// 带「添加」按钮的两个输入：颜色和形状。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MetadataInput {
-    Colors,
-    Shapes,
-}
-
-impl MetadataInput {
-    /// 提交后切换的筛选列表。
-    pub fn list(self) -> FilterList {
-        match self {
-            Self::Colors => FilterList::Colors,
-            Self::Shapes => FilterList::Shapes,
-        }
-    }
-}
+pub(crate) use facets::{FacetState, FilterScope, load as load_facets};
 
 /// 结果列表一批显示多少条。
 pub(crate) const HIT_BATCH: usize = 200;
 
-/// 已生效的筛选条件。
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SearchFilters {
-    /// 素材类型，任意一种都算。
-    pub asset_kinds: Vec<String>,
-    pub tags: Vec<String>,
-    pub colors: Vec<String>,
-    pub shapes: Vec<String>,
-    pub exclude_tags: Vec<String>,
-    pub exclude_formats: Vec<String>,
-    pub exclude_query: String,
-    pub exclude_path_prefixes: String,
-    pub metadata_filters: String,
-    pub exclude_metadata_filters: String,
-    pub exclude_number_filters: String,
-    pub exclude_date_filters: String,
-    pub number_filters: String,
-    pub date_filters: String,
-    pub sort_field: String,
-    pub sort_direction: SortDirection,
-    pub limit: Option<usize>,
-    pub min_rating: Option<f64>,
-    /// 筛选栏里按取值点选的条件，字段和值都原样匹配。
-    pub facets: Vec<FacetFilter>,
+/// 一次取回来的一段命中。
+#[derive(Clone, Debug, Default)]
+pub struct SearchPage {
+    pub rows: Vec<SearchRow>,
+    /// 一共命中几条，不只这一段。
+    pub total: usize,
+    /// 全部命中都是同一种类型时是哪种。
+    pub kind: Option<String>,
+    /// 随机排用的种子。
+    pub seed: Option<u64>,
+}
+
+/// 命中里还没取回来的那些。
+#[derive(Clone, Debug, Default)]
+pub(in crate::shell) struct RestHits {
+    pub count: usize,
+    /// 连同没取回来的，都是哪一种类型。
+    pub kind: Option<String>,
+    /// 随机排用的种子，取下一段时传回去。
+    seed: Option<u64>,
+    /// 下一段正在取。
+    asking: bool,
 }
 
 /// 一条搜索命中。标签和元数据用于结果芯片、筛选候选和库类型快捷方式。
@@ -142,6 +64,8 @@ pub struct SearchRow {
     pub repo_name: String,
     pub tags: Vec<String>,
     pub metadata: BTreeMap<String, Value>,
+    /// 主类型，见 `FileRow::asset_kind`。
+    pub asset_kind: Option<String>,
     /// 封面的缩略图文件。
     pub thumbnail_path: Option<String>,
 }
@@ -157,6 +81,7 @@ impl SearchRow {
             repo_name: hit.repo_name,
             tags: hit.tags,
             metadata: hit.metadata,
+            asset_kind: hit.asset_kind,
             thumbnail_path: hit
                 .thumbnail_path
                 .map(|path| path.trim().to_string())
@@ -165,141 +90,36 @@ impl SearchRow {
     }
 }
 
-/// 可克隆的搜索请求。派发时再转成领域服务的 `SearchRequest`。
-#[derive(Clone, Debug, PartialEq)]
-pub struct SearchRequestDraft {
-    pub asset_kinds: Vec<String>,
-    pub query: String,
-    pub repo_id: Option<String>,
-    pub exclude_query: Option<String>,
-    pub tags: Vec<String>,
-    pub metadata_filters: Vec<(String, String)>,
-    pub exclude_tags: Vec<String>,
-    pub exclude_formats: Vec<String>,
-    pub exclude_metadata_filters: Vec<(String, String)>,
-    pub exclude_path_prefixes: Vec<String>,
-    pub exclude_number_filters: Vec<NumberBound>,
-    pub exclude_date_filters: Vec<DateBound>,
-    pub number_filters: Vec<NumberBound>,
-    pub date_filters: Vec<DateBound>,
-    pub sort_field: Option<String>,
-    pub sort_direction: Option<String>,
-    pub limit: Option<usize>,
-    pub min_rating: Option<f64>,
-    pub facet_filters: Vec<FacetFilter>,
-    /// 只搜这个文件夹（连同子文件夹）。
-    pub path_prefix: Option<String>,
-}
-
-/// 数值范围条件。两端都为空的条目在解析时丢掉。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NumberBound {
-    pub key: String,
-    pub min: Option<String>,
-    pub max: Option<String>,
-}
-
-/// 日期范围条件。两端都为空的条目在解析时丢掉。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DateBound {
-    pub key: String,
-    pub from: Option<String>,
-    pub to: Option<String>,
-}
-
-/// 筛选栏输入框的草稿。
-/// 只有「添加」「应用」或库类型快捷方式才把草稿写进条件。
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct SearchDraft {
-    pub color: String,
-    pub shape: String,
-    pub exclude_query: String,
-    pub exclude_paths: String,
-    pub exclude_tags: String,
-    pub exclude_formats: String,
-    pub metadata: String,
-    pub exclude_metadata: String,
-    pub number: String,
-    pub exclude_number: String,
-    pub date: String,
-    pub exclude_date: String,
-    pub sort_field: String,
-    pub sort_direction: SortDirection,
-    pub limit: String,
-}
-
-impl SearchDraft {
-    /// 高级区某个输入框的当前文字。
-    pub fn advanced(&self, field: AdvancedField) -> &str {
-        match field {
-            AdvancedField::ExcludeQuery => &self.exclude_query,
-            AdvancedField::ExcludePaths => &self.exclude_paths,
-            AdvancedField::ExcludeTags => &self.exclude_tags,
-            AdvancedField::ExcludeFormats => &self.exclude_formats,
-            AdvancedField::Metadata => &self.metadata,
-            AdvancedField::ExcludeMetadata => &self.exclude_metadata,
-            AdvancedField::Number => &self.number,
-            AdvancedField::ExcludeNumber => &self.exclude_number,
-            AdvancedField::Date => &self.date,
-            AdvancedField::ExcludeDate => &self.exclude_date,
-            AdvancedField::SortField => &self.sort_field,
-            AdvancedField::Limit => &self.limit,
-        }
-    }
-
-    fn advanced_mut(&mut self, field: AdvancedField) -> &mut String {
-        match field {
-            AdvancedField::ExcludeQuery => &mut self.exclude_query,
-            AdvancedField::ExcludePaths => &mut self.exclude_paths,
-            AdvancedField::ExcludeTags => &mut self.exclude_tags,
-            AdvancedField::ExcludeFormats => &mut self.exclude_formats,
-            AdvancedField::Metadata => &mut self.metadata,
-            AdvancedField::ExcludeMetadata => &mut self.exclude_metadata,
-            AdvancedField::Number => &mut self.number,
-            AdvancedField::ExcludeNumber => &mut self.exclude_number,
-            AdvancedField::Date => &mut self.date,
-            AdvancedField::ExcludeDate => &mut self.exclude_date,
-            AdvancedField::SortField => &mut self.sort_field,
-            AdvancedField::Limit => &mut self.limit,
-        }
-    }
-
-    /// 颜色或形状输入框的当前文字。
-    pub fn metadata_input(&self, key: MetadataInput) -> &str {
-        match key {
-            MetadataInput::Colors => &self.color,
-            MetadataInput::Shapes => &self.shape,
-        }
-    }
-
-    fn metadata_input_mut(&mut self, key: MetadataInput) -> &mut String {
-        match key {
-            MetadataInput::Colors => &mut self.color,
-            MetadataInput::Shapes => &mut self.shape,
-        }
-    }
-}
-
 /// 仓库摘要里一项素材的标签，标签候选从这里取。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AssetFacet {
+    pub path: String,
     pub tags: Vec<String>,
 }
 
-/// 搜索面板的附加状态：输入草稿、仓库摘要候选、要切到搜索面板的标记和等待目录的命中。
+/// 搜索面板的附加状态：仓库摘要候选、要切到搜索面板的标记和等待目录的命中。
 #[derive(Clone, Debug, Default)]
 pub struct SearchUi {
-    pub draft: SearchDraft,
     /// 按取值筛选。
     pub(crate) filter: FacetState,
-    /// 结果列表在第一批之外多显示了几批。
-    extra_batches: usize,
+    /// 标题栏的搜索框。
+    pub(crate) finder: finder::FinderState,
+    /// 在全部资源库里找，结果是命中列表。加了别的条件就回到当前资源库。
+    pub(crate) everywhere: bool,
+    /// 上次归约结束时，眼前是按条件找出来的结果。
+    viewing: bool,
+    /// 刚打开一条命中：离开结果时条件留着。
+    opened_hit: bool,
+    /// 眼前是从结果里打开的一条命中，条件还留着；去了别的页面就不留。
+    at_hit: bool,
+    /// 命中里还没取回来的。
+    pub(in crate::shell) rest: RestHits,
     /// 摘要所属的仓库。和活动仓库不同时不参与候选。
     pub facets_repo: Option<String>,
     pub facets: Vec<AssetFacet>,
     /// 摘要里仓库级的标签分组（例如 Eagle 迁过来的分组），元数据标签菜单的「标签分组」用。和 `facets` 同属 `facets_repo`。
     pub tag_groups: Vec<RepositoryTagGroup>,
-    reveal_panel: bool,
+    pub(in crate::shell) reveal_panel: bool,
     reveal_hit: Option<HitReveal>,
     /// 命中在别的仓库：等换仓库走完再读它所在的目录。
     /// 换仓库清空搜索时留着它。
@@ -328,29 +148,18 @@ struct HitReveal {
 }
 
 impl InspectState {
-    /// 标题栏角标和筛选栏「N 个条件」用的条件数。
-    pub(crate) fn active_filter_count(&self) -> usize {
-        self.filters.active_count()
-    }
-
     /// 只归约搜索与筛选消息，不写资源库，只读的资源库也能用。其余消息由 `InspectState::reduce` 自己处理。
     pub(super) fn reduce_search(&mut self, active_repo: Option<&str>, message: InspectMessage) {
         match message {
-            InspectMessage::SetQuery(value) => self.query = value,
             InspectMessage::RunSearch => self.run_search(active_repo),
             InspectMessage::ToggleFilterBar => self.filter_bar_open = !self.filter_bar_open,
-            InspectMessage::PressFilter => {
-                self.filter_bar_open = !self.filter_bar_open;
-                self.search_ui.reveal_panel = true;
+            InspectMessage::ToggleValue { field, value } => {
+                conditions::toggle(&mut self.criteria.items, &field, &value);
+                self.search_again(active_repo);
             }
-            InspectMessage::CloseFilterBar => self.filter_bar_open = false,
-            InspectMessage::ToggleFilter { key, value } => {
-                self.toggle_search_filter(active_repo, key, &value)
-            }
-            InspectMessage::ToggleFacet { key, value } => {
-                facets::toggle(&mut self.filters, &key, &value);
-                self.search_ui.reveal_panel = true;
-                self.run_filtered_search(active_repo);
+            InspectMessage::SetSort(sort) => {
+                self.criteria.sort = sort;
+                self.search_again(active_repo);
             }
             InspectMessage::ToggleFacetValues(key) => {
                 let expanded = &mut self.search_ui.filter.expanded;
@@ -358,39 +167,28 @@ impl InspectState {
                     expanded.insert(key);
                 }
             }
-            InspectMessage::ToggleMoreFilters => {
-                self.search_ui.filter.more_open = !self.search_ui.filter.more_open
-            }
             InspectMessage::FacetsLoaded { generation, result } => {
                 self.search_ui.filter.note_loaded(generation, result)
             }
             InspectMessage::RetryFacets => self.search_ui.filter.retry(),
-            InspectMessage::ShowMoreHits => self.search_ui.extra_batches += 1,
+            InspectMessage::ShowMoreHits => self.fetch_more_hits(active_repo),
             InspectMessage::SetMinimumRating(value) => {
-                self.filters.min_rating = value.filter(|rating| *rating > 0.0);
-                self.search_ui.reveal_panel = true;
-                self.run_filtered_search(active_repo);
+                self.criteria.set_rating(value);
+                self.search_again(active_repo);
             }
-            InspectMessage::SetMetadataInput { key, value } => {
-                *self.search_ui.draft.metadata_input_mut(key) = value
+            InspectMessage::ClearFilters => {
+                self.criteria = Criteria::default();
+                self.search_again(active_repo);
             }
-            InspectMessage::SubmitMetadataInput(key) => {
-                self.submit_metadata_input(active_repo, key)
+            InspectMessage::SearchColor(color) => {
+                self.search_ui.everywhere = false;
+                self.criteria = Criteria::default();
+                conditions::toggle(&mut self.criteria.items, fields::COLOR, &color);
+                self.search_again(active_repo);
             }
-            InspectMessage::SetAdvanced { field, value } => {
-                *self.search_ui.draft.advanced_mut(field) = value
-            }
-            InspectMessage::SetSortDirection(direction) => {
-                self.search_ui.draft.sort_direction = direction
-            }
-            InspectMessage::ApplyAdvanced => self.apply_advanced(active_repo),
-            InspectMessage::ClearFilters => self.clear_filters(active_repo),
-            InspectMessage::ApplyShortcut {
-                metadata,
-                sort_field,
-                sort_direction,
-            } => {
-                self.apply_shortcut(active_repo, metadata, sort_field, sort_direction);
+            InspectMessage::ApplyShortcut { conditions, sort } => {
+                self.apply_shortcut(conditions, sort);
+                self.search_again(active_repo);
             }
             InspectMessage::SearchFinished { generation, result } => {
                 self.note_search(generation, result)
@@ -400,92 +198,36 @@ impl InspectState {
         }
     }
 
-    /// 切换芯片后切到搜索面板并重新查询。
-    fn toggle_search_filter(&mut self, active_repo: Option<&str>, key: FilterList, value: &str) {
-        toggle_filter(&mut self.filters, key, value);
+    /// 条件或顺序变了：切到按条件看的结果并重新查。
+    fn search_again(&mut self, active_repo: Option<&str>) {
         self.search_ui.reveal_panel = true;
-        self.run_filtered_search(active_repo);
+        self.run_search(active_repo);
     }
 
-    /// 提交元数据筛选输入：去空白后按芯片切换，再清空输入框。
-    fn submit_metadata_input(&mut self, active_repo: Option<&str>, key: MetadataInput) {
-        let value = self.search_ui.draft.metadata_input(key).trim().to_string();
-        if value.is_empty() {
-            return;
+    /// 库类型快捷方式：它说到的字段换成它的条件，别的条件不动，顺序照它的。
+    fn apply_shortcut(&mut self, added: Vec<Condition>, sort: Vec<SearchSort>) {
+        for condition in &added {
+            condition.each_field(&mut |leaf| self.criteria.put(&leaf.field, None));
         }
-        self.toggle_search_filter(active_repo, key.list(), &value);
-        self.search_ui.draft.metadata_input_mut(key).clear();
+        self.criteria.items.extend(added);
+        self.criteria.sort = sort;
     }
 
-    /// 把高级区草稿写进条件。
-    fn apply_advanced(&mut self, active_repo: Option<&str>) {
-        let draft = &self.search_ui.draft;
-        self.filters.exclude_query = draft.exclude_query.trim().to_string();
-        self.filters.exclude_path_prefixes = draft.exclude_paths.trim().to_string();
-        self.filters.metadata_filters = draft.metadata.trim().to_string();
-        self.filters.exclude_tags = split_list(&draft.exclude_tags);
-        self.filters.exclude_formats = split_list(&draft.exclude_formats);
-        self.filters.exclude_metadata_filters = draft.exclude_metadata.trim().to_string();
-        self.filters.exclude_number_filters = draft.exclude_number.trim().to_string();
-        self.filters.exclude_date_filters = draft.exclude_date.trim().to_string();
-        self.filters.number_filters = draft.number.trim().to_string();
-        self.filters.date_filters = draft.date.trim().to_string();
-        self.filters.sort_field = draft.sort_field.trim().to_string();
-        self.filters.sort_direction = draft.sort_direction;
-        self.filters.limit = parse_limit(&draft.limit);
-        self.search_ui.reveal_panel = true;
-        self.run_filtered_search(active_repo);
-    }
-
-    /// 清空条件和全部输入框，查询保留。
-    fn clear_filters(&mut self, active_repo: Option<&str>) {
-        self.filters = SearchFilters::default();
-        self.search_ui.draft = SearchDraft::default();
-        self.search_ui.reveal_panel = true;
-        self.run_filtered_search(active_repo);
-    }
-
-    /// 库类型快捷方式：改写元数据和排序，
-    /// 清掉排除标签、排除格式和数量，其余高级输入按草稿生效。
-    fn apply_shortcut(
-        &mut self,
-        active_repo: Option<&str>,
-        metadata: String,
-        sort_field: String,
-        sort_direction: SortDirection,
-    ) {
-        let draft = &mut self.search_ui.draft;
-        draft.metadata = metadata.clone();
-        draft.exclude_tags.clear();
-        draft.exclude_formats.clear();
-        draft.limit.clear();
-        draft.sort_field = sort_field.clone();
-        draft.sort_direction = sort_direction;
-        self.filters.metadata_filters = metadata;
-        self.filters.exclude_query = draft.exclude_query.trim().to_string();
-        self.filters.exclude_path_prefixes = draft.exclude_paths.trim().to_string();
-        self.filters.exclude_tags.clear();
-        self.filters.exclude_formats.clear();
-        self.filters.exclude_metadata_filters = draft.exclude_metadata.trim().to_string();
-        self.filters.exclude_number_filters = draft.exclude_number.trim().to_string();
-        self.filters.exclude_date_filters = draft.exclude_date.trim().to_string();
-        self.filters.number_filters = draft.number.trim().to_string();
-        self.filters.date_filters = draft.date.trim().to_string();
-        self.filters.sort_field = sort_field;
-        self.filters.sort_direction = sort_direction;
-        self.filters.limit = None;
-        self.search_ui.reveal_panel = true;
-        self.run_filtered_search(active_repo);
-    }
-
-    /// 按当前查询和筛选搜索。没有任何条件时清空结果，不发请求，结果区回到等条件。
+    /// 按现在的条件找。结果看文件网格时由网格自己查（`sidebar::reveal`），命中列表只用在全部
+    /// 资源库里找的时候。没有任何条件时清空结果，不发请求，结果区回到等条件。
+    ///
+    /// 在全部资源库里找时只能是打的字；有了别的条件就回到当前资源库。
     fn run_search(&mut self, active_repo: Option<&str>) {
         self.search_generation += 1;
         let generation = self.search_generation;
-        self.search_ui.filter.searched_query = self.query.clone();
-        self.search_ui.extra_batches = 0;
-        let request = self.search_request(active_repo);
-        if !request.has_criteria() {
+        self.search_ui.rest = RestHits::default();
+        self.search_ui.everywhere &= self.criteria.only_words();
+        let stranded = active_repo.is_none() && !self.criteria.only_words();
+        if stranded {
+            eprintln!("Nana 筛选需要活动仓库");
+        }
+        let in_grid = active_repo.is_some() && !self.search_ui.everywhere;
+        if stranded || in_grid || self.criteria.is_empty() {
             self.results.clear();
             self.searching = false;
             self.searched = false;
@@ -496,56 +238,83 @@ impl InspectState {
         self.search_error.clear();
         self.effects.push(InspectEffect::Search {
             generation,
-            request,
+            request: SearchRequest {
+                limit: Some(HIT_BATCH),
+                ..self.search_request(active_repo)
+            },
         });
     }
 
-    /// 现在的查询和条件拼成的请求。
-    pub(crate) fn search_request(&self, active_repo: Option<&str>) -> SearchRequestDraft {
-        build_search_request(
-            &self.query,
-            &self.filters,
-            &FilterScope {
-                repo_id: active_repo.map(str::to_string),
-                path: self.search_ui.filter.scope.path.clone(),
+    /// 接着取下一段命中。取的时候列表照旧，回来以后接在后面。
+    fn fetch_more_hits(&mut self, active_repo: Option<&str>) {
+        let rest = &mut self.search_ui.rest;
+        if rest.count == 0 || std::mem::replace(&mut rest.asking, true) {
+            return;
+        }
+        let seed = rest.seed;
+        self.search_generation += 1;
+        self.effects.push(InspectEffect::Search {
+            generation: self.search_generation,
+            request: SearchRequest {
+                seed,
+                offset: self.results.len(),
+                limit: Some(HIT_BATCH),
+                ..self.search_request(active_repo)
             },
-        )
+        });
+    }
+
+    /// 现在的条件拼成的请求。
+    pub(crate) fn search_request(&self, active_repo: Option<&str>) -> SearchRequest {
+        if self.search_ui.everywhere {
+            return self.criteria.request(&FilterScope::default());
+        }
+        self.local_request(active_repo)
+    }
+
+    /// 同样的条件，只在当前资源库的范围里找。
+    fn local_request(&self, active_repo: Option<&str>) -> SearchRequest {
+        self.criteria.request(&FilterScope {
+            repo_id: active_repo.map(str::to_string),
+            path: self.search_ui.filter.scope.path.clone(),
+        })
     }
 
     /// 有条件可存。
     pub(in crate::shell) fn can_save_search(&self) -> bool {
-        self.search_request(None).has_criteria()
-    }
-
-    /// 结果列表画出来的几条。结果可能有几千条，分批显示。
-    pub(in crate::shell) fn shown_hits(&self) -> &[SearchRow] {
-        let shown = HIT_BATCH * (self.search_ui.extra_batches + 1);
-        &self.results[..self.results.len().min(shown)]
-    }
-
-    /// 筛选生效却没有活动仓库时只清空结果。
-    fn run_filtered_search(&mut self, active_repo: Option<&str>) {
-        if active_repo.is_none() && self.filters.has_active_filters() {
-            eprintln!("Nana 筛选需要活动仓库");
-            self.search_generation += 1;
-            self.results.clear();
-            self.searching = false;
-            self.searched = false;
-            return;
-        }
-        self.run_search(active_repo);
+        !self.criteria.is_empty()
     }
 
     /// 只接受最近一次请求的结果。成功时哪怕一条都没有也算跑完；失败时保留上一批结果并写出错误。
-    fn note_search(&mut self, generation: u64, result: Result<Vec<SearchRow>, String>) {
+    fn note_search(&mut self, generation: u64, result: Result<SearchPage, String>) {
         if generation != self.search_generation {
             eprintln!("Nana 忽略过期的搜索结果");
             return;
         }
         self.searching = false;
+        let more = std::mem::take(&mut self.search_ui.rest.asking);
         match result {
-            Ok(rows) => {
-                self.results = rows;
+            Ok(page) => {
+                if !more {
+                    self.results.clear();
+                }
+                // 取这一段以前又删过或加过文件时会重一两条。
+                let known = self.results.iter();
+                let known = known
+                    .map(|row| (row.repo_id.clone(), row.path.clone()))
+                    .collect::<HashSet<_>>();
+                let empty = page.rows.is_empty();
+                let fresh = page.rows.into_iter();
+                self.results.extend(
+                    fresh.filter(|row| !known.contains(&(row.repo_id.clone(), row.path.clone()))),
+                );
+                let count = page.total.saturating_sub(self.results.len());
+                self.search_ui.rest = RestHits {
+                    count: if empty { 0 } else { count },
+                    kind: page.kind,
+                    seed: page.seed,
+                    asking: false,
+                };
                 self.searched = true;
                 self.search_error.clear();
             }
@@ -575,18 +344,29 @@ impl InspectState {
         self.pending_open = Some(row);
     }
 
-    /// 切换资源库时清空查询、结果和条件，收起筛选栏。
-    /// 筛选栏输入框的草稿属于筛选栏，不清。
-    pub(crate) fn reset_search(&mut self) {
+    /// 不再按条件看：条件和结果都清掉。
+    fn forget_conditions(&mut self) {
         self.search_generation += 1;
-        self.query.clear();
-        self.search_ui.filter.searched_query.clear();
+        self.search_ui.everywhere = false;
+        self.search_ui.rest = RestHits::default();
         self.results.clear();
-        self.filters = SearchFilters::default();
-        self.filter_bar_open = false;
+        self.criteria = Criteria::default();
         self.searching = false;
         self.searched = false;
         self.search_error.clear();
+        self.search_ui.filter.follow_seen();
+        self.search_ui.at_hit = false;
+    }
+
+    /// 切换资源库时清空结果和条件，收起搜索框的面板。
+    ///
+    /// 为了打开别的资源库里的一条命中而切换时，条件和命中列表都留着，返回还能接着看。
+    pub(crate) fn reset_search(&mut self) {
+        if self.search_ui.after_switch.is_none() {
+            self.forget_conditions();
+        }
+        self.filter_bar_open = false;
+        self.search_ui.finder = finder::FinderState::default();
         self.search_ui.reveal_hit = None;
         self.search_ui.preview_after_browse = false;
     }
@@ -640,6 +420,7 @@ fn note_snapshot(inspect: &mut InspectState, snapshot: &RepositorySnapshot) {
         .assets
         .iter()
         .map(|asset| AssetFacet {
+            path: asset.path.clone(),
             tags: asset.tags.clone(),
         })
         .collect();
@@ -649,11 +430,13 @@ fn note_snapshot(inspect: &mut InspectState, snapshot: &RepositorySnapshot) {
 /// 打开搜索命中：关掉预览、回到全部文件，必要时先切换资源库，再读命中所在目录。
 /// 目录读不了时仍然选中命中、直接读详情。
 pub(in crate::shell) fn open_hit(model: &mut ShellViewModel, row: SearchRow) {
+    model.inspect.search_ui.opened_hit = true;
     model.workspace.library_category = LibraryCategory::All;
     model.workspace.panel = WorkspacePanel::Files;
     model.page = ShellPage::FileList;
     model.player.disarm_preview_audio();
     model.inspect.clear();
+    model.detail_asks.void();
     if model.workspace.active_repo_id.as_deref() != Some(row.repo_id.as_str()) {
         if !model
             .workspace
@@ -674,6 +457,17 @@ pub(in crate::shell) fn open_hit(model: &mut ShellViewModel, row: SearchRow) {
         return;
     }
     reveal_in_current(model, row);
+}
+
+/// 从按条件找出来的结果里打开了一个压缩包：条件留着，回来接着看。`folder` 是包所在的文件夹。
+pub(in crate::shell) fn keep_conditions(model: &mut ShellViewModel, folder: &str) {
+    model.inspect.search_ui.opened_hit = true;
+    model.inspect.search_ui.filter.hit_folder = Some(folder.to_string());
+}
+
+/// 从压缩包回到结果。
+pub(in crate::shell) fn resume(model: &mut ShellViewModel) {
+    crate::shell::sidebar::reveal(model);
 }
 
 /// 换仓库走完：命中还在这个仓库时接着读它所在的目录。目标缺失时目录读不了，命中不再打开。

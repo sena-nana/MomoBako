@@ -62,14 +62,7 @@ fn assets_directory_lists_only_fixture_children() {
     );
 
     let harness = ShellHarness::mount(model);
-    for label in [
-        "根目录",
-        "assets",
-        "covers",
-        "直属文件",
-        "直属子文件夹",
-        "当前视图总条目",
-    ] {
+    for label in ["assets", "covers", "1 项，按"] {
         assert!(harness.find(label).is_some(), "目录页缺少「{label}」");
     }
     for label in ["cover.png", "page.pdf", "选择一个文件或文件夹"] {

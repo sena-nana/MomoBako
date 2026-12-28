@@ -1,6 +1,6 @@
 //! 预览和元数据状态机测试。搜索与筛选的测试在 `shell/inspect/search/tests.rs`。
 //!
-//! 覆盖预览分派、元数据编辑和筛选栏的分支。不启动仓库服务，也不写用户目录。
+//! 覆盖预览分派、元数据编辑和更多条件的分支。不启动仓库服务，也不写用户目录。
 
 use serde_json::{Value, json};
 
@@ -32,6 +32,8 @@ fn asset(
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: "asset".into(),
             repo_id: "repo".into(),
@@ -75,6 +77,7 @@ fn meta(key: &str, value: Value) -> MetadataEntry {
 fn writable_shell() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.repositories.push(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "库".into(),
         path: "C:/repo".into(),
@@ -85,6 +88,7 @@ fn writable_shell() -> ShellViewModel {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model.workspace.active_repo_id = Some("repo".into());

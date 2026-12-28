@@ -49,6 +49,7 @@ pub(in super::super) fn map_file_browser_entries(
                 thumbnail_size: None,
                 asset_kind: None,
                 asset_group: None,
+                work_folder: None,
                 path: entry.path.clone(),
                 name: entry.name,
                 kind: kind.to_string(),
@@ -77,18 +78,12 @@ pub(in super::super) fn map_file_browser_entries(
 }
 
 pub(in super::super) fn map_trash_browser_entries(
-    mut entries: Vec<FileSystemEntry>,
+    entries: Vec<FileSystemEntry>,
     asset_map: &BTreeMap<String, AssetPathRecord>,
     thumbnail_map: &BTreeMap<(String, String), ThumbnailRecord>,
     manifest: &TrashManifest,
 ) -> Vec<FileBrowserEntry> {
-    entries.sort_by(|left, right| match (&left.kind, &right.kind) {
-        (FileSystemEntryKind::Directory, FileSystemEntryKind::File) => std::cmp::Ordering::Less,
-        (FileSystemEntryKind::File, FileSystemEntryKind::Directory) => std::cmp::Ordering::Greater,
-        _ => left.name.to_lowercase().cmp(&right.name.to_lowercase()),
-    });
-
-    entries
+    let mut listed = entries
         .into_iter()
         .map(|entry| {
             let trash_path = entry.path.clone();
@@ -100,6 +95,8 @@ pub(in super::super) fn map_trash_browser_entries(
                 FileSystemEntryKind::Directory => "directory",
                 FileSystemEntryKind::File => "file",
             };
+            // 回收站里的名字带着唯一标识，给人看的是原来的。
+            let name = operation::entry_name(&original_path).to_string();
             let asset_record = asset_map.get(&original_path);
             let asset_id = asset_record.map(|record| record.asset_id.clone());
             let status = asset_record
@@ -139,8 +136,9 @@ pub(in super::super) fn map_trash_browser_entries(
                 thumbnail_size: None,
                 asset_kind: None,
                 asset_group: None,
+                work_folder: None,
                 path: trash_path,
-                name: entry.name,
+                name,
                 kind: kind.to_string(),
                 extension: entry.extension,
                 size_bytes,
@@ -163,12 +161,14 @@ pub(in super::super) fn map_trash_browser_entries(
                 local_absolute_path,
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    listed.sort_by_cached_key(|entry| (entry.kind == "file", entry.name.to_lowercase()));
+    listed
 }
 
 pub(in super::super) fn attach_browser_entry_metadata(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     mut entries: Vec<FileBrowserEntry>,
 ) -> Result<Vec<FileBrowserEntry>, rusqlite::Error> {
     let asset_ids = entries

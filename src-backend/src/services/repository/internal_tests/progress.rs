@@ -103,7 +103,7 @@ fn chosen_status_is_not_covered_by_progress() {
     assert_eq!(continues(&state, &repo_id), ["after.wav"]);
 
     let postpone = |path: &str| {
-        upsert_metadata_value(
+        put_test_metadata(
             &open(&state, &repo_id),
             &ids[path],
             "listeningStatus",
@@ -183,14 +183,10 @@ fn undoing_other_fields_does_not_bring_the_chosen_status_back() {
             source: None,
         })
         .expect("rating");
-    let undone = state
-        .undo_last_revision(RevisionActionRequest {
-            repo_id: repo_id.clone(),
-            asset_id: asset_id.clone(),
-        })
-        .expect("undo");
-    let status = undone
-        .asset
+    super::operation::undo(&state, &repo_id);
+    let status = state
+        .load_asset_detail(&repo_id, asset_id)
+        .expect("asset detail should load")
         .metadata
         .iter()
         .find(|entry| entry.key == "listeningStatus")
@@ -439,10 +435,7 @@ fn partial_reads_agree_with_search() {
         let searched = state
             .search_assets(SearchRequest {
                 repo_id: Some(repo_id.clone()),
-                facet_filters: Some(vec![FacetFilter {
-                    key: key.into(),
-                    values: vec![value.into()],
-                }]),
+                query: EntryQuery::of(Condition::field(key, "is", value)),
                 ..SearchRequest::default()
             })
             .expect("search")

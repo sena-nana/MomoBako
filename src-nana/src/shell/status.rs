@@ -5,6 +5,7 @@
 //! - 各领域在失败处直接 [`StatusState::fail`]：宿主打开、定位、拖出，最小化到托盘，资源库列表和摘要，
 //!   文件区以外发起的目录读取，素材详情，元数据保存，播放集读写，设置和系统日志，
 //!   智能文件夹删除，添加资源库时的文件夹选择，来源下载里失败的条目；
+//! - 撤销和重做没走成的（`operations.rs`）；
 //! - 播放控制和播放集成员这类写在播放器内部的失败，由播放器排进待取的失败，归约结束时取走；
 //! - 文件操作（`files.error`）、文件夹树（`sidebar.tree_error`）、智能文件夹（`sidebar.smart_error`）
 //!   和设置数据（`admin.load_error`：插件、缓存、API 契约和外部连接的读取）四个领域字段：新写了一次
@@ -55,6 +56,10 @@ pub enum FailureSource {
     Metadata,
     /// 文件操作：`files.error`，在文件列表里就近显示。
     Files,
+    /// 撤销和重做：没有可撤的、现在不能撤，或者有几项没退回。
+    Operation,
+    /// 把东西收进资源库。
+    Gather,
     /// 播放集和条目的读写、播放器类型。
     Playlist,
     /// 播放控制和播放集成员。
@@ -168,7 +173,7 @@ impl StatusState {
 /// 一个操作。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Activity {
-    busy: [bool; 11],
+    busy: [bool; 10],
     /// 正在看的文件：换成别的文件算开始一个操作。
     selection: Option<String>,
 }
@@ -189,10 +194,9 @@ impl Activity {
                 model.files.loading && !follow_up_directory,
                 model.files.mutating,
                 model.tree_sync.running(),
-                // 保存元数据、搜索、导出。
+                // 保存元数据、搜索。
                 model.inspect.saving(),
                 model.inspect.searching,
-                model.files.export.busy,
                 // 智能文件夹的增改删。
                 model.sidebar.smart_draft.busy,
                 // 插件操作、执行仓库动作。结构更新后台重读动作列表不算：
@@ -218,7 +222,8 @@ impl Activity {
     }
 }
 
-/// 不靠忙碌标志、由消息本身表示的操作开始：打开、定位、拖出，选仓库、重试启动和打开智能文件夹。打开、定位和拖出先过守卫（有仓库、有路径、能拖出），守卫拦下的请求不清。
+/// 不靠忙碌标志、由消息本身表示的操作开始：打开、定位，选仓库、重试启动和打开智能文件夹。打开和定位先过守卫（有仓库、有路径），守卫拦下的请求不清；取用
+/// 在真的开始时自己清（`take::hand`）。
 /// 刷新文件夹树看忙碌标志（[`Activity`]），被拦下的点击不清。
 pub(super) fn starts_operation(message: &ShellMessage) -> bool {
     let filled = |text: &str| !text.trim().is_empty();
@@ -230,12 +235,6 @@ pub(super) fn starts_operation(message: &ShellMessage) -> bool {
         }) => *has_repo && filled(absolute_path),
         ShellMessage::Input(InputMessage::RevealEntry { absolute_path }) => filled(absolute_path),
         ShellMessage::Input(InputMessage::OpenExternalUrl { url }) => filled(url),
-        ShellMessage::Input(InputMessage::StartExternalDrag {
-            paths,
-            trash,
-            backend_kind,
-            ..
-        }) => !*trash && backend_kind == "filesystem" && paths.iter().any(|path| filled(path)),
         ShellMessage::SelectWorkspaceRepository(_)
         | ShellMessage::StartupRetry
         | ShellMessage::Sidebar(SidebarMessage::OpenSmartFolder(_)) => true,
@@ -289,7 +288,7 @@ pub(crate) enum StatusLine {
     Failure(String),
     /// 警告色的提醒条：最近一次要提醒的结果，例如来源下载一项也没有下载到。
     Warning(String),
-    /// 「正在同步仓库状态」：读资源库列表、读仓库摘要或读素材详情时。
+    /// 「正在同步仓库状态」：读资源库列表、读仓库摘要、后台同步或读素材详情时。
     Busy,
     /// 同步进度：这一步的文案和百分比（扫描、写入、刷新三档）。
     Progress {
@@ -342,11 +341,14 @@ fn shown_in_place(model: &ShellViewModel, source: FailureSource) -> bool {
     }
 }
 
-/// 在刷新资源库（从读列表到选完仓库）、选仓库（同步、读摘要到重读目录）或读素材详情。
+/// 在刷新资源库（从读列表到选完仓库）、选仓库（同步、读摘要到重读目录）、打开以后在后台同步或读素材详情。
 /// 启动和换仓库由启动页显示进度，侧栏收着，不显示这一行。
 pub(crate) fn busy(model: &ShellViewModel) -> bool {
     let workspace = &model.workspace;
-    workspace.list_loading || workspace.snapshot_loading || model.inspect.detail_loading()
+    workspace.list_loading
+        || workspace.snapshot_loading
+        || workspace.quiet_sync.is_some()
+        || model.inspect.detail_loading()
 }
 
 #[cfg(test)]

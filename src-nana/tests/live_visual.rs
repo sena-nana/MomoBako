@@ -1,7 +1,7 @@
 //! 实况工作区的视觉、点击和输入验收。
 //!
 //! 文档由生产挂载函数建出（`acceptance_document_at_width`，内部是 `mount_shell`），在 1200×800 和
-//! 960×600 的浅深色下截图，再查布局盒：标题栏控件和中文窗口按钮都在，文件列、详情和播放条不互相压住，
+//! 960×600 的浅深色下截图，再查布局盒：标题栏控件和中文窗口按钮都在，布局菜单、工具和任务读数不互相压住，
 //! 底部入口留在侧栏里；读不到像素时失败，不当作通过。另测窗口按钮、启动页、缺失页和智能文件夹对话框的
 //! 点击，重挂以后输入框里的字和光标不丢，以及指针停在滚动区上时 overlay 滚动条画在内容上面。
 
@@ -21,7 +21,7 @@ use nana_ui::runtime::{Entity, StableNodeId, TextInput};
 use nana_ui::theme::{SemanticPalette, ThemeAppearance};
 use nana_ui_devtools::agent::{
     AccessibilityDumpNode, AgentSession, BoundsDump, RuntimeAgentSession,
-    protocol::{HitDump, RectDump, ThemeName},
+    protocol::{RectDump, ThemeName},
 };
 use nana_ui_devtools::offscreen;
 use nana_ui_platform::host::WindowCommand;
@@ -30,16 +30,7 @@ use nana_ui_platform::{InputModifiers, WindowId};
 const NAMES: [&str; 3] = ["photos", "audio", "cover.png"];
 const LAYOUT_TOOLS: [&str; 1] = ["布局"];
 const FOOTER: [&str; 4] = ["设置", "拓展", "任务", "日志"];
-const TOOLBAR: [&str; 2] = ["详情", "添加"];
-const PLAYER: [&str; 7] = [
-    "未选择播放内容",
-    "0:00 / 0:00",
-    "列表循环",
-    "上一首",
-    "下一首",
-    "当前队列",
-    "播放",
-];
+const TOOLBAR: [&str; 1] = ["添加"];
 
 #[test]
 fn live_workspace_title_bar_layout_and_clicks_hold() {
@@ -272,7 +263,7 @@ fn assert_missing() {
 fn assert_clicks() {
     let mut model = live_files();
     let mut session = open_session(model.clone(), 1200, 800, ThemeName::Light);
-    assert_eq!(search_placeholder(&session), "搜索文件名、标签、元数据");
+    assert_eq!(search_placeholder(&session), "搜索名字、标签、颜色");
 
     click_label(&mut session, "折叠侧边栏");
     let _ = pump(&mut session, &mut model);
@@ -337,39 +328,23 @@ fn assert_clicks() {
         .and_then(|node| node.value);
     assert_eq!(value.as_deref(), Some("封面检索"));
 
-    click_label(&mut session, "显示筛选栏");
+    click_label(&mut session, "更多条件");
+    let _ = pump(&mut session, &mut model);
+    assert!(
+        has_label(&session.accessibility_dump(), "收起更多条件"),
+        "没有展开更多条件"
+    );
+    click_label(&mut session, "收起更多条件");
     let _ = pump(&mut session, &mut model);
     let nodes = session.accessibility_dump();
-    assert!(
-        has_label(&nodes, "筛选「动画素材」"),
-        "打开筛选后没有筛选栏"
-    );
-    assert!(
-        nodes
-            .iter()
-            .any(|node| node.role == "button" && node.label.as_deref() == Some("关闭筛选栏")),
-        "筛选栏缺少关闭按钮"
-    );
-
-    click_label(&mut session, "隐藏筛选栏");
-    let _ = pump(&mut session, &mut model);
-    let nodes = session.accessibility_dump();
+    assert!(!has_label(&nodes, "收起更多条件"), "更多条件没有收起");
     assert_eq!(
         nodes
             .iter()
-            .filter(|node| node.label.as_deref() == Some("显示筛选栏"))
+            .filter(|node| node.label.as_deref() == Some("更多条件"))
             .count(),
         1,
-        "筛选开关被重复挂载"
-    );
-    assert!(
-        nodes
-            .iter()
-            .all(|node| node.label.as_deref() != Some("隐藏筛选栏"))
-    );
-    assert!(
-        !has_label(&nodes, "筛选「动画素材」"),
-        "关闭筛选后筛选栏还在"
+        "面板被重复挂载"
     );
 }
 
@@ -379,22 +354,20 @@ fn assert_smart_folder_dialog() {
     click_label(&mut session, "新建智能文件夹");
     let _ = pump(&mut session, &mut model);
     let nodes = session.accessibility_dump();
-    for label in ["新建智能文件夹", "名称", "父级", "匹配方式", "取消", "创建"] {
+    for label in ["新建智能文件夹", "名称", "放在", "取消", "创建"] {
         assert!(has_label(&nodes, label), "新建智能文件夹缺少 {label}");
     }
     // 下拉框由字段名命名，值是当前选项。
-    for (label, value) in [("父级", "顶层智能文件夹"), ("匹配方式", "全部匹配")] {
-        let combo = nodes
-            .iter()
-            .find(|node| node.role == "combo-box" && node.label.as_deref() == Some(label))
-            .unwrap_or_else(|| panic!("下拉框 {label} 没有字段名"));
-        assert_eq!(
-            combo.value.as_deref(),
-            Some(value),
-            "下拉框 {label} 的当前值"
-        );
-    }
-    assert_eq!(input_placeholder(&session, "名称"), "例如 高评分 PSD");
+    let place = nodes
+        .iter()
+        .find(|node| node.role == "combo-box" && node.label.as_deref() == Some("放在"))
+        .expect("下拉框「放在」没有字段名");
+    assert_eq!(
+        place.value.as_deref(),
+        Some("顶层智能文件夹"),
+        "默认放在最上层"
+    );
+    assert_eq!(input_placeholder(&session, "名称"), "例如 高评分参考");
     let dialog_shot = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target/nana-live-visual/smart-folder-dialog.png");
     session
@@ -464,7 +437,6 @@ fn shot_path(theme: ThemeName, width: u32, height: u32) -> PathBuf {
 fn assert_title_bar(nodes: &[AccessibilityDumpNode]) {
     assert!(has_label(nodes, "折叠侧边栏"), "缺少侧栏开关");
     assert!(has_label(nodes, "全局搜索"), "缺少全局搜索");
-    assert!(has_label(nodes, "显示筛选栏"), "缺少筛选开关");
     // 窗口按钮的名称来自 Nana 的框架文案表，默认中文。
     for control in ["最小化", "最大化", "关闭"] {
         assert!(
@@ -490,15 +462,6 @@ fn assert_title_bar(nodes: &[AccessibilityDumpNode]) {
         .iter()
         .find(|node| node.role == "text-input" && node.label.as_deref() == Some("全局搜索"))
         .expect("全局搜索");
-    let filter = nodes
-        .iter()
-        .find(|node| node.role == "button" && node.label.as_deref() == Some("显示筛选栏"))
-        .expect("显示筛选栏");
-    assert!(
-        filter.bounds.width > 24.0 && filter.bounds.height > 8.0,
-        "筛选开关布局盒为空：{:?}",
-        filter.bounds
-    );
     assert!(
         search.bounds.width > 24.0 && search.bounds.height > 8.0,
         "搜索框布局盒为空：{:?}",
@@ -506,22 +469,10 @@ fn assert_title_bar(nodes: &[AccessibilityDumpNode]) {
     );
     let center = center_slot(nodes, search, title);
     assert!(
-        contains(&title.bounds, &filter.bounds),
-        "筛选开关不在标题栏内 {:?} / {:?}",
-        filter.bounds,
-        title.bounds
-    );
-    assert!(
-        contains(&center.bounds, &filter.bounds),
-        "筛选开关不在标题栏中间槽 {:?} / {:?}",
-        filter.bounds,
+        contains(&center.bounds, &search.bounds),
+        "搜索框不在标题栏中间槽 {:?} / {:?}",
+        search.bounds,
         center.bounds
-    );
-    assert!(
-        !intersects(&filter.bounds, &search.bounds),
-        "筛选开关与搜索框相交 {:?} / {:?}",
-        filter.bounds,
-        search.bounds
     );
 }
 
@@ -555,7 +506,7 @@ fn contains(outer: &BoundsDump, inner: &BoundsDump) -> bool {
         && inner.y + inner.height <= outer.y + outer.height + 0.5
 }
 
-/// 宽窗里文件名必须真的露在列表里；最小窗只要求看得到的部分不压在播放条下。
+/// 宽窗里文件名必须真的露在列表里。
 fn assert_file_layout(
     session: &RuntimeAgentSession,
     nodes: &[AccessibilityDumpNode],
@@ -574,21 +525,7 @@ fn assert_file_layout(
             })
             .unwrap_or_else(|| panic!("缺少文件名 {name}"))
     });
-    let player = nodes
-        .iter()
-        .filter(|node| {
-            node.label
-                .as_deref()
-                .is_some_and(|label| PLAYER.contains(&label))
-        })
-        .collect::<Vec<_>>();
-    assert!(!player.is_empty(), "缺少播放条");
-    for node in modes
-        .iter()
-        .chain(tools.iter())
-        .chain(names.iter())
-        .chain(player.iter())
-    {
+    for node in modes.iter().chain(tools.iter()).chain(names.iter()) {
         assert!(
             node.bounds.width > 0.0 && node.bounds.height > 0.0,
             "布局盒为空：{:?}",
@@ -613,26 +550,9 @@ fn assert_file_layout(
     for name in &names {
         let probe = AgentSession::scene_probe(session, name.id)
             .unwrap_or_else(|| panic!("读不到文件名布局盒 {:?}", name.label));
-        // 滚动区外的卡片被裁掉，画面上看不到，不算和播放条重叠。
-        let Some(shown) = visible_part(&name.bounds, &probe.clips) else {
-            continue;
-        };
-        visible_names += 1;
-        for bar in &player {
-            assert!(
-                !intersects(&shown, &bar.bounds),
-                "文件名 {:?} 与播放条 {:?} 相交",
-                name.label,
-                bar.label
-            );
-        }
-        if let Some(hit) = probe.occluded_by {
-            assert!(
-                !is_player(&hit),
-                "播放条遮挡文件名 {:?}: {:?}",
-                name.label,
-                hit.label
-            );
+        // 滚动区外的卡片被裁掉，画面上看不到。
+        if visible_part(&name.bounds, &probe.clips).is_some() {
+            visible_names += 1;
         }
     }
     assert!(
@@ -680,12 +600,6 @@ fn visible_part(bounds: &BoundsDump, clips: &[RectDump]) -> Option<BoundsDump> {
         width: right - left,
         height: bottom - top,
     })
-}
-
-fn is_player(hit: &HitDump) -> bool {
-    hit.label
-        .as_deref()
-        .is_some_and(|label| PLAYER.contains(&label))
 }
 
 /// 按无障碍名找可以点的控件：按钮，或者 NanaUI 原生菜单和弹层的触发器（读屏角色是菜单，如「导入」）。
@@ -748,8 +662,6 @@ fn live_files() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.present_repository(repository("ready"));
     model.reduce(ShellMessage::FileBrowserLoaded(Ok(snapshot())));
-    // 有正在播放的条目，文件页才放播放条；这一条不在播放集里，写「未选择播放内容」。
-    model.player.current_id = Some("gone".into());
     model.reduce(ShellMessage::TaskProgressLoaded(vec![
         running_task("task-1"),
         running_task("task-2"),
@@ -775,6 +687,7 @@ fn running_task(task_id: &str) -> TaskProgressSnapshot {
 
 fn repository(status: &str) -> WorkspaceRepository {
     WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "动画素材".into(),
         path: "D:/Libraries/Anime".into(),
@@ -785,6 +698,7 @@ fn repository(status: &str) -> WorkspaceRepository {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     }
 }
@@ -793,6 +707,7 @@ fn snapshot() -> FileBrowserSnapshot {
     let entries = NAMES
         .into_iter()
         .map(|name| FileBrowserEntry {
+            work_folder: None,
             thumbnail_size: None,
             asset_kind: None,
             asset_group: None,

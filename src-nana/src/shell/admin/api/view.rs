@@ -29,10 +29,7 @@ use super::super::marks;
 use super::super::style::{
     self, Edge, Gap, Hairline, action, column, inset, label, mono, pad, pad_xy, row, wrapping,
 };
-use super::{
-    ApiMessage, can_send, endpoints, request_summary, selected_ref, target_text, token_preview,
-    visible,
-};
+use super::{ApiMessage, can_send, endpoints, request_summary, selected_ref, target_text, visible};
 use crate::theme_map::tiers;
 
 const TRANSPORTS: [(&str, &str); 3] = [
@@ -57,7 +54,7 @@ pub(crate) struct PlaygroundHead {
     pub error: String,
     pub notice: String,
     /// API 数、Base URL、Token 和契约传输方式。
-    pub meta: [String; 4],
+    pub meta: [String; 3],
 }
 
 /// 请求栏的选项和状态。
@@ -147,12 +144,7 @@ impl PlaygroundSignals {
             can_send: can_send(model),
             error,
             notice,
-            meta: [
-                endpoints(model).len().to_string(),
-                base,
-                token_preview(model),
-                contract,
-            ],
+            meta: [endpoints(model).len().to_string(), base, contract],
         });
         let endpoint = selected_ref(model);
         let is_http = endpoint
@@ -307,9 +299,9 @@ fn send_button(text: &'static str, head: Signal<PlaygroundHead>) -> El<nana_ui::
         .on_cx(|_, _: &Activate, cx| cx.dispatch_program_all(api(ApiMessage::Send)))
 }
 
-/// 四个元信息块：API 数、Base URL、Token 和契约传输方式。
+/// 三个元信息块：API 数、Base URL 和契约传输方式。
 fn meta(head: Signal<PlaygroundHead>) -> AnyView {
-    let blocks = ["API", "Base URL", "Token", "契约"]
+    let blocks = ["API", "Base URL", "契约"]
         .into_iter()
         .enumerate()
         .map(|(index, name)| {
@@ -595,7 +587,7 @@ fn request_column(signals: PlaygroundSignals) -> AnyView {
             .into_any(),
     );
     // 勾选框带自己的标签，标签就是读屏名称；字号、字重和弱色跟别的字段标题一致。
-    let mut checkbox = Checkbox::new("Authorization: Bearer token", initial.include_auth);
+    let mut checkbox = Checkbox::new("带上签名", initial.include_auth);
     checkbox.style.set_control_height(None);
     checkbox.style.set_foreground(Some(Role::Muted));
     {

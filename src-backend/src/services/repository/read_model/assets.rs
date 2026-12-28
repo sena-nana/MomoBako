@@ -39,12 +39,18 @@ pub(in super::super) fn load_metadata_fields(
 
 pub(in super::super) fn load_asset_detail_from_connection(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     kinds: &AssetKinds,
+    session_id: &str,
 ) -> Result<AssetDetail, rusqlite::Error> {
-    let summary = load_asset_summary(connection, repo_id, asset_id)?
+    let mut summary = load_asset_summary(connection, repo_id, asset_id)?
         .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows)?;
+    WholeFolders::load(connection, repo_id, kinds)?.state_folder(
+        connection,
+        repo_id,
+        &mut summary,
+    )?;
     let asset_kind = kinds.resolve(
         &summary.extension,
         &load_metadata_map(connection, asset_id)?,
@@ -52,7 +58,8 @@ pub(in super::super) fn load_asset_detail_from_connection(
     let mut metadata = normalize_metadata_entries(load_metadata_entries(connection, asset_id)?);
     overlay_progress_entries(connection, asset_id, &mut metadata)?;
     let revisions = load_revision_entries(connection, asset_id)?;
-    let (can_undo, can_redo) = load_revision_availability(connection, repo_id, asset_id)?;
+    let (can_undo, can_redo) =
+        operation::load_asset_availability(connection, repo_id, session_id, asset_id)?;
 
     Ok(AssetDetail {
         summary,
@@ -67,7 +74,7 @@ pub(in super::super) fn load_asset_detail_from_connection(
 
 pub(in super::super) fn load_asset_summary(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
 ) -> Result<Option<AssetSummary>, rusqlite::Error> {
     connection
@@ -127,7 +134,7 @@ row.get::<_, Option<String>>(18)?,
         .map(
             |(
                 asset_id,
-                repo_id,
+                _,
                 path,
                 filename,
                 extension,
@@ -148,9 +155,11 @@ added_to_library_at,
             )| {
                 let tags = load_tags(connection, &asset_id)?;
                 Ok(AssetSummary {
+work_folder: None,
+within_work: false,
 added_to_library_at,
                     asset_id,
-                    repo_id,
+                    repo_id: repo_id.repo_id().to_string(),
                     path,
                     filename,
                     extension,
@@ -177,7 +186,7 @@ added_to_library_at,
 
 pub(in super::super) fn load_asset_summary_from_transaction(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
 ) -> Result<Option<AssetSummary>, rusqlite::Error> {
     let base = tx
@@ -237,7 +246,7 @@ row.get::<_, Option<String>>(18)?,
 
     let Some((
         asset_id,
-        repo_id,
+        _,
         path,
         filename,
         extension,
@@ -272,9 +281,11 @@ row.get::<_, Option<String>>(18)?,
     let tags = tag_rows.collect::<Result<Vec<String>, _>>()?;
 
     Ok(Some(AssetSummary {
+        work_folder: None,
+        within_work: false,
         added_to_library_at,
         asset_id,
-        repo_id,
+        repo_id: repo_id.repo_id().to_string(),
         path,
         filename,
         extension,

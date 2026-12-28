@@ -9,20 +9,20 @@
 //! - `shell/files/navigate.rs`：键盘移动选择、全选、取消选择和要先确认的删除；
 //! - `shell/files/mutation.rs`：变更守卫、对话框提交和变更结果；
 //! - `shell/files/hardlink.rs`：硬链接候选的读取、确认和跳过；
-//! - `shell/files/export.rs`：资源库导出对话框；
 //! - `shell/files/thumbnail.rs`：缩略图的空闲预取、尺寸写回和自定义缩略图；
 //! - `shell/files/covers.rs`：搜索结果行的封面；
 //! - `shell/files/ensure.rs`：浏览时逐条请后端生成还没有的缩略图；
 //! - `shell/files/virtual_prefetch.rs`：来源目录还有下一页时，空闲后再读下一页，只生成缩略图、不画进列表；
 //! - `shell/files/display.rs`：素材展示方式和它的持久化；
+//! - `shell/files/whole_folder.rs`：代表整个文件夹的条目按文件夹移动、改名和删除，以及改回普通文件夹；
 //! - `shell/files/sort.rs`：排序字段、方向和换排序以后的重读；
 //! - `shell/files/operation.rs`：任务弹层「仓库操作」行上属于文件表面的部分。
 //!
 //! 框选手势、修饰键、系统对话框、拖放手势和缩略图解码不在这里完成。
 
 use crate::backend::services::repository::{
-    AssetGroup, AssetSummary, EagleLibraryImportSummary, FileBrowserEntry, FileBrowserSnapshot,
-    FileTreeNode,
+    AssetGroup, AssetSummary, EagleLibraryImportSummary, ExpectedEntry, FileBrowserEntry,
+    FileBrowserSnapshot, FileTreeNode, OperationRequest, WorkFolder,
 };
 
 use super::repo_operation::OperationRequests;
@@ -30,14 +30,16 @@ use super::workspace::{LibraryCategory, WorkspacePanel};
 
 pub(super) mod batch;
 mod browse;
+pub(in crate::shell) mod content;
 mod covers;
 mod display;
 mod ensure;
-mod export;
 mod grouping;
 mod hardlink;
+mod held;
 mod kind_view;
 mod library_rows;
+mod manual_group;
 mod menu_branch;
 mod mutation;
 mod navigate;
@@ -45,20 +47,24 @@ mod operation;
 pub(super) mod organize;
 mod reduce;
 pub(super) mod rename_batch;
+pub(super) mod replaced;
 mod row_list;
 mod selection;
 mod sort;
 mod thumbnail;
 mod virtual_prefetch;
+mod whole_folder;
 
 pub(crate) mod local_time;
 
 use browse::{BrowsePending, ImportFollowup};
-use export::ExportDraft;
 use operation::FilesOperation;
 
 pub use batch::{BatchChange, BatchMessage, BatchOutcome};
-pub(super) use batch::{NotePlace, write_fields};
+pub(super) use batch::{NotePlace, undone, write_fields};
+#[cfg(test)]
+pub(super) use content::tests as content_tests;
+pub use content::{ContentPage, RowContent, VirtualQuery};
 pub use display::{DisplayMode, ThumbnailScale, display_mode_path};
 pub use ensure::EnsuredThumbnail;
 pub(in crate::shell) use grouping::{Folded, fold};
@@ -66,6 +72,7 @@ pub use hardlink::HardlinkPrompt;
 pub(crate) use hardlink::hardlink_label;
 pub(in crate::shell) use kind_view::progress;
 pub(super) use library_rows::LibraryRows;
+pub(in crate::shell) use manual_group::{GroupOffer, is_manual_key};
 pub use menu_branch::BranchSource;
 pub(crate) use menu_branch::MenuBranch;
 pub(super) use navigate::next_slot;
@@ -73,13 +80,13 @@ pub use navigate::{MoveStep, NavigationKey};
 pub(super) use operation::{FileOperation, ReadProgress};
 pub use organize::{OrganizeEffect, OrganizeMessage};
 pub use reduce::FilesLayer;
-pub(super) use reduce::{leave_preview, note_detail, note_saved, reduce};
+pub(super) use reduce::{follow_selection, leave_preview, note_detail, note_saved, reduce};
 pub use rename_batch::{RenameMessage, RenameOutcome};
-pub(super) use row_list::RowList;
+pub(super) use row_list::{ListedVersion, RowList};
 pub use sort::{FileSort, SortField};
 
 /// 列表行。合并键是 `kind:path`，避免同名文件和文件夹互相覆盖。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FileRow {
     pub path: String,
     pub name: String,
@@ -88,6 +95,8 @@ pub struct FileRow {
     pub asset_kind: Option<String>,
     /// 成组素材的归属：专辑、系列这些。同组成员的 `key` 相同。
     pub asset_group: Option<AssetGroup>,
+    /// 这一条代表的整个文件夹。`path` 是里面的主文件，移动、改名和删除用文件夹的路径。
+    pub work_folder: Option<WorkFolder>,
     pub asset_id: Option<String>,
     pub is_virtual: bool,
     /// 来源条目已经落在本机的文件。打开和定位优先用它，不拼仓库根。
@@ -122,6 +131,8 @@ pub struct FileRow {
     pub metadata: std::collections::BTreeMap<String, serde_json::Value>,
     /// 从 Eagle 迁来的带密码文件夹的提示。空字符串表示没有保护。
     pub protected_tip: String,
+    /// 查询结果里的行内容是后取的，见 `files/content.rs`；别处的一直是读全的。
+    pub content: RowContent,
 }
 
 /// 右键菜单锚点。坐标来自次级按键。
@@ -165,6 +176,7 @@ impl FileRow {
             kind: entry.kind.clone(),
             asset_kind: entry.asset_kind.clone(),
             asset_group: entry.asset_group.clone(),
+            work_folder: entry.work_folder.clone(),
             asset_id: entry.asset_id.clone(),
             is_virtual: entry.is_virtual,
             local_absolute_path: entry.local_absolute_path.clone(),
@@ -186,6 +198,7 @@ impl FileRow {
             source_payload: entry.source_payload.clone(),
             metadata: entry.metadata.clone(),
             protected_tip: protected_tip(entry),
+            content: RowContent::Ready,
         }
     }
 
@@ -196,6 +209,7 @@ impl FileRow {
             (!extension.is_empty()).then(|| extension.to_ascii_lowercase())
         };
         Self::from_entry(&FileBrowserEntry {
+            work_folder: asset.work_folder.clone(),
             thumbnail_size: None,
             asset_kind: None,
             asset_group: None,
@@ -234,7 +248,11 @@ impl FileRow {
     }
 
     /// 显示标题：文件去掉末尾的扩展名（不分大小写），目录保留原名。
+    /// 压缩包里的写全名，什么格式都有，一眼看得出来；代表整个文件夹的写文件夹的名字。
     pub fn display_title(&self) -> String {
+        if self.work_folder.is_some() || super::archive_page::is_inside(&self.path) {
+            return self.name.clone();
+        }
         entry_display_title(&self.kind, &self.name, self.extension.as_deref())
     }
 }
@@ -271,13 +289,6 @@ fn metadata_u32(
     }
 }
 
-/// 智能文件夹查询交给文件列表的只读行。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VirtualQuery {
-    pub count: usize,
-    pub rows: Vec<FileRow>,
-}
-
 /// 点击行时的选择方式，由点下去时按着的修饰键决定（`input::HeldModifiers`）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SelectionMode {
@@ -303,6 +314,10 @@ pub enum FileDialog {
     /// 整理没做完要问、做完了要说。
     OrganizePlan,
     Copy,
+    /// 移到别的文件夹，路径的写法和复制一样。
+    Move,
+    /// 从压缩包里取出来放在哪，写法同上。
+    TakeTo,
     Import,
     ImportArchive,
     ImportEagle,
@@ -323,12 +338,14 @@ pub struct FileContext {
 }
 
 impl FileContext {
-    pub(super) fn from_model(model: &super::ShellViewModel) -> Self {
+    pub(crate) fn from_model(model: &super::ShellViewModel) -> Self {
         let repository = model.workspace.active_repository();
         Self {
             repo_id: model.workspace.active_repo_id.clone(),
-            writable: repository
-                .is_some_and(|item| repository_is_writable(&item.status, &item.capabilities)),
+            // 压缩包里的东西不能改，只能取出来。
+            writable: super::archive_page::inside(model).is_none()
+                && repository
+                    .is_some_and(|item| repository_is_writable(&item.status, &item.capabilities)),
             missing: model.navigation_locked(),
             trash: model.workspace.panel == WorkspacePanel::Trash,
             smart_folder: model.workspace.panel == WorkspacePanel::SmartFolder,
@@ -392,33 +409,31 @@ pub enum FilesEffect {
         repo_id: String,
         path: String,
         new_name: String,
+        expected: Vec<ExpectedEntry>,
     },
-    /// 路径和新名字。`undo` 为真时是把上一次改名改回去。
+    /// 路径和新名字。
     RenameBatch {
         repo_id: String,
         items: Vec<(String, String)>,
-        undo: bool,
+        expected: Vec<ExpectedEntry>,
+    },
+    /// 撤销或重做一件事。`moves_files` 是会不会动到文件，只改元数据的不用播放器放开。
+    ApplyOperation {
+        request: OperationRequest,
+        moves_files: bool,
     },
     Organize(OrganizeEffect),
     Copy {
         repo_id: String,
         sources: Vec<String>,
         parent: Option<String>,
+        expected: Vec<ExpectedEntry>,
     },
     Move {
         repo_id: String,
         sources: Vec<String>,
         parent: String,
-    },
-    Import {
-        repo_id: String,
-        parent: Option<String>,
-        sources: Vec<String>,
-    },
-    ImportArchive {
-        repo_id: String,
-        parent: Option<String>,
-        archive_path: String,
+        expected: Vec<ExpectedEntry>,
     },
     ImportEagle {
         repo_id: String,
@@ -430,6 +445,7 @@ pub enum FilesEffect {
         repo_id: String,
         paths: Vec<String>,
         mode: Option<String>,
+        expected: Vec<ExpectedEntry>,
     },
     MutateTrash {
         repo_id: String,
@@ -459,16 +475,17 @@ pub enum FilesEffect {
         repo_id: String,
         asset_id: String,
     },
+    /// 按编号读查询结果里条目的内容，见 `shell/files/content.rs`。
+    LoadContent {
+        repo_id: String,
+        folder: String,
+        asset_ids: Vec<String>,
+    },
     /// 给一批素材加减标签或设评分。
     BatchMetadata {
         repo_id: String,
         asset_ids: Vec<String>,
         change: BatchChange,
-    },
-    /// 撤销一次批量编辑。元素是素材 id 和那次写下的修订。
-    UndoBatchMetadata {
-        repo_id: String,
-        changes: Vec<(String, String)>,
     },
     PersistDisplayMode,
     /// 读取目录里还没解码的缩略图文件。
@@ -497,6 +514,8 @@ pub enum FilesEffect {
         repo_id: String,
         path: String,
         source_url: String,
+        /// 用户自己粘贴的地址，不是元数据、来源或候选带来的。
+        pasted: bool,
     },
     /// 保存、清除或刷新一条自定义缩略图。字节只在剪贴板 data URL 时带上。
     MutateThumbnail {
@@ -506,22 +525,6 @@ pub enum FilesEffect {
         action: String,
         source_path: Option<String>,
         image_bytes: Option<Vec<u8>>,
-    },
-    /// 压缩包导出。调用前必须已有真实输出路径。
-    ExportArchive {
-        repo_id: String,
-        format: String,
-        output_path: String,
-        compression: String,
-        encrypt: bool,
-        password: String,
-    },
-    /// Git 导出。远端、分支和说明来自对话框，空值在调度时省略。
-    ExportGit {
-        repo_id: String,
-        remote: String,
-        branch: String,
-        message: String,
     },
     /// 写入系统剪贴板，例如元数据里的来源链接。
     CopyText(String),
@@ -557,6 +560,10 @@ pub enum FilesMessage {
     ClearSelection,
     /// 状态条和 Delete 键的删除：回收站里的彻底删除第一次只等确认。
     RequestDelete,
+    /// 从卡片上给这一个文件加标签：选中它，详情里打开标签菜单。
+    TagEntry(String),
+    /// 从卡片上直接播放；一组时依次放组里的。
+    PlayEntry(String),
     /// 多选时的批量编辑。
     Batch(BatchMessage),
     /// 批量重命名，见 `shell/files/rename_batch.rs`。
@@ -587,11 +594,6 @@ pub enum FilesMessage {
     ListResized(f32),
     /// 选一个类型视图（「插件/界面」的编号）。
     SetView(String),
-    /// 展开或收起元数据里的标签组。`expanded` 是点之前画出来的状态。
-    ToggleTags {
-        path: String,
-        expanded: bool,
-    },
     /// 打开或关上标签菜单。
     ToggleTagMenu,
     /// 标签菜单开了或关了（框架发的 `PopoverToggled`）。
@@ -616,16 +618,6 @@ pub enum FilesMessage {
     DraftChanged(String),
     CloseDialog,
     SubmitDialog,
-    SetExportField {
-        field: String,
-        value: String,
-    },
-    CloseExport,
-    SubmitExport,
-    /// 排队保存对话框，让用户选出压缩包输出路径。
-    ChooseExportOutput,
-    /// 导出协议返回。成功文案来自宿主，失败是真实错误。
-    ExportFinished(Result<String, String>),
     DeleteSelected,
     RestoreSelected,
     RestoreAll,
@@ -671,9 +663,15 @@ pub enum FilesMessage {
         repo_id: String,
         result: Result<String, String>,
     },
+    /// 查询结果的一批内容。`repo_id` 是请求时的资源库。
+    ContentLoaded {
+        repo_id: String,
+        result: Result<ContentPage, String>,
+    },
     NoteError(String),
-    /// 缩略图已经写入。路径是缓存文件，用来重新解码纹理。
+    /// 缩略图已经写入。路径是缓存文件，用来重新解码纹理。`repo_id` 是请求时的仓库。
     ThumbnailSaved {
+        repo_id: String,
         path: String,
         thumbnail_path: Option<String>,
         custom: bool,
@@ -700,10 +698,12 @@ pub struct FilesState {
     /// 缩略图大小。列表模式不用。
     pub(super) thumbnail_scale: ThumbnailScale,
     pub(super) sort: FileSort,
-    pub(super) rows: Vec<FileRow>,
-    pub(super) virtual_rows: Vec<FileRow>,
+    pub(super) rows: RowList,
+    pub(super) virtual_rows: RowList,
     /// `virtual_rows` 是第几份查询结果。
     virtual_seq: u64,
+    /// `virtual_rows` 的内容读到哪了。
+    content: content::ContentQueue,
     /// 分类视图正在显示的素材。从仓库摘要筛出来，当前目录的 `rows` 留着，回到「全部」不用再读。
     pub(super) category_rows: RowList,
     /// 库类型视图开着时，`category_rows` 是它的行，见 `files/library_rows.rs`。
@@ -736,6 +736,10 @@ pub struct FilesState {
     pub(super) selected: Vec<String>,
     pub(super) primary: Option<String>,
     pub(super) anchor: Option<String>,
+    /// 选着的和对话框里的各是哪一件，见 `shell/files/held.rs`。
+    held: held::HeldEntries,
+    /// 预览页开着，只选了它这一个文件，不带上同组的：删除和改名只管正在看的。
+    previewing_alone: bool,
     /// 彻底删除在等第二次确认时的选择。选择变了就作废。
     delete_armed: Option<Vec<String>>,
     /// 多选时的批量编辑，见 `shell/files/batch.rs`。
@@ -747,8 +751,6 @@ pub struct FilesState {
     /// 右侧详情收起了。和展示方式一起存。
     pub(super) detail_hidden: bool,
     pub(super) dialog: FileDialog,
-    /// 导出对话框。默认关闭，首页不提供入口。
-    pub(super) export: ExportDraft,
     /// 对任务弹层「仓库操作」行的请求，归约结束时交给壳层的槽位。
     pub(super) operation: OperationRequests,
     operation_kind: Option<FilesOperation>,
@@ -767,6 +769,8 @@ pub struct FilesState {
     sampled_palettes: std::collections::HashMap<String, Vec<String>>,
     /// 浏览时生成缩略图的队列：排过哪些、在途的是哪条、列表换过没有（`shell/files/ensure.rs`）。
     ensure: ensure::EnsureQueue,
+    /// 换上新列表时大小或修改时间变了的文件，归约收尾时处理（`shell/files/replaced.rs`）。
+    replaced: std::collections::HashSet<String>,
     /// 来源目录下一页的缩略图预取。不画进列表，见 `shell/files/virtual_prefetch.rs`。
     virtual_page: virtual_prefetch::VirtualPagePrefetch,
     pub(super) name_draft: String,
@@ -808,7 +812,9 @@ pub struct FilesState {
     /// 单击只在右侧详情里看，双击或「预览」才进入预览页。
     pub(super) select_only: Option<String>,
     /// 单击发起、还没回来的素材读取。回来时保持「只选中」；别处发起的读取回来就进入预览。
-    pub(super) click_load: Option<String>,
+    pub(in crate::shell) click_load: Option<String>,
+    /// 同一个文件在 `click_load` 之外还排着几次单击的读取。
+    pub(super) click_again: usize,
     /// 右键菜单里指针和焦点各自所在的分组（「缩略图」「加入播放列表」），据此展开子菜单。
     pub(super) menu_branch: MenuBranch,
     /// 右键菜单里等第二次点击确认的那一项（回收站的「彻底删除」）。
@@ -817,8 +823,6 @@ pub struct FilesState {
     pub(super) list_width: Option<f32>,
     /// 元数据编辑里「新建标签」的输入草稿。
     pub(super) tag_draft: String,
-    /// 用户手动展开或收起标签组的那个文件。别的文件按「有标签就展开」。
-    pub(super) tags_open: Option<(String, bool)>,
     /// 已经读回的素材详情的素材 id。空字符串表示还没有。详情卡只在和条目的素材 id 相同
     /// 时叠下面那份元数据，不改列表行。
     detail_asset_id: String,
@@ -874,22 +878,45 @@ impl FilesState {
         }
     }
 
+    /// [`Self::listed_rows`] 现在是第几版。一样时除了缩略图没变过，用不着缩略图的接着用上次算的。
+    pub(super) fn listed_version(&self, ctx: &FileContext) -> ListedVersion {
+        let rows = if ctx.smart_folder {
+            &self.virtual_rows
+        } else if ctx.category_virtual || (!ctx.trash && self.library_rows != LibraryRows::Off) {
+            &self.category_rows
+        } else {
+            &self.rows
+        };
+        ListedVersion {
+            facts: rows.facts(),
+            hidden: self.library_rows == LibraryRows::Hidden,
+            view: ctx.smart_folder.then(|| self.view_version()).flatten(),
+        }
+    }
+
     /// [`Self::listed_rows`] 的拥有副本，选择和菜单拿去用。
     pub(super) fn visible_rows(&self, ctx: &FileContext) -> Vec<FileRow> {
         self.listed_rows(ctx).into_iter().cloned().collect()
     }
 
     /// 当前列表里这条的虚拟标记和本机绝对路径。不在列表里时是 `None`。
-    pub(crate) fn host_facts(
-        &self,
-        ctx: &FileContext,
-        path: &str,
-    ) -> Option<(bool, Option<String>)> {
-        self.listed_rows(ctx)
-            .into_iter()
-            .find(|row| row.path == path)
-            .map(|row| (row.is_virtual, row.local_absolute_path.clone()))
+    pub(crate) fn host_facts(&self, ctx: &FileContext, path: &str) -> Option<HostFacts> {
+        let mut rows = self.listed_rows(ctx).into_iter();
+        let row = rows.find(|row| row.path == path)?;
+        Some(HostFacts {
+            is_virtual: row.is_virtual,
+            local: row.local_absolute_path.clone(),
+            unread: row.blank(),
+        })
     }
+}
+
+/// 列表里一个条目打开、定位时要知道的。
+pub(crate) struct HostFacts {
+    pub(crate) is_virtual: bool,
+    pub(crate) local: Option<String>,
+    /// 内容还没读到，`local` 空着不等于没有。
+    pub(crate) unread: bool,
 }
 
 /// 规整仓库相对路径：去空白、反斜杠转正斜杠、去掉首尾斜杠。
@@ -897,13 +924,26 @@ pub(in crate::shell) fn normalize_path(path: &str) -> String {
     path.trim().replace('\\', "/").trim_matches('/').to_string()
 }
 
+/// 要读的目录：同 [`normalize_path`]，留着压缩包最外层末尾的 `//`。
+pub(in crate::shell) fn directory_path(path: &str) -> String {
+    match path.trim().strip_suffix("//") {
+        Some(archive) => format!("{}//", normalize_path(archive)),
+        None => normalize_path(path),
+    }
+}
+
 impl FilesState {
+    /// 列表滚到选中的那一条。
+    pub(in crate::shell) fn bring_into_view(&mut self) {
+        self.reveal_seq += 1;
+    }
+
     /// 列表上已经是这个目录（回收站和普通目录分开认）。还没有快照时不是。
     pub(crate) fn shows_directory(&self, path: &str, trash: bool) -> bool {
         self.shown_directory
             .as_ref()
             .is_some_and(|(shown, shown_trash)| {
-                *shown_trash == trash && shown == &normalize_path(path)
+                *shown_trash == trash && shown == &directory_path(path)
             })
     }
 
@@ -914,6 +954,11 @@ impl FilesState {
 }
 
 /// 变更请求里的父目录：根目录写成 `None`。
+/// 正看着的文件夹，最外层是空的。
+pub(super) fn here(model: &super::ShellViewModel) -> Option<String> {
+    parent_path(&model.files.current_path)
+}
+
 fn parent_path(path: &str) -> Option<String> {
     let path = normalize_path(path);
     if path.is_empty() { None } else { Some(path) }

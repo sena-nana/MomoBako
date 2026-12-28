@@ -67,6 +67,7 @@ fn model(mode: DisplayMode) -> ShellViewModel {
     model
         .workspace
         .present_repository(momobako_nana::shell::WorkspaceRepository {
+            synced: false,
             repo_id: "repo".into(),
             name: "我的资源库".into(),
             path: "D:/Libraries".into(),
@@ -77,6 +78,7 @@ fn model(mode: DisplayMode) -> ShellViewModel {
             cache_status: String::new(),
             cache_path: None,
             login_expired: false,
+            library: None,
             logged_out: false,
         });
     model.reduce(ShellMessage::Files(FilesMessage::SetDisplayMode(mode)));

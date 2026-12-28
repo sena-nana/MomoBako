@@ -13,11 +13,7 @@ const LAST_CHILD: &str = "刷新缩略图";
 
 /// 打开着 cover.png 右键菜单的文件页。
 fn menu() -> ShellHarness {
-    let model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == "live-menu")
-        .expect("场景 live-menu")
-        .1;
+    let model = crate::shell::acceptance_scene("live-menu");
     let mut harness = ShellHarness::mount(model);
     harness.take_messages();
     harness
@@ -286,6 +282,7 @@ fn refreshing_a_thumbnail_asks_the_backend_to_regenerate_it() {
 
     let cached = "C:/acceptance/.momo/thumbnails/cover.jpg".to_string();
     harness.apply(ShellMessage::Files(FilesMessage::ThumbnailSaved {
+        repo_id,
         path: "cover.png".into(),
         thumbnail_path: Some(cached.clone()),
         custom: false,
@@ -300,11 +297,7 @@ fn refreshing_a_thumbnail_asks_the_backend_to_regenerate_it() {
 /// 播放集子项画的是播放集名称。动作标签是「加入 早晨」，展开后画面上这一项是「早晨」。
 #[test]
 fn playlist_group_draws_the_playlist_name() {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == "live-menu")
-        .expect("场景 live-menu")
-        .1;
+    let mut model = crate::shell::acceptance_scene("live-menu");
     model
         .files
         .entry_menu

@@ -23,11 +23,7 @@ mod sidebar_tree;
 
 /// 列表模式的文件页：assets 文件夹、cover.png 和 notes/page.pdf，资源库可写。
 fn files_page() -> ShellViewModel {
-    super::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == "files-list-mode")
-        .map(|(_, model)| model)
-        .expect("列表模式的文件页场景")
+    super::acceptance_scene("files-list-mode")
 }
 
 fn files(model: &mut ShellViewModel, message: FilesMessage) {
@@ -80,11 +76,7 @@ fn reloaded_at(model: &ShellViewModel, current_path: String) -> ShellMessage {
 
 /// 启动后读到一条硬链接候选的文件页（inbox/cover.png 与 cover.png 哈希一致），之前排下的请求清掉。
 fn hardlink_page() -> (ShellViewModel, String) {
-    let mut model = super::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == "hardlink-dialog")
-        .map(|(_, model)| model)
-        .expect("硬链接确认场景");
+    let mut model = super::acceptance_scene("hardlink-dialog");
     let repo_id = model.workspace.active_repo_id.clone().expect("活动仓库");
     let _ = model.files.take_effects();
     let _ = model.workspace.take_effects();
@@ -149,6 +141,7 @@ fn browser_of(model: &ShellViewModel) -> FileBrowserSnapshot {
 /// 测试里的回收站文件行。只填路径和名字，其余保持空。
 fn browser_file(path: &str) -> FileBrowserEntry {
     FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
@@ -181,6 +174,7 @@ fn browser_file(path: &str) -> FileBrowserEntry {
 fn snapshot_with_trash(repo_id: &str, trash_count: i64) -> RepositorySnapshot {
     RepositorySnapshot {
         repository: RepositorySummary {
+            synced: false,
             repo_id: repo_id.into(),
             name: "默认资源库".into(),
             path: "C:/acceptance".into(),
@@ -194,6 +188,7 @@ fn snapshot_with_trash(repo_id: &str, trash_count: i64) -> RepositorySnapshot {
             asset_count: 0,
             updated_at: String::new(),
             local_cache: None,
+            library: None,
             authentication: None,
         },
         folder_label: String::new(),

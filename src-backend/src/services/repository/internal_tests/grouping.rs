@@ -25,7 +25,7 @@ pub(super) fn library(
             )
             .expect("asset");
         for (key, value) in metadata.as_object().expect("metadata") {
-            upsert_metadata_value(&connection, &asset_id, key, value).expect("metadata");
+            put_test_metadata(&connection, &asset_id, key, value).expect("metadata");
         }
         ids.insert(path.to_string(), asset_id);
     }
@@ -34,13 +34,7 @@ pub(super) fn library(
 
 pub(super) fn open(state: &RepositoryState, repo_id: &str) -> Connection {
     let repo = state.load_repository_record(repo_id).expect("record");
-    state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
-        .expect("connection")
+    state.open_repository_connection(&repo).expect("connection")
 }
 
 fn music() -> Vec<(&'static str, serde_json::Value)> {
@@ -76,22 +70,13 @@ fn music() -> Vec<(&'static str, serde_json::Value)> {
 }
 
 pub(super) fn scope(repo_id: &str, folder: &str, facets: &[(&str, &str)]) -> EntryScope {
+    let folder = Condition::field("asset.folder", "within", folder);
+    let facets = facets
+        .iter()
+        .map(|(key, value)| Condition::field(key, "is", *value));
     EntryScope {
         repo_id: repo_id.to_string(),
-        filter: SmartFolderFilter {
-            path_prefix: Some(folder.to_string()),
-            facet_filters: Some(
-                facets
-                    .iter()
-                    .map(|(key, value)| FacetFilter {
-                        key: key.to_string(),
-                        values: vec![value.to_string()],
-                    })
-                    .collect(),
-            ),
-            ..SmartFolderFilter::default()
-        },
-        extensions: None,
+        condition: Condition::all(std::iter::once(folder).chain(facets)),
     }
 }
 
@@ -103,6 +88,45 @@ pub(super) fn values(facet: &Facet) -> Vec<(&str, usize)> {
 }
 
 /// 取值合并大小写、拆开列表；统计某个字段时不算它自己的条件；同名开头的文件夹不混进来。
+/// 条件编辑看一个字段：保留字段和元数据键都能看，数值给分布，文件夹连上级一起数。
+#[test]
+fn a_field_profile_lists_values_and_spreads_numbers() {
+    let (state, root, repo_id, _) = library("field-profile", &music());
+    let profile = |field: &str, facets: &[(&str, &str)]| {
+        state.load_field_profile(FieldProfileRequest {
+            scope: scope(&repo_id, "音乐", facets),
+            field: field.into(),
+            limit: Some(2),
+        })
+    };
+    let artists = profile("artist", &[]).expect("artist");
+    assert_eq!(
+        (artists.total, artists.distinct, artists.missing),
+        (6, 3, 0)
+    );
+    assert_eq!(artists.values.len(), 2);
+    assert_eq!(artists.values[0].count, 3);
+    assert_eq!(artists.spread, None);
+
+    let years = profile("year", &[]).expect("year");
+    assert_eq!(years.missing, 3);
+    let spread = years.spread.expect("years are numbers");
+    assert_eq!((spread.min, spread.max), (2021.0, 2024.0));
+    assert_eq!(spread.counts, [1, 0, 0, 2]);
+
+    let kinds = profile("asset.extension", &[("artist", "林间")]).expect("extension");
+    assert_eq!((kinds.total, kinds.distinct), (2, 2));
+    let folders = profile("asset.folder", &[]).expect("folder");
+    assert_eq!(folders.values[0].value, "音乐");
+    assert_eq!(folders.values[0].count, 6);
+    assert!(profile("asset.sizeBytes", &[])
+        .expect("size")
+        .values
+        .is_empty());
+    assert!(profile("asset.nothing", &[]).is_err());
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
 #[test]
 fn facets_ignore_their_own_filter() {
     let (state, root, repo_id, _) = library("facets", &music());
@@ -134,11 +158,7 @@ fn facets_ignore_their_own_filter() {
     let search = |value: &str| {
         let request = SearchRequest {
             repo_id: Some(repo_id.clone()),
-            path_prefix: Some("音乐".into()),
-            facet_filters: Some(vec![FacetFilter {
-                key: "album".into(),
-                values: vec![value.into()],
-            }]),
+            query: EntryQuery::of(scope(&repo_id, "音乐", &[("album", value)]).condition),
             ..SearchRequest::default()
         };
         state.search_assets(request).expect("search").results.len()
@@ -309,7 +329,7 @@ fn progress_stays_out_of_history_and_drives_continue() {
 pub(super) fn downgrade(connection: &Connection) {
     connection
         .execute_batch(
-            "DROP TABLE asset_progress; DROP TABLE organize_steps; DROP TABLE organize_plans;
+            "DROP TABLE asset_progress; DROP TABLE operation_items; DROP TABLE operations;
              UPDATE schema_version SET version = 4 WHERE component = 'repository';",
         )
         .expect("downgrade");
@@ -377,6 +397,79 @@ fn upgrade_backs_up_and_moves_listening_progress() {
     fs::remove_dir_all(root).expect("cleanup");
 }
 
+/// 第 5 版的智能文件夹升级成条件树：列出的东西不变，父子规则对不上的写成不继承，存过一次就不再提示。
+#[test]
+fn upgrade_converts_smart_folders_without_changing_results() {
+    use serde_json::json;
+    let (state, root, repo_id, _) = library(
+        "upgrade-smart-folders",
+        &[
+            ("a/x.mp3", json!({})),
+            ("a/y.flac", json!({})),
+            ("z.mp3", json!({})),
+        ],
+    );
+    let connection = open(&state, &repo_id);
+    connection
+        .execute_batch(
+            "ALTER TABLE smart_folders DROP COLUMN query_json;
+             ALTER TABLE smart_folders DROP COLUMN inherits;
+             ALTER TABLE smart_folders DROP COLUMN detached_by_upgrade;
+             UPDATE schema_version SET version = 5 WHERE component = 'repository';",
+        )
+        .expect("old layout");
+    for (id, parent, filter) in [
+        ("top", None, json!({ "formats": ["mp3"] })),
+        ("narrow", Some("top"), json!({ "pathPrefix": "a" })),
+        ("wide", Some("top"), json!({ "formats": ["flac"] })),
+        ("broken", None, json!({ "formats": 3 })),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO smart_folders (smart_folder_id, repo_id, parent_id, name, filter_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?1, ?4, '', '')",
+                params![id, repo_id, parent, filter.to_string()],
+            )
+            .expect("old folder");
+    }
+    drop(connection);
+
+    let paths = |id: &str| {
+        let found = state.list_smart_folder(&repo_id, id, None).expect("query");
+        let paths = found.list.rows.into_iter().map(|entry| entry.path);
+        (
+            paths.collect::<Vec<_>>(),
+            found.smart_folder,
+            found.unread.len(),
+        )
+    };
+    let (top, folder, _) = paths("top");
+    assert_eq!(top, ["a/x.mp3", "z.mp3"]);
+    assert!(!folder.detached_by_upgrade);
+    let (narrow, folder, _) = paths("narrow");
+    assert_eq!(narrow, ["a/x.mp3"]);
+    assert!(folder.inherits);
+    // 以前父子的格式合起来是「或」。
+    let (wide, folder, _) = paths("wide");
+    assert_eq!(wide, ["a/x.mp3", "a/y.flac", "z.mp3"]);
+    assert_eq!((folder.inherits, folder.detached_by_upgrade), (false, true));
+    let (broken, _, unread) = paths("broken");
+    assert_eq!((broken.len(), unread), (0, 1));
+
+    let saved = state
+        .update_smart_folder(SmartFolderUpdateRequest {
+            repo_id: repo_id.clone(),
+            smart_folder_id: "wide".into(),
+            parent_id: folder.parent_id,
+            name: folder.name,
+            query: folder.query,
+            inherits: false,
+        })
+        .expect("save");
+    assert!(!saved.smart_folder.expect("saved").detached_by_upgrade);
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
 /// 升级失败时旧库不删不改：打开报错，标签和评分都还在。
 #[test]
 fn failed_upgrade_keeps_the_old_database() {
@@ -389,17 +482,13 @@ fn failed_upgrade_keeps_the_old_database() {
     downgrade(&connection);
     // 用一个同名视图挡住建表。
     connection
-        .execute_batch("CREATE VIEW organize_steps AS SELECT 1 AS plan_id; CREATE TABLE asset_progress (wrong INTEGER);")
+        .execute_batch("CREATE VIEW operations AS SELECT 1 AS operation_id; CREATE TABLE asset_progress (wrong INTEGER);")
         .expect("obstacle");
     drop(connection);
 
     let repo = state.load_repository_record(&repo_id).expect("record");
     let error = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect_err("upgrade should fail");
     assert!(error.contains("schema upgrade failed"), "{error}");
     let connection = Connection::open(&database).expect("old database should stay");
@@ -439,7 +528,7 @@ fn ten_thousand_files_group_quickly() {
             ("codec", serde_json::json!("MP3")),
             ("durationMs", serde_json::json!(200_000 + index)),
         ] {
-            upsert_metadata_value(&tx, &asset_id, key, &value).expect("metadata");
+            put_test_metadata(&tx, &asset_id, key, &value).expect("metadata");
         }
     }
     tx.commit().expect("commit");
@@ -470,5 +559,90 @@ fn ten_thousand_files_group_quickly() {
     eprintln!("一万个文件：分组 {grouped:?}，分面 {counted:?}");
     // 调试构建在忙碌的 CI 上也要过，所以留得很宽；真正的数看上面打印的。
     assert!(grouped.as_secs() < 10 && counted.as_secs() < 10);
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 按编号分组、组名取标题：标题改过一部分的仍是一组，都没有标题的写编号。
+#[test]
+fn a_group_can_be_named_by_another_field() {
+    let (state, root, repo_id, _) = library(
+        "group-title",
+        &[
+            (
+                "a.mp3",
+                serde_json::json!({"workId": "RJ1", "workTitle": "雨夜书店"}),
+            ),
+            (
+                "b.mp3",
+                serde_json::json!({"workId": "RJ1", "workTitle": "雨夜书店"}),
+            ),
+            (
+                "c.mp3",
+                serde_json::json!({"workId": "RJ1", "workTitle": "RJ1 雨夜书店"}),
+            ),
+            ("d.mp3", serde_json::json!({"workId": "RJ2"})),
+        ],
+    );
+    let found = state
+        .load_groups(GroupRequest {
+            scope: scope(&repo_id, "", &[]),
+            group_by: vec!["workId".into()],
+            title: Some("workTitle".into()),
+            ..Default::default()
+        })
+        .expect("分组");
+    let mut labels = found
+        .groups
+        .iter()
+        .map(|group| (group.label.as_str(), group.count))
+        .collect::<Vec<_>>();
+    labels.sort_unstable();
+    assert_eq!(labels, [("RJ2", 1), ("雨夜书店", 3)]);
+    assert_eq!(found.groups[0].extensions, ["mp3"]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 来源给的智能文件夹顺序随意：里层排在前面也存得下，上一级不在或绕成圈的放到最外层，不会多列出东西。
+#[test]
+fn smart_folders_are_saved_in_any_order() {
+    let (state, root, repo_root, _) = create_test_state("smart-any-order");
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let connection = open(&state, &repo_id);
+    let folder = |id: &str, parent: Option<&str>| SmartFolder {
+        smart_folder_id: id.into(),
+        repo_id: repo_id.clone(),
+        parent_id: parent.map(str::to_string),
+        name: id.into(),
+        query: EntryQuery::of(Condition::field("tags", "is", vec![id])),
+        inherits: true,
+        detached_by_upgrade: false,
+        sort_order: 0,
+        created_at: now_rfc3339(),
+        updated_at: now_rfc3339(),
+    };
+    let batch = vec![
+        folder("c", Some("b")),
+        folder("lost", Some("nowhere")),
+        folder("x", Some("y")),
+        folder("y", Some("x")),
+        folder("b", Some("a")),
+        folder("a", None),
+    ];
+    save_smart_folders(&connection, &library_of(&state, &repo_id), batch).expect("save");
+    let saved = load_smart_folders(&connection, &library_of(&state, &repo_id)).expect("load");
+    let get = |id: &str| {
+        let mut saved = saved.iter();
+        saved.find(|folder| folder.smart_folder_id == id).expect(id)
+    };
+    let parent = |id: &str| get(id).parent_id.as_deref();
+    assert_eq!(
+        (parent("c"), parent("b"), parent("a")),
+        (Some("b"), Some("a"), None)
+    );
+    assert_eq!((parent("x"), parent("y")), (None, Some("x")));
+    assert_eq!(parent("lost"), None);
+    assert_eq!(unread_conditions(&get("lost").query.condition).len(), 1);
+    assert!(unread_conditions(&get("c").query.condition).is_empty());
+    drop(connection);
     fs::remove_dir_all(root).expect("cleanup");
 }

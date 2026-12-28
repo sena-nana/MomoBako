@@ -11,11 +11,7 @@ use crate::shell::{InspectMessage, ShellMessage, ShellPage, ShellViewModel, Work
 use super::{Activity, FailureSource, StatusLine};
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 状态区现在的失败：来源和文案。
@@ -63,7 +59,7 @@ fn host_failures_show_until_the_next_operation_starts() {
         StatusLine::Failure("定位失败：系统找不到指定的文件。".into())
     );
 
-    // 和操作无关的消息不清：后台日志、缩略图、开合筛选栏。
+    // 和操作无关的消息不清：后台日志、缩略图、开合更多条件。
     model.reduce(ShellMessage::ThumbnailPixels(Vec::new()));
     model.reduce(ShellMessage::Inspect(InspectMessage::ToggleFilterBar));
     assert!(failure(&model).is_some(), "无关的消息不该清掉失败");
@@ -103,9 +99,10 @@ fn each_domain_writes_the_failure_it_cannot_show_in_place() {
         "后记的顶替先记的"
     );
 
-    model.reduce(ShellMessage::Player(PlayerMessage::MembershipSaved(Err(
-        "写入失败".into(),
-    ))));
+    model.reduce(ShellMessage::Player(PlayerMessage::MembershipSaved {
+        repo_id: "repo".into(),
+        result: Err("写入失败".into()),
+    }));
     assert_eq!(
         failure(&model),
         Some((FailureSource::Player, "更新播放集成员失败：写入失败".into()))
@@ -396,18 +393,6 @@ fn starts_follow_their_guards() {
     assert!(starts(InputMessage::RevealEntry {
         absolute_path: "C:\\a.png".into()
     }));
-    let drag = |trash: bool, backend: &str| InputMessage::StartExternalDrag {
-        paths: vec!["a.png".into()],
-        trash,
-        backend_kind: backend.into(),
-        repo_root: "C:\\repo".into(),
-    };
-    assert!(
-        !starts(drag(true, "filesystem")),
-        "回收站里不能拖出，不算开始"
-    );
-    assert!(!starts(drag(false, "webdav")), "不是本地文件系统，不算开始");
-    assert!(starts(drag(false, "filesystem")));
     assert!(
         !super::starts_operation(&ShellMessage::Sidebar(SidebarMessage::RefreshFolderTree)),
         "刷新文件夹树看忙碌标志"

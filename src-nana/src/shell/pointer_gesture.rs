@@ -18,12 +18,14 @@ pub(crate) const ENTRY_DRAG_PX: f32 = 7.0;
 mod box_select;
 mod routed;
 mod targets;
-pub(crate) use box_select::{listed_slots, row_offset};
+pub(crate) use box_select::{listed_slots, listed_slots_at, row_offset};
 pub(crate) use routed::{note_routed_input, tick_external_folder_hover};
 pub(crate) use targets::cards;
 #[cfg(test)]
 pub(crate) use targets::cards as mounted_cards;
-pub(crate) use targets::{EntryKind, EntryNode, register as register_entry};
+pub(crate) use targets::{
+    EntryKind, EntryNode, entries as mounted_entries, register as register_entry,
+};
 
 /// 结算这一帧的拖动。返回 true 表示手势还没收尾：这一帧调用方只同步热字段、不做结构同步，
 /// 免得抓着指针的节点被换掉。
@@ -182,10 +184,9 @@ fn begin_entry_drag(
     let trash = model.workspace.panel == WorkspacePanel::Trash;
     let smart_folder = model.workspace.panel == WorkspacePanel::SmartFolder;
     let backend_kind = repository.map(drag_backend_kind).unwrap_or_default();
-    let repo_root = repository.map(|item| item.path.clone()).unwrap_or_default();
     if !writable || trash || smart_folder || backend_kind != "filesystem" {
         eprintln!(
-            "Nana 实况拖动被拒绝：writable={writable} trash={trash} smart={smart_folder} kind={backend_kind}"
+            "Nana 这里的东西只能拖出去，不能移动：writable={writable} trash={trash} smart={smart_folder} kind={backend_kind}"
         );
     }
     let selected = model.files.selected_paths().to_vec();
@@ -198,7 +199,6 @@ fn begin_entry_drag(
         trash,
         smart_folder,
         backend_kind,
-        repo_root,
         hover_folder,
         over_browser,
     }));

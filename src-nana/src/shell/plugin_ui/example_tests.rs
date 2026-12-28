@@ -32,11 +32,7 @@ fn config() -> Value {
 
 /// 两集番剧，装好示例插件。
 fn model() -> ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files-plain")
-        .expect("文件页场景")
-        .1;
+    let mut model = crate::shell::acceptance_scene("live-files-plain");
     let entry = |number: u32, title: &str| {
         let name = format!("第{number:02}话.mkv");
         json!({ "path": name, "name": name, "kind": "file", "extension": "mkv",

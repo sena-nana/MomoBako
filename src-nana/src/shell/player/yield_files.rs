@@ -3,16 +3,16 @@
 //! 流式播放一直开着文件，Windows 上开着的文件（和它所在的文件夹）不能改名、移动。所以变更交出去之前，
 //! 当前项在受影响的范围里就停下、记住位置、关掉会话；变更成功以后队列里的路径跟着换，再按播放从原位置接着放。
 //! 变更途中按播放或切到受影响的条目时先等着，有了结果再装，免得又占住文件。
-//! 不受影响的播放不打断。
+//! 不受影响的播放不打断。看图页和卡片上的动图走同一套：还占着文件的先放开，见 `shell/motion.rs` 的 `let_go`。
 
 use std::time::Duration;
 
 use super::super::files::{FilesEffect, OrganizeEffect, normalize_path};
-use super::super::{ShellViewModel, playback_progress};
+use super::super::{ShellViewModel, motion, playback_progress};
 use super::{PlayerEffect, PlayerState};
 
 /// 等解码线程关掉文件的上限。平时几毫秒就关了；磁盘卡住时不拖着窗口，变更照样交出去，失败会报出来。
-const CLOSE_LIMIT: Duration = Duration::from_millis(300);
+pub(in crate::shell) const CLOSE_LIMIT: Duration = Duration::from_millis(300);
 
 /// 一次变更动到哪些文件。
 #[derive(Clone, Debug)]
@@ -31,6 +31,7 @@ fn touched(effect: &FilesEffect) -> Option<(&str, Touched, Vec<(String, String)>
             repo_id,
             path,
             new_name,
+            ..
         } => {
             let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
             let moved = vec![(path.clone(), join(parent, new_name))];
@@ -40,6 +41,7 @@ fn touched(effect: &FilesEffect) -> Option<(&str, Touched, Vec<(String, String)>
             repo_id,
             sources,
             parent,
+            ..
         } => {
             let moved = sources
                 .iter()
@@ -66,6 +68,10 @@ fn touched(effect: &FilesEffect) -> Option<(&str, Touched, Vec<(String, String)>
         FilesEffect::Organize(OrganizeEffect::Plan(request)) => {
             (&request.repo_id, Touched::Anything, Vec::new())
         }
+        FilesEffect::ApplyOperation {
+            request,
+            moves_files: true,
+        } => (&request.repo_id, Touched::Anything, Vec::new()),
         FilesEffect::Delete { repo_id, paths, .. } => {
             (repo_id, Touched::Paths(paths.clone()), Vec::new())
         }
@@ -80,6 +86,12 @@ fn within(path: &str, target: &str) -> bool {
         || path
             .strip_prefix(target.as_str())
             .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// 这次变更把 `path` 换到了哪；没动到时没有。
+fn moved_to(path: &str, moved: &[(String, String)]) -> Option<String> {
+    let (from, to) = moved.iter().find(|(from, _)| within(path, from))?;
+    Some(format!("{to}{}", &path[normalize_path(from).len()..]))
 }
 
 /// 一次还没有结果的变更。同一个资源库同时只有一次。
@@ -101,6 +113,12 @@ impl Change {
     }
 }
 
+/// `path` 正在改名、移动或删除，还没有结果。
+pub(in crate::shell) fn changing(model: &ShellViewModel, repo_id: &str, path: &str) -> bool {
+    let mut changes = model.player.changes.iter();
+    changes.any(|change| change.covers(Some(repo_id), path))
+}
+
 /// 归约收尾：先定好资源库的变更锁，再记下排着的变更；当前项被动到时，开着的放开，正要装载的等变更有结果再装。
 pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
     let repo_id = model.workspace.active_repo_id.as_deref();
@@ -117,6 +135,7 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
             changes.push(change);
         }
     }
+    motion::let_go(model);
     let player = &model.player;
     let blocked = player.current_item().is_some_and(|item| {
         let mut changes = player.changes.iter();
@@ -137,7 +156,7 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
     }
 }
 
-/// 一次变更有结果了：队列里的路径跟着换，推迟的装载补上。
+/// 一次变更有结果了：队列里和正在预览的路径跟着换，推迟的装载补上。
 ///
 /// `moved` 是结果里带回来的新路径；没有带时，成功就用交出去以前算好的。
 pub(in crate::shell) fn settled(
@@ -152,16 +171,27 @@ pub(in crate::shell) fn settled(
         .iter()
         .position(|item| item.repo_id == repo_id);
     let change = index.map(|index| player.changes.remove(index));
+    let moved = match (moved, &change) {
+        (Some(moved), _) => moved,
+        (None, Some(change)) if succeeded => &change.moved,
+        _ => &[],
+    };
     if player.repo_id.as_deref() == Some(repo_id) {
-        match (moved, &change) {
-            (Some(moved), _) => player.follow_moves(moved),
-            (None, Some(change)) if succeeded => player.follow_moves(&change.moved),
-            _ => {}
+        player.follow_moves(moved);
+    }
+    model
+        .motion
+        .follow_moves(repo_id, |path| moved_to(path, moved));
+    if model.inspect.current_repo_id() == Some(repo_id) {
+        let open = model.inspect.open_path();
+        if let Some(path) = open.and_then(|path| moved_to(path, moved)) {
+            model.inspect.follow_move(path);
         }
     }
     if change.is_none() {
         return;
     }
+    let player = &mut model.player;
     let held = player.held_load.take();
     if held == Some(player.load_generation) {
         let wants_playing = player.wants_playing;
@@ -179,6 +209,7 @@ impl PlayerState {
         if !stream.close(CLOSE_LIMIT) {
             eprintln!("Nana 播放中的文件还没关上，变更可能会失败");
         }
+        self.sync_tracks();
         self.cursor_item = None;
         self.loaded_item = None;
         self.wants_playing = false;
@@ -205,18 +236,15 @@ impl PlayerState {
     /// 队列里的路径跟着文件走，文件夹下面的也算。每个路径只换一次，两个文件互换名字时不会换回来。
     fn follow_moves(&mut self, moved: &[(String, String)]) {
         for item in &mut self.queue {
-            let Some((from, to)) = moved.iter().find(|(from, _)| within(&item.path, from)) else {
+            let Some(path) = moved_to(&item.path, moved) else {
                 continue;
             };
-            let rest = item.path[normalize_path(from).len()..].to_string();
-            item.path = format!("{to}{rest}");
-            if rest.is_empty() {
-                let name = to.rsplit('/').next().unwrap_or(to);
-                item.filename = name.to_string();
-                if let Some((_, extension)) = name.rsplit_once('.') {
-                    item.extension = extension.to_string();
-                }
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            if let Some((_, extension)) = name.rsplit_once('.') {
+                item.extension = extension.to_string();
             }
+            item.filename = name.to_string();
+            item.path = path;
             // 旧的绝对路径已经不对了，打开时按仓库重新找。
             item.local_absolute_path = None;
         }

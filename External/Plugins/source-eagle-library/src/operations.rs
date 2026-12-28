@@ -320,28 +320,22 @@ pub(super) fn write_repository_state(
                 .collect(),
         ),
     );
+    // 我们这边认不出来的列不出来，也就不在 `smart_folders` 里；原文留在各自的文件里。
+    let [unread_folders, unread_filters] = unread_eagle_smart_folders(repo_root)?;
+    let smart_folders = smart_folders
+        .into_iter()
+        .map(serialize_smart_folder)
+        .collect::<Vec<_>>();
     metadata.insert(
         "smartFolders".to_string(),
-        Value::Array(
-            smart_folders
-                .iter()
-                .cloned()
-                .into_iter()
-                .map(serialize_smart_folder)
-                .collect(),
-        ),
+        Value::Array([smart_folders.clone(), unread_folders].concat()),
     );
     touch_library_metadata(&mut metadata);
     save_metadata_map(repo_root, &metadata)?;
 
     save_json_pretty(
         &repo_root.join(SAVED_FILTERS_FILE_NAME),
-        &Value::Array(
-            smart_folders
-                .into_iter()
-                .map(serialize_smart_folder)
-                .collect(),
-        ),
+        &Value::Array([smart_folders, unread_filters].concat()),
     )?;
 
     let mut tags_json = load_json_or_default(

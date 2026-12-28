@@ -8,9 +8,10 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+use nana_ui::runtime::view::{AnyView, IntoView, fields, untrack, widget};
 use nana_ui::runtime::{
-    Gradient, LayoutBox, LengthSpec, PaintContext, Painter, RadiusTier, SemanticColorRole, Stack,
-    Text, TextHorizontalAlignment,
+    Activate, AlignSpec, Gradient, LayoutBox, LengthSpec, PaintContext, Painter, RadiusTier,
+    SemanticColorRole, Stack, Text, TextHorizontalAlignment,
 };
 use nana_ui_core::{
     ControlHeight, ControlPadding, ControlSize, Icon, SemanticColorMix, SpacingStep, TextWeight,
@@ -41,6 +42,33 @@ pub(crate) fn text(
 ) -> Text {
     let node = crate::theme_map::typed_text(Text::new(label.into()), size, weight).color(role);
     tiers::text_line_px(node, line_height_px)
+}
+
+/// 一页的标题 26px，行高 34px。主题没有这一档，照写像素。
+pub(crate) const TITLE_SIZE: f32 = 26.0;
+pub(crate) const TITLE_LINE: f32 = 34.0;
+
+/// 一页的标题：26px、700。
+pub(crate) fn page_title(label: impl Into<String>) -> Text {
+    text(
+        label,
+        TITLE_SIZE,
+        TextWeight::Bold,
+        SemanticColorRole::Text,
+        TITLE_LINE,
+    )
+}
+
+/// 标题下面那句话里不能点的字：14px 弱化色，单行。
+pub(crate) fn sentence(label: impl Into<String>) -> Text {
+    text(
+        label,
+        14.0,
+        TextWeight::Regular,
+        SemanticColorRole::Muted,
+        14.0 * LINE_BODY,
+    )
+    .nowrap(true)
 }
 
 /// 正文：14px、400、主文本色，行高 1.55 倍。
@@ -81,21 +109,6 @@ pub(crate) fn row_label(label: impl Into<String>) -> Text {
         .text_ext
         .letter_spacing = Some(LABEL_TRACKING);
     node
-}
-
-/// 眉题：11px、600、最弱色，字距 0.4。
-pub(crate) fn eyebrow(label: impl Into<String>) -> Text {
-    let mut node = text(
-        label,
-        11.0,
-        TextWeight::Semibold,
-        SemanticColorRole::Faint,
-        11.0 * LINE_BODY,
-    );
-    std::sync::Arc::make_mut(&mut node.style.layout)
-        .text_ext
-        .letter_spacing = Some(LABEL_TRACKING);
-    node.nowrap(true)
 }
 
 /// 详情标题：18px、700，行高 1.55 倍。
@@ -148,18 +161,6 @@ pub(crate) fn margin_top(mut node: Text, step: SpacingStep) -> Text {
 pub(crate) fn centered(mut node: Text) -> Text {
     node.style.text_horizontal_alignment = TextHorizontalAlignment::Center;
     node
-}
-
-/// 元数据行：标签在上、值在下，间距 `Sm`；除第一行外上边一条发丝分隔，上内边距 `Xl`。
-pub(crate) fn meta_row(first: bool) -> Stack {
-    let row = column(SpacingStep::Sm)
-        .width(LengthSpec::Fill)
-        .min_width(LengthSpec::Px(0.0));
-    if first {
-        row
-    } else {
-        top_rule(row, SpacingStep::Xl)
-    }
 }
 
 /// 右列里一块的标题：14px 粗体。
@@ -311,6 +312,168 @@ pub(crate) fn styled_button(
     layout.flex_grow = Some(0.0);
     layout.flex_shrink = Some(0.0);
     button.style(style)
+}
+
+/// 去掉输入框的底、边和内边距，看着和正文一样，点了就能写。
+pub(crate) fn bare_input(input: &mut nana_ui::runtime::TextInput) {
+    let style = &mut input.style;
+    style.set_border(None);
+    style.set_background(None);
+    style.set_radius(None);
+    style.set_control_height(None);
+    style.set_control_padding_x(None);
+    let bare = nana_ui::runtime::SemanticPaint::default();
+    style.interaction.hovered = bare;
+    style.interaction.focused = bare;
+    style.interaction.disabled = bare;
+    let layout = std::sync::Arc::make_mut(&mut style.layout);
+    layout.flex_grow = Some(1.0);
+    layout.flex_shrink = Some(1.0);
+    layout.min_width = Some(LengthSpec::Px(0.0));
+    layout.width = Some(LengthSpec::Fill);
+    layout.font_size = Some(13.0);
+    tiers::height(layout, Height::Control(ControlSize::Small));
+    layout.padding_left = Some(LengthSpec::Px(0.0));
+    layout.padding_right = Some(LengthSpec::Px(0.0));
+    layout.border_width = Some(0.0);
+    layout.theme.border_width = None;
+}
+
+/// 当标题用的裸输入框：粗体，最大一档控件字号。单行输入框的字号只认控件档，写进排版的字号不生效。
+pub(crate) fn bare_heading_input(input: &mut nana_ui::runtime::TextInput) {
+    input.size = ControlSize::Large;
+    bare_input(input);
+    let layout = std::sync::Arc::make_mut(&mut input.style.layout);
+    crate::theme_map::control_weight(layout, TextWeight::Bold);
+}
+
+/// 句子里的一个能点的词：正文色、和正文一样高、不留内边距，下面一条细线（[`Underline`]）。
+pub(crate) fn word_button(label: impl Into<String>) -> nana_ui::runtime::Button {
+    let look = ButtonLook {
+        height: Height::Px(WORD_HEIGHT),
+        padding_x: Inset::None,
+        radius: RadiusTier::Xs,
+        ..ButtonLook::TOOLBAR
+    };
+    let mut button = styled_button(label, None, look);
+    crate::theme_map::control_weight(
+        std::sync::Arc::make_mut(&mut button.style.layout),
+        TextWeight::Regular,
+    );
+    button.style.painter = Some(Underline.into());
+    button
+}
+
+/// 句号。右半边本来就空着，后面那句紧接着写，不再隔一档。
+pub(crate) fn full_stop() -> Text {
+    let mut mark = sentence("。");
+    tiers::margin_by(
+        std::sync::Arc::make_mut(&mut mark.style.layout),
+        &[Edge::Right],
+        tiers::space_out_expr(SpacingStep::Xs),
+    );
+    mark
+}
+
+/// 句子里的一个词和紧跟着的标点，中间不留空隙，折行时也不分开。
+pub(crate) fn tight(word: AnyView, mark: AnyView) -> AnyView {
+    widget(Stack::row(0.0).align(AlignSpec::Center))
+        .children((word, mark))
+        .into_any()
+}
+
+/// 按钮下面的一条细线。按钮的边只会画成一整圈，所以线自己画。
+#[derive(Clone, Copy, Debug)]
+struct Underline;
+
+impl Painter for Underline {
+    fn paint(&self, cx: &mut PaintContext<'_>) {
+        cx.draw_default();
+        let bounds = cx.bounds();
+        let line = tiers::hairline_px();
+        cx.rounded_rect(
+            LayoutBox {
+                y: bounds.y + bounds.height - line,
+                height: line,
+                ..bounds
+            },
+            0.0,
+            nana_ui::runtime::BoxPaint::fill(SemanticColorRole::BorderStrong),
+        );
+    }
+
+    fn paint_key(&self) -> u64 {
+        0
+    }
+}
+
+/// 能点的词的行高：14px 正文行高加一条细线，取整。
+const WORD_HEIGHT: f32 = 23.0;
+
+/// 触发器里放自己的字时用的一格，下面一条细线。
+pub(crate) fn underlined() -> Stack {
+    let mut style = row(SpacingStep::Xs)
+        .align(nana_ui::runtime::AlignSpec::Center)
+        .node_style();
+    style.set_border(Some(SemanticColorRole::BorderStrong));
+    tiers::border_side(std::sync::Arc::make_mut(&mut style.layout), Edge::Bottom, 1);
+    row(SpacingStep::Xs).style(style)
+}
+
+/// 句子里的一个动作，样子和能点的词一样，下面一条细线。`state` 同 [`text_action`]。
+pub(crate) fn word_action(
+    key: impl Into<String>,
+    label: &'static str,
+    state: impl Fn() -> Option<bool> + Send + Clone + 'static,
+    message: impl Fn() -> Option<crate::shell::ShellMessage> + Send + 'static,
+) -> AnyView {
+    action(
+        word_button(label),
+        key,
+        move || label.into(),
+        state,
+        message,
+    )
+}
+
+/// 句子里或段落末尾的一个动作，像链接一样只有字。`state` 是 `None` 时不占位，否则是能不能点。
+pub(crate) fn text_action(
+    key: impl Into<String>,
+    label: impl Fn() -> String + Send + Clone + 'static,
+    role: SemanticColorRole,
+    state: impl Fn() -> Option<bool> + Send + Clone + 'static,
+    message: impl Fn() -> Option<crate::shell::ShellMessage> + Send + 'static,
+) -> AnyView {
+    let look = ButtonLook {
+        height: Height::Px(WORD_HEIGHT),
+        padding_x: Inset::None,
+        foreground: role,
+        radius: RadiusTier::Xs,
+        ..ButtonLook::TOOLBAR
+    };
+    let button = styled_button(untrack(&label), None, look);
+    action(button, key, label, state, message)
+}
+
+fn action(
+    button: nana_ui::runtime::Button,
+    key: impl Into<String>,
+    label: impl Fn() -> String + Send + Clone + 'static,
+    state: impl Fn() -> Option<bool> + Send + Clone + 'static,
+    message: impl Fn() -> Option<crate::shell::ShellMessage> + Send + 'static,
+) -> AnyView {
+    let shown = state.clone();
+    widget(button)
+        .visible(move || shown().is_some())
+        .prop::<bool, fields::button::disabled>(move || state() != Some(true))
+        .prop::<String, fields::button::label>(label)
+        .key(key.into())
+        .on_cx(move |_, _: &Activate, cx| {
+            if let Some(message) = message() {
+                cx.dispatch_program_all(message);
+            }
+        })
+        .into_any()
 }
 
 /// 缩略图盒的底色：主题占位灰或文件夹棕色渐变。

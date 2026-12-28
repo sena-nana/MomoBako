@@ -1,4 +1,4 @@
-//! 文件路由和检视面共用的绑定小件：可复制的受控草稿、值绑定的事实行、校验提示的文字，以及结构块容器的
+//! 文件路由和检视面共用的绑定小件：可复制的受控草稿、校验提示的文字，以及结构块容器的
 //! 整列排版。
 //!
 //! 常驻视图按投影绑定字段。样式里有好几处要一起变（放置态的底和边、展开排法、圆角半径），这些地方按投影
@@ -6,13 +6,10 @@
 //! 重挂时一样。
 
 use nana_ui::runtime::ValidationMessage;
-use nana_ui::runtime::view::{
-    AnyView, FieldWrite, InlineStyle, IntoView, Signal, css, fields, signal, untrack, widget,
-};
+use nana_ui::runtime::view::{FieldWrite, InlineStyle, Signal, css, signal};
 
 pub(crate) use super::super::field_bind::StyleField;
 use super::super::hot::ModelField;
-use super::style;
 
 /// 校验提示的文字。
 pub(crate) struct ValidationTextField;
@@ -64,25 +61,4 @@ impl DraftField {
 /// 结构块容器的排版和 `Stack::fill_column(0)` 一样：占满父级剩余高度，里面的整列照旧铺满。
 pub(crate) fn fill_container() -> InlineStyle {
     css! { height: 100%; min-height: 0; flex-grow: 1; flex-shrink: 1; }
-}
-
-/// 元数据行：小标签和值，值按字段绑定。`first` 是组里的第一行，不画上边线；
-/// `shown` 为假时这一行不占位。详情卡片和元数据的只读行共用。
-pub(crate) fn fact_row(
-    label: &str,
-    value: impl Fn() -> String + Send + Clone + 'static,
-    key: &str,
-    first: bool,
-    shown: impl Fn() -> bool + Send + 'static,
-) -> AnyView {
-    widget(style::meta_row(first))
-        .visible(shown)
-        .children((
-            widget(style::row_label(label)).key(format!("{key}-label")),
-            widget(style::value(untrack(&value)))
-                .prop::<String, fields::text::value>(value)
-                .key(format!("{key}-value")),
-        ))
-        .key(key.to_string())
-        .into_any()
 }

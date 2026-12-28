@@ -1,9 +1,10 @@
-//! 元数据面板的「记录信息」：创建时间、修改时间、尺寸、大小、多归属位置和来源链接这几行，以及
+//! 「更多信息」里的只读行：时间、原始大小、多归属位置和来源，以及
 //! 它们读的那份元数据（详情卡、列表行或播放集条目）。
 
 use super::super::plugin_ui::{PluginBlock, plugin_blocks_for};
 use super::*;
 use crate::backend::services::repository::FileBrowserEntry;
+use crate::shell::files::RowContent;
 
 /// 多归属位置：去掉和当前路径相同的位置，用「，」连起来。
 /// 读列表行上保存的那一份。继续加载会换掉上一页目录快照，智能文件夹结果也不在那一页里。
@@ -27,35 +28,14 @@ pub(super) fn recorded_view(model: &ShellViewModel, row: Option<&FileRow>) -> Re
         let meta = metadata_string(&metadata, "fileModifiedAt");
         if meta.is_empty() { modified_at } else { meta }
     };
-    let width = raw_number(&metadata, "width");
-    let height = raw_number(&metadata, "height");
-    let dimensions = match (width, height) {
-        (Some(width), Some(height)) if width > 0.0 && height > 0.0 => {
-            format!("{} × {}", plain(width), plain(height))
-        }
-        _ => "未记录".into(),
-    };
     RecordedView {
         added: local_time::format_or(&text("addedToLibraryAt"), "未记录"),
         created: local_time::format_or(&text("fileCreatedAt"), "未记录"),
         file_modified: local_time::format_or(&file_modified, "未记录"),
-        dimensions,
         original: super::super::inspect_library::format_original_size(raw_number(
             &metadata,
             "originalSizeBytes",
         )),
-        // 详情元数据优先覆盖列表；没有详情时才回退到列表行持久色板。
-        // 预览取样色板只存于 inspect，不进入此行。
-        palette: {
-            let detail_palette = super::super::palette::from_metadata_map(&metadata);
-            if !detail_palette.is_empty() {
-                detail_palette
-            } else {
-                row.filter(|row| !row.palette.is_empty())
-                    .map(|row| row.palette.clone())
-                    .unwrap_or_default()
-            }
-        },
         indexed_tags: row.map(|row| row.tags.join("，")).unwrap_or_default(),
         aliases: row.map(alias_locations).unwrap_or_default(),
         origin_title: text("originTitle"),
@@ -89,7 +69,10 @@ pub(super) fn card_entry_metadata(
 ) -> BTreeMap<String, Value> {
     if super::super::files_view::previewing(model) {
         if let Some(row) = row {
-            return row.metadata.clone();
+            // 没读到内容的、重查以前读的，用已经读回的详情。
+            let unread = row.content != RowContent::Ready;
+            let detail = model.files.detail_metadata(row.asset_id.as_deref());
+            return row.metadata_over(detail.filter(|_| unread));
         }
         let path = model.inspect.target_path.as_deref().unwrap_or("");
         let listed = playlist_entry_metadata(model, path);
@@ -106,13 +89,7 @@ pub(super) fn card_entry_metadata(
     let Some(row) = row else {
         return BTreeMap::new();
     };
-    let mut metadata = row.metadata.clone();
-    if let Some(overlay) = model.files.detail_metadata(row.asset_id.as_deref()) {
-        for (key, value) in overlay {
-            metadata.insert(key.clone(), value.clone());
-        }
-    }
-    metadata
+    row.metadata_over(model.files.detail_metadata(row.asset_id.as_deref()))
 }
 
 /// 预览页右列的插件信息块。素材不在当前列表里时，按读回的详情凑出模板要读的那一行。
@@ -128,33 +105,50 @@ pub(in crate::shell) fn viewed_blocks(model: &ShellViewModel) -> Vec<PluginBlock
         return Vec::new();
     };
     let entry = FileBrowserEntry {
+        work_folder: None,
+        modified_at: Some(inspect.facts.modified_at.clone()),
+        thumbnail_path: inspect.facts.thumbnail_path.clone(),
+        metadata: card_entry_metadata(model, None),
+        asset_kind: inspect.current_asset_kind().map(str::to_string),
+        ..unlisted_entry(path, &inspect.facts.extension, asset_id)
+    };
+    plugin_blocks_for(model, &FileRow::from_entry(&entry))
+}
+
+/// 不在当前列表里的一个文件，只知道路径、扩展名和素材编号。
+pub(in crate::shell) fn unlisted_entry(
+    path: &str,
+    extension: &str,
+    asset_id: &str,
+) -> FileBrowserEntry {
+    FileBrowserEntry {
+        work_folder: None,
         path: path.to_string(),
         name: path.rsplit('/').next().unwrap_or(path).to_string(),
         kind: "file".into(),
-        extension: Some(inspect.facts.extension.clone()),
+        extension: Some(extension.to_string()),
         size_bytes: None,
         size_label: None,
-        modified_at: Some(inspect.facts.modified_at.clone()),
+        modified_at: None,
         asset_id: Some(asset_id.to_string()),
         status: None,
-        thumbnail_path: inspect.facts.thumbnail_path.clone(),
+        thumbnail_path: None,
         thumbnail_custom: false,
         hardlink_group_id: None,
         hardlink_state: None,
         tags: Vec::new(),
         alias_paths: Vec::new(),
         folder_metadata: None,
-        metadata: card_entry_metadata(model, None),
+        metadata: BTreeMap::new(),
         is_virtual: false,
-        asset_kind: inspect.current_asset_kind().map(str::to_string),
+        asset_kind: None,
         asset_group: None,
         thumbnail_size: None,
         provider_id: None,
         provider_item_id: None,
         source_payload: None,
         local_absolute_path: None,
-    };
-    plugin_blocks_for(model, &FileRow::from_entry(&entry))
+    }
 }
 
 /// 补全读的那一份元数据，和 [`card_entry_metadata`] 同一条。
@@ -240,134 +234,86 @@ pub(in crate::shell) fn recorded_rows(model: &ShellViewModel) -> RecordedView {
     recorded_view(model, target_row(model))
 }
 
-/// 只读行：五个事实一直在，调色板、索引标签、多归属位置、来源标题和来源链接有内容才占位。
-pub(super) fn recorded_grid(recorded: Signal<RecordedView>) -> AnyView {
-    let read = move |pick: fn(&RecordedView) -> String| move || recorded.with(|view| pick(view));
-    let shown = move |pick: fn(&RecordedView) -> bool| move || recorded.with(|view| pick(view));
-    let palette = dynamic(
-        move || recorded.with(|view| view.palette.clone()),
-        |colors: &Vec<String>| {
-            super::super::palette::metadata_chips(colors, "inspect-metadata-palette")
-                .unwrap_or_else(|| ().into_any())
-        },
-    );
-    let always = || true;
-    let rows = (
-        fact_row(
-            "添加到资源库",
-            read(|view| view.added.clone()),
-            "inspect-recorded-added",
-            true,
-            always,
-        ),
-        fact_row(
-            "创建时间",
-            read(|view| view.created.clone()),
-            "inspect-recorded-created",
-            false,
-            always,
-        ),
-        fact_row(
-            "文件修改时间",
-            read(|view| view.file_modified.clone()),
-            "inspect-recorded-modified",
-            false,
-            always,
-        ),
-        fact_row(
-            "尺寸",
-            read(|view| view.dimensions.clone()),
-            "inspect-recorded-size",
-            false,
-            always,
-        ),
-        fact_row(
-            "原始大小",
-            read(|view| view.original.clone()),
-            "inspect-recorded-bytes",
-            false,
-            always,
-        ),
-        widget(style::meta_row(false))
-            .visible(shown(|view| style::any_color(&view.palette)))
+/// 只读行：左边标签，右边值。没有内容的行不占位。
+pub(super) fn recorded_rows_view(recorded: Signal<RecordedView>) -> AnyView {
+    let row = |label: &str, key: &str, pick: fn(&RecordedView) -> &String| {
+        let value = move || recorded.with(|view| pick(view).clone());
+        widget(fact_frame())
+            .visible(move || recorded.with(|view| !pick(view).is_empty()))
             .children((
-                widget(style::row_label("调色板")).key("inspect-palette-label"),
-                palette,
+                fact_label(label, key),
+                widget(style::value(nana_ui::runtime::view::untrack(value)))
+                    .prop::<String, fields::text::value>(value)
+                    .key(format!("{key}-value")),
             ))
-            .key("inspect-palette"),
-        fact_row(
-            "索引标签",
-            read(|view| view.indexed_tags.clone()),
-            "inspect-indexed-tags",
-            false,
-            shown(|view| !view.indexed_tags.is_empty()),
-        ),
-        right_fact(
-            "多归属位置",
-            read(|view| view.aliases.clone()),
-            "inspect-alias-paths",
-            shown(|view| !view.aliases.is_empty()),
-        ),
-        right_fact(
-            "来源标题",
-            read(|view| view.origin_title.clone()),
-            "inspect-origin-title",
-            shown(|view| !view.origin_title.is_empty()),
-        ),
-        source_link_row(recorded, shown(|view| !view.source_url.is_empty())),
-    );
-    widget(
-        style::column(SpacingStep::Xl)
-            .width(LengthSpec::Fill)
-            .min_width(LengthSpec::Px(0.0)),
-    )
-    .children(rows)
-    .key("inspect-recorded")
-    .into_any()
+            .key(key.to_string())
+            .into_any()
+    };
+    widget(block(SpacingStep::Md))
+        .children((
+            row("加入资源库", "inspect-recorded-added", |view| {
+                &view.added
+            }),
+            row("创建时间", "inspect-recorded-created", |view| {
+                &view.created
+            }),
+            row("文件修改", "inspect-recorded-modified", |view| {
+                &view.file_modified
+            }),
+            row("原始大小", "inspect-recorded-bytes", |view| {
+                &view.original
+            }),
+            row("索引标签", "inspect-indexed-tags", |view| {
+                &view.indexed_tags
+            }),
+            row("多归属位置", "inspect-alias-paths", |view| {
+                &view.aliases
+            }),
+            row("来源标题", "inspect-origin-title", |view| {
+                &view.origin_title
+            }),
+            source_link_row(recorded),
+        ))
+        .key("inspect-recorded")
+        .into_any()
 }
 
-/// 小标签和值的一行，和详情事实行同一种画法。值是常量。
-pub(super) fn fact(label: &str, value: String, key: &str, first: bool) -> AnyView {
-    widget(style::meta_row(first))
+/// 一行：标签定宽在左，值占满剩下的宽，长了折行。
+fn fact_frame() -> Stack {
+    style::row(SpacingStep::Md)
+        .align(AlignSpec::Start)
+        .width(LengthSpec::Fill)
+        .min_width(LengthSpec::Px(0.0))
+}
+
+/// 标签占的宽，六个字排得下。
+const FACT_LABEL: f32 = 72.0;
+
+fn fact_label(label: &str, key: &str) -> AnyView {
+    let mut node = style::row_label(label).nowrap(true);
+    let layout = Arc::make_mut(&mut node.style.layout);
+    layout.width = Some(LengthSpec::Px(FACT_LABEL));
+    layout.flex_shrink = Some(0.0);
+    widget(node).key(format!("{key}-label")).into_any()
+}
+
+/// 自定义字段的一行，和只读行同一种画法。值是常量。
+pub(super) fn fact(label: &str, value: String, key: &str) -> AnyView {
+    widget(fact_frame())
         .children((
-            widget(style::row_label(label.to_string())).key(format!("{key}-label")),
+            fact_label(label, key),
             widget(style::value(value)).key(format!("{key}-value")),
         ))
         .key(key.to_string())
         .into_any()
 }
 
-/// 值右对齐的一行：多归属位置和来源标题。没有内容时不占位。
-pub(super) fn right_fact(
-    label: &str,
-    value: impl Fn() -> String + Send + Clone + 'static,
-    key: &str,
-    shown: impl Fn() -> bool + Send + 'static,
-) -> AnyView {
-    let mut node = style::value(nana_ui::runtime::view::untrack(&value));
-    node.style.text_horizontal_alignment = nana_ui::runtime::TextHorizontalAlignment::End;
-    widget(style::meta_row(false))
-        .visible(shown)
-        .children((
-            widget(style::row_label(label.to_string())).key(format!("{key}-label")),
-            widget(node)
-                .prop::<String, fields::text::value>(value)
-                .key(format!("{key}-value")),
-        ))
-        .key(key.to_string())
-        .into_any()
-}
-
-/// 来源链接：右对齐的地址，后面是「打开链接」「复制链接」两个 26 方的描边按钮。
+/// 来源链接：地址后面是「打开链接」「复制链接」两个 26 方的描边按钮。
 /// 悬停提示就是按钮名。只有 http、https、mailto、tel 才能打开（`host_api::openable_url`）。
 /// 点下时现读地址。没有地址时不占位。
-pub(super) fn source_link_row(
-    recorded: Signal<RecordedView>,
-    shown: impl Fn() -> bool + Send + 'static,
-) -> AnyView {
+fn source_link_row(recorded: Signal<RecordedView>) -> AnyView {
     let url = move || recorded.with(|view| view.source_url.clone());
-    let mut value = style::value(recorded.with_untracked(|view| view.source_url.clone()));
-    value.style.text_horizontal_alignment = nana_ui::runtime::TextHorizontalAlignment::End;
+    let value = style::value(recorded.with_untracked(|view| view.source_url.clone()));
     let openable = move || recorded.with(|view| openable_url(&view.source_url));
     let actions = widget(style::row(SpacingStep::Xs).grow(0.0).shrink(0.0))
         .key("inspect-source-actions")
@@ -395,24 +341,14 @@ pub(super) fn source_link_row(
                 },
             ),
         ));
-    widget(style::meta_row(false))
-        .visible(shown)
+    widget(fact_frame())
+        .visible(move || recorded.with(|view| !view.source_url.is_empty()))
         .children((
-            widget(style::row_label("来源链接")).key("inspect-source-label"),
-            widget(
-                style::row(SpacingStep::Md)
-                    .align(AlignSpec::Start)
-                    .justify(JustifySpec::End)
-                    .width(LengthSpec::Fill)
-                    .min_width(LengthSpec::Px(0.0)),
-            )
-            .children((
-                widget(value)
-                    .prop::<String, fields::text::value>(url)
-                    .key("inspect-source-value"),
-                actions,
-            ))
-            .key("inspect-source-body"),
+            fact_label("来源链接", "inspect-source"),
+            widget(value)
+                .prop::<String, fields::text::value>(url)
+                .key("inspect-source-value"),
+            actions,
         ))
         .key("inspect-source")
         .into_any()

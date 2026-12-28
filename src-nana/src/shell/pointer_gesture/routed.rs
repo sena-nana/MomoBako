@@ -9,6 +9,7 @@ use nana_ui::{InputPayload, PointerPhase};
 
 use super::targets::{self, EntryKind};
 use super::{POINTER_ID, ShellViewModel};
+use crate::shell::files_view::DropTip;
 use crate::shell::input::BlankPress;
 
 /// 鼠标按下后走多远算拖动，和 NanaUI 的拖动容差相同。
@@ -24,10 +25,10 @@ pub(crate) fn note_routed_input(
     note_blank_press(model, document, payload);
 }
 
-/// 外部文件拖过文件夹时记下路径，离开就清掉。
+/// 外部文件和网页内容拖过文件夹时记下路径，离开就清掉。
 ///
 /// 文件列里从一张卡片移到另一张不会再发
-/// `FileDropEvent`，所以按每次 `FileDrag` 的坐标问条目拖放目标。侧栏这一行另外记下，文件列的
+/// `FileDropEvent`，所以按每次拖动的坐标问条目拖放目标。侧栏这一行另外记下，文件列的
 /// `Leave` 才不会把刚记上的目标清掉；停在侧栏行上时由准备帧把 450ms 走完。
 /// 内部拖动自己在算悬停，这里不覆盖。回收站不记。坐标无效只记日志。
 fn note_external_folder_drag(
@@ -35,15 +36,17 @@ fn note_external_folder_drag(
     document: &nana_ui::runtime::RuntimeDocument,
     payload: &InputPayload,
 ) {
-    let InputPayload::FileDrag(drag) = payload else {
-        return;
+    let (kind, position) = match payload {
+        InputPayload::FileDrag(drag) => (drag.kind, drag.position),
+        InputPayload::DataDrag(drag) => (drag.kind, drag.position),
+        _ => return,
     };
     if model.input.internal_active || model.workspace.panel == super::WorkspacePanel::Trash {
         return;
     }
-    let hit = match drag.kind {
+    let hit = match kind {
         nana_ui::FileDragKind::Hover | nana_ui::FileDragKind::Drop => {
-            drag.position.and_then(|(x, y)| {
+            position.and_then(|(x, y)| {
                 if !x.is_finite() || !y.is_finite() {
                     eprintln!("Nana 外部拖放坐标无效，文件夹悬停不更新：{x},{y}");
                     return None;
@@ -73,7 +76,8 @@ fn note_external_folder_drag(
     }
     let sidebar = hit.as_ref().is_some_and(|folder| folder.sidebar);
     model.input.hover_on_sidebar = sidebar;
-    let opening = sidebar && matches!(drag.kind, nana_ui::FileDragKind::Hover);
+    note_drop_tip(model, document, payload);
+    let opening = sidebar && matches!(kind, nana_ui::FileDragKind::Hover);
     if opening {
         model.input.external_active = true;
         model.input.dragging_files = true;
@@ -83,6 +87,47 @@ fn note_external_folder_drag(
     }
 }
 
+/// 能收的地方，指针旁边写着会收进哪。离开列表、松手和收不了时不写。
+fn note_drop_tip(
+    model: &mut ShellViewModel,
+    document: &nana_ui::runtime::RuntimeDocument,
+    payload: &InputPayload,
+) {
+    let (kind, position, from_web) = match payload {
+        InputPayload::FileDrag(drag) => (drag.kind, drag.position, false),
+        InputPayload::DataDrag(drag) => (drag.kind, drag.position, true),
+        _ => return,
+    };
+    let list = targets::browser(document).map(|(_, bounds)| bounds);
+    let inside = position.zip(list).filter(|((x, y), list)| {
+        (list.x..list.x + list.width).contains(x) && (list.y..list.y + list.height).contains(y)
+    });
+    let shown = kind == nana_ui::FileDragKind::Hover && crate::shell::gather::can_collect(model);
+    model.input.drop_tip = match inside.filter(|_| shown) {
+        Some(((x, y), list)) => DropTip::over(model, (x - list.x, y - list.y), from_web),
+        None => DropTip::default(),
+    };
+}
+
+/// 按过键以后，按钮要是接着打开菜单，就放在现在有焦点的那个控件下沿。按下时回车已经送给了控件，
+/// 所以每次按键都记，Tab 走到按钮上时就记好了。
+fn note_key_spot(document: &nana_ui::runtime::RuntimeDocument) {
+    let world = document.context().world();
+    let Some(focused) = world.focused(document.document()) else {
+        return;
+    };
+    let Some(bounds) = world.layout_box(focused) else {
+        return;
+    };
+    let mut y = bounds.y + bounds.height;
+    let mut current = world.parent_id(focused);
+    while let Some(node) = current {
+        y -= world.scroll_offset(node).unwrap_or_default().y;
+        current = world.parent_id(node);
+    }
+    crate::shell::files_view::note_menu_spot(bounds.x, y);
+}
+
 /// 列表空白处的点按：按下时记下，移动时记最远距离，松手时没走出容差、也没按着 Ctrl / Meta 就清空选择。
 /// 走出容差的已经是框选，由列表框的 `PointerDragged` 处理。
 fn note_blank_press(
@@ -90,6 +135,9 @@ fn note_blank_press(
     document: &nana_ui::runtime::RuntimeDocument,
     payload: &InputPayload,
 ) {
+    if matches!(payload, InputPayload::Key(_)) {
+        note_key_spot(document);
+    }
     let InputPayload::Pointer(pointer) = payload else {
         return;
     };
@@ -98,7 +146,11 @@ fn note_blank_press(
     }
     match pointer.phase {
         PointerPhase::Down => {
-            let blank = pointer.is_primary && pointer.button == 0 && pressed_blank(document);
+            let primary = pointer.is_primary && pointer.button == 0;
+            if primary {
+                crate::shell::files_view::note_press(pointer.x, pointer.y);
+            }
+            let blank = primary && pressed_blank(document);
             model.input.blank_press = blank.then_some(BlankPress {
                 x: pointer.x,
                 y: pointer.y,

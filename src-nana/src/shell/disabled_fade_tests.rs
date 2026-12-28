@@ -14,11 +14,7 @@ use crate::shell::{ShellPage, ShellViewModel, SidebarPlaylist, WorkspacePanel};
 use crate::theme_map::tiers::DISABLED_OPACITY;
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 fn opacity(harness: &ShellHarness, id: StableNodeId) -> Option<f32> {
@@ -91,7 +87,8 @@ fn assert_mixed_over_surface(harness: &ShellHarness, id: StableNodeId, label: &s
 /// 当前队列是 `Popover` 的触发器，没有条目时也能打开。
 #[test]
 fn disabled_player_buttons_are_native_icon_buttons() {
-    let mut model = scene("live-files");
+    let mut model = scene("preview-no-player");
+    crate::shell::preview_fixture::drawn_by_plugin(&mut model);
     // 正在播放的那一条已经不在了：播放条还显示着，但没有条目可放。
     model.player.current_id = Some("gone".into());
     let harness = ShellHarness::mount(model);
@@ -156,9 +153,10 @@ fn busy_close_buttons_mix_their_ink_over_their_card() {
     let close = harness.node("关闭添加资源库");
     assert_mixed_over_surface(&harness, close, "关闭添加资源库");
 
-    let mut harness = ShellHarness::mount(scene("export-dialog"));
+    // 导出中对话框照样能关，关闭位一直是平时的样子。
+    let harness = ShellHarness::mount(scene("export-dialog"));
     let close = dialog_close(&harness);
-    assert!(!disabled(&harness, close), "没在导出时关闭位能点");
+    assert!(!disabled(&harness, close));
     let resting = harness
         .document()
         .context()
@@ -170,11 +168,6 @@ fn busy_close_buttons_mix_their_ink_over_their_card() {
         Some(SemanticColorRole::Faint),
         "关闭位平时是弱色叉号，不被种类配色换成次要文字色"
     );
-    harness.model.files.export.busy = true;
-    harness.model.mark_surface_dirty();
-    harness.sync();
-    harness.flush();
-    assert_mixed_over_surface(&harness, close, "关闭");
 }
 
 /// 播放集行的「播放」：没选中时弱色仍和侧栏底混；选中行底下是 `--accent-soft`，停用色改和这层底混。

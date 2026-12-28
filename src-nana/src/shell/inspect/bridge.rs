@@ -25,101 +25,13 @@ pub struct MeshData {
     pub triangles: Vec<[u32; 3]>,
 }
 
-/// 压缩包里已经读出的一条名字。目录路径不带末尾斜杠。
-#[derive(Clone, Debug)]
-pub struct ArchiveName {
-    pub path: String,
-    pub size: u64,
-    pub directory: bool,
-}
-
-/// zip、cbz 和 7z 能按这些名字进入下一层。`layered` 为假时是 rar 或 cbr 的整路径列表，不能下钻。
-#[derive(Clone, Debug)]
-pub struct ArchiveCatalog {
-    pub names: Vec<ArchiveName>,
-    pub layered: bool,
-    pub truncated: bool,
-}
-
-/// 已经打开的包内文件。正文是这一条取出的真实字节交给现有预览的结果。
-#[derive(Clone, Debug)]
-pub struct ArchiveEntryPreview {
-    pub path: String,
-    pub kind: ArchiveEntryKind,
-}
-
-/// 点开的一层嵌套 zip、cbz 或 7z。只留已经读出的名字，不留条目内容。
-#[derive(Clone, Debug)]
-pub struct ArchiveNest {
-    /// 这一层在父容器里的条目路径。
-    pub entry: String,
-    pub catalog: ArchiveCatalog,
-    pub directory: String,
-    /// 现有名单用的当前层。头部路径从外层算起，面包屑和点行都认它。
-    pub text: String,
-}
-
-/// 包内文件交给哪种现有预览。
-#[derive(Clone, Debug)]
-pub enum ArchiveEntryKind {
-    /// 纯文本或 Markdown 原文。`truncated_at` 有值时只显示了开头这么多字节。
-    Text {
-        markdown: bool,
-        extension: String,
-        text: String,
-        truncated_at: Option<u64>,
-    },
-    /// 解码后的真实像素。
-    Image {
-        width: u32,
-        height: u32,
-        rgba: Vec<u8>,
-    },
-    /// 自绘 PDF 的页。`error` 有值时整份解析失败，用现有失败状态，不换成另一份 PDF。
-    Pdf {
-        frames: Vec<PageFrame>,
-        index: usize,
-        error: Option<String>,
-    },
-    /// 嵌套 zip/7z 的名单。只有真实名字。
-    Nested { catalog: ArchiveCatalog },
-    /// Office 抽出的纯文本。`error` 有值时抽取失败，用现有文档失败状态，不还原版式。
-    Office { text: String, error: Option<String> },
-    /// 软件光栅的模型。没有网格时只留文件头或结构摘要。`yaw` 和 `zoom` 跟预览里的旋转缩放同一套。
-    /// `extent` 是包围盒三轴尺寸，没有网格时为空。
-    Model {
-        text: String,
-        frame: Option<PageFrame>,
-        mesh: Option<MeshData>,
-        yaw: f32,
-        zoom: f32,
-        error: Option<String>,
-        extent: String,
-    },
-    /// 现有解码器在内存里解出的音频。样本不留给播放条，也不打开声卡。
-    /// `error` 有值时解不开，用现有音频失败状态。
-    Audio {
-        duration_ms: u64,
-        sample_rate: u32,
-        channels: u16,
-        error: Option<String>,
-    },
-    /// 纯 Rust 解开的未压缩 AVI。只留画面，PCM 已丢掉，播放条不接管。
-    /// `position_ms` 是这条预览自己的播放头，不跟播放条。没有宿主纹理时按它画已经解开的那一帧。
-    Video {
-        frames: Vec<super::support::VideoFrame>,
-        position_ms: u64,
-    },
-}
-
-/// 原生预览读完后的文本、页面和可选网格。压缩包另外带上已读条目名。
+/// 原生预览读完后的文本、页面和可选网格。
 #[derive(Clone, Debug)]
 pub struct NativeLoad {
     pub text: String,
     pub frames: Vec<PageFrame>,
     pub mesh: Option<MeshData>,
     pub paged: bool,
-    pub archive: Option<ArchiveCatalog>,
 }
 
 impl NativeLoad {
@@ -129,7 +41,6 @@ impl NativeLoad {
             frames: Vec::new(),
             mesh: None,
             paged: false,
-            archive: None,
         }
     }
 }
@@ -548,6 +459,7 @@ pub(crate) fn awaiting_stream_frame(model: &ShellViewModel) -> bool {
 /// 从流式会话取现在该显示的画面。没到换画面的时候，预览上已经是这个文件的画面就不动，否则（离开后又回来）
 /// 换上最近那一帧。跳转以后的新画面还没解出来时，旧画面留着，不闪黑。
 fn show_stream_frame(model: &mut ShellViewModel, stream: &StreamHandle) {
+    model.player.sync_tracks();
     let path = model.inspect.target_path.clone().unwrap_or_default();
     let next = stream.next_frame().or_else(|| {
         let shown = model.inspect.preview_pixels.is_some()
@@ -561,7 +473,7 @@ fn show_stream_frame(model: &mut ShellViewModel, stream: &StreamHandle) {
     if let Some(frame) = next {
         put_frame(
             model,
-            frame.start_us / 1_000,
+            (frame.start_us / 1_000, frame.edition),
             (frame.width, frame.height),
             &frame.rgba,
         );
@@ -600,13 +512,21 @@ pub(super) fn show_video_frame(model: &mut ShellViewModel) {
         (frame.width, frame.height),
         frame.rgba.clone(),
     );
-    put_frame(model, time_ms, size, &rgba);
+    put_frame(model, (time_ms, 0), size, &rgba);
 }
 
-/// 把一帧画面放上预览。记号没变就是同一帧，不动。
-fn put_frame(model: &mut ShellViewModel, time_ms: u64, size: (u32, u32), rgba: &[u8]) {
+/// 把一帧画面放上预览。记号没变就是同一帧，不动。同一时刻换过字幕的画面用 `edition` 分开。
+fn put_frame(
+    model: &mut ShellViewModel,
+    (time_ms, edition): (u64, u32),
+    size: (u32, u32),
+    rgba: &[u8],
+) {
     let path = model.inspect.target_path.clone().unwrap_or_default();
-    let token = format!("video:{path}:{time_ms}:{}", size.0);
+    let mut token = format!("video:{path}:{time_ms}:{}", size.0);
+    if edition > 0 {
+        token.push_str(&format!(":{edition}"));
+    }
     if model.inspect.preview_token.as_deref() == Some(token.as_str()) {
         return;
     }
@@ -614,6 +534,7 @@ fn put_frame(model: &mut ShellViewModel, time_ms: u64, size: (u32, u32), rgba: &
     let decoded_without_host =
         model.inspect.preview_token.is_none() && model.inspect.preview_pixels.is_some();
     model.inspect.preview_pixels = Some(PreviewPixels {
+        natural: None,
         width: size.0,
         height: size.1,
         rgba: rgba.to_vec(),

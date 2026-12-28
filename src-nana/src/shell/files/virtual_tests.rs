@@ -19,6 +19,7 @@ use super::{DisplayMode, FileRow, FilesMessage};
 fn numbered_file(index: usize) -> FileRow {
     let name = format!("file-{index:05}.png");
     FileRow::from_entry(&FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
@@ -49,11 +50,7 @@ fn numbered_file(index: usize) -> FileRow {
 
 /// 文件页场景换成 `count` 个文件的目录，导入菜单收起，按 `mode` 展示。
 fn bulk_model(mode: DisplayMode, count: usize) -> ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files")
-        .expect("文件页场景")
-        .1;
+    let mut model = crate::shell::acceptance_scene("live-files");
     model.files.import_open = false;
     model.files.eagle_open = false;
     model.files.display_mode = mode;
@@ -276,7 +273,11 @@ fn an_unrelated_update_keeps_the_scroll_position_and_the_visible_rows() {
     settle(&mut window);
     let before_viewport = viewport;
     let (scroll, viewport) = list_scroll(&window);
-    assert_eq!(viewport, before_viewport, "选中以后列表高度不变");
+    assert_eq!(
+        (viewport.y, viewport.height),
+        (before_viewport.y, before_viewport.height),
+        "选中以后列表高度不变"
+    );
     let after_offset = scrolled(&window, scroll);
     let after = visible(&built_cards(&window), viewport, after_offset);
     assert!(

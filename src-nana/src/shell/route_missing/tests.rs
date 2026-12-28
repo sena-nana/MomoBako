@@ -6,11 +6,7 @@ use crate::shell::view_harness::ShellHarness;
 use crate::shell::{ShellMessage, ShellViewModel, ThumbnailFrame};
 
 fn missing() -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == "missing")
-        .expect("缺失仓库场景")
-        .1
+    crate::shell::acceptance_scene("missing")
 }
 
 /// 节点的无障碍状态里是不是禁用。
@@ -89,7 +85,9 @@ fn unrelated_updates_keep_every_missing_node() {
             rgba: vec![0; 4],
         }]),
         ShellMessage::Player(crate::shell::player::PlayerMessage::SetVolume(0.3)),
-        ShellMessage::Inspect(crate::shell::InspectMessage::SetQuery("封面".into())),
+        ShellMessage::Inspect(crate::shell::InspectMessage::ToggleFacetValues(
+            "封面".into(),
+        )),
     ];
     for message in unrelated {
         harness.apply(message);

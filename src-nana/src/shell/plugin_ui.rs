@@ -20,6 +20,7 @@ use crate::backend::services::repository::PluginUiGrid;
 
 mod actions;
 mod allow;
+pub(super) use allow::grouped;
 mod asset;
 mod blocks;
 mod load;
@@ -28,7 +29,7 @@ mod surface;
 mod view;
 
 pub(crate) use actions::ActionsMessage;
-pub(in crate::shell) use actions::{actions_dialog, confirming};
+pub(in crate::shell) use actions::{actions_dialog, confirming, undone};
 pub(in crate::shell) use asset::Reads;
 pub(in crate::shell) use blocks::{PluginBlock, plugin_block_list, plugin_blocks_for};
 pub(in crate::shell) use session::{Notice, Target, UiPlace, UiSessions, reduce, settle};
@@ -47,6 +48,8 @@ pub(in crate::shell) struct LoadedUi {
     pub stamp: u64,
     pub plugin_id: String,
     pub plugin_name: String,
+    /// 随 MomoBako 一起发的插件。
+    pub official: bool,
     pub id: String,
     /// 详情里这一块的标题。
     pub label: Option<String>,
@@ -226,6 +229,17 @@ impl PluginUis {
             .iter()
             .flat_map(|ui| ui.reads.fields())
             .collect()
+    }
+
+    /// 自带插件的信息块只是把几个字段一行行列出来时，按模板里的先后给出这些字段：宿主可以自己排这几行，
+    /// 把查到的候选写在字段旁边。别的插件画的块，或者还画了别的东西时没有，照插件的画。
+    pub(in crate::shell) fn plain_fields(&self, kind: Option<&str>) -> Option<Vec<&str>> {
+        let blocks = self.inspectors(kind);
+        let plain = !blocks.is_empty()
+            && blocks.iter().all(|ui| {
+                ui.official && !ui.fetches && !ui.interactive() && ui.reads.only_fields()
+            });
+        plain.then(|| blocks.iter().flat_map(|ui| ui.reads.fields()).collect())
     }
 
     /// 给界面的素材数据。`overlay` 是已经读回的素材详情，盖在列表元数据上。

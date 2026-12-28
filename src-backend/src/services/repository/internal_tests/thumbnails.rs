@@ -12,12 +12,12 @@ fn ensure_thumbnail_reuses_existing_cache_path() {
         .expect("snapshot should load after sync");
     let asset_id = snapshot.assets[0].asset_id.clone();
     let thumbnail_dir = thumbnail_root.join(thumbnail_repository_dir_name(
-        &repo_id,
+        &library_of(&state, &repo_id),
         &repo_root.to_string_lossy(),
     ));
     fs::create_dir_all(&thumbnail_dir).expect("thumbnail dir should be created");
     let thumbnail_path = thumbnail_dir.join(thumbnail_file_name(
-        &repo_id,
+        &library_of(&state, &repo_id),
         &repo_root.to_string_lossy(),
         "cover.png",
         "file",
@@ -114,12 +114,12 @@ fn ensure_thumbnail_migrates_existing_cache_path_to_repository_metadata_dir() {
     let asset_id = snapshot.assets[0].asset_id.clone();
     let legacy_root = root.join("legacy-thumbnails");
     let legacy_dir = legacy_root.join(thumbnail_repository_dir_name(
-        &repo_id,
+        &library_of(&state, &repo_id),
         &repo_root.to_string_lossy(),
     ));
     fs::create_dir_all(&legacy_dir).expect("legacy thumbnail dir should be created");
     let legacy_thumbnail_path = legacy_dir.join(thumbnail_file_name(
-        &repo_id,
+        &library_of(&state, &repo_id),
         &repo_root.to_string_lossy(),
         "cover.png",
         "file",
@@ -170,7 +170,7 @@ fn ensure_thumbnail_migrates_existing_cache_path_to_repository_metadata_dir() {
     let stored_path: String = connection
         .query_row(
             "SELECT thumbnail_path FROM assets WHERE repo_id = ?1 AND asset_id = ?2",
-            params![repo_id, asset_id],
+            params![library_of(&state, &repo_id), asset_id],
             |row| row.get(0),
         )
         .expect("asset thumbnail path should load");
@@ -187,12 +187,12 @@ fn ensure_thumbnail_migrates_custom_entry_cache_path_to_repository_metadata_dir(
     let repo_id = create_repository_for_path(&state, &repo_root);
     let legacy_root = root.join("legacy-thumbnails");
     let legacy_dir = legacy_root.join(thumbnail_repository_dir_name(
-        &repo_id,
+        &library_of(&state, &repo_id),
         &repo_root.to_string_lossy(),
     ));
     fs::create_dir_all(&legacy_dir).expect("legacy thumbnail dir should be created");
     let legacy_thumbnail_path = legacy_dir.join(thumbnail_file_name(
-        &repo_id,
+        &library_of(&state, &repo_id),
         &repo_root.to_string_lossy(),
         "Shots",
         "directory",
@@ -211,7 +211,7 @@ fn ensure_thumbnail_migrates_custom_entry_cache_path_to_repository_metadata_dir(
         Connection::open(storage_paths.database_path).expect("repository db should open");
     upsert_entry_thumbnail_record(
         &connection,
-        &repo_id,
+        &library_of(&state, &repo_id),
         "Shots",
         "directory",
         &legacy_thumbnail_path.to_string_lossy(),
@@ -243,7 +243,7 @@ fn ensure_thumbnail_migrates_custom_entry_cache_path_to_repository_metadata_dir(
     let stored_path: String = connection
         .query_row(
             "SELECT thumbnail_path FROM entry_thumbnails WHERE repo_id = ?1 AND path = ?2 AND kind = ?3",
-            params![repo_id, "Shots", "directory"],
+            params![library_of(&state, &repo_id), "Shots", "directory"],
             |row| row.get(0),
         )
         .expect("entry thumbnail path should load");
@@ -283,6 +283,73 @@ fn ensure_thumbnail_writes_cache_under_repository_metadata_dir() {
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 
+/// 记下素材是从哪个网页来的。
+fn remember_page(state: &RepositoryState, repo_id: &str, path: &str, page: &str) {
+    let repo = state.load_repository_record(repo_id).unwrap();
+    let connection = state.open_repository_connection(&repo).unwrap();
+    let asset_id = asset_id_for_path(&repo.library, path);
+    let page = serde_json::json!(page);
+    super::test_support::put_test_metadata(&connection, &asset_id, gather::PAGE_URL, &page)
+        .unwrap();
+}
+
+/// 封面的下载和收集一个规矩：内网只在素材的网页也在那里时才连，有大小上限，能取消，不留暂存。
+#[test]
+fn a_remote_cover_follows_the_download_rules() {
+    struct Stopped;
+    impl CancellationCheck for Stopped {
+        fn is_cancelled(&self) -> bool {
+            true
+        }
+    }
+    let (state, root, repo_root, thumbnail_root) = create_test_state("thumb-remote-rules");
+    fs::write(repo_root.join("track.mp3"), b"fake audio").unwrap();
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let ask = |url: &str, from: CoverFrom, cancellation: &dyn CancellationCheck| {
+        let request = ThumbnailRequest {
+            repo_id: repo_id.clone(),
+            path: "track.mp3".to_string(),
+            action: Some("save".to_string()),
+            source_path: None,
+            source_url: Some(url.to_string()),
+            image_bytes: None,
+            media_type: None,
+        };
+        let prepared = state.prepare_thumbnail(&request, from, cancellation);
+        prepared.downloaded.expect("要从网上取")
+    };
+    let save = |url: &str, cancellation: &dyn CancellationCheck| {
+        ask(url, CoverFrom::Found, cancellation).expect_err(url)
+    };
+    let local = "http://127.0.0.1:9/a.png";
+    assert!(save(local, &NeverCancelled).contains("内网"));
+    remember_page(&state, &repo_id, "track.mp3", "https://example.com/album");
+    assert!(save(local, &NeverCancelled).contains("内网"));
+    // 用户自己粘贴的地址不看网页，局域网里的也取；链路本地的照样不连。
+    let pasted = serve_test_http_body(vec![7; 3]);
+    let got = ask(&pasted, CoverFrom::Pasted, &NeverCancelled);
+    assert_eq!(got, Ok(vec![7; 3]));
+    let never = "http://169.254.169.254/a.png";
+    assert!(ask(never, CoverFrom::Pasted, &NeverCancelled)
+        .unwrap_err()
+        .contains("内网"));
+    remember_page(&state, &repo_id, "track.mp3", "http://169.254.169.254/x");
+    assert!(save("http://169.254.169.254/a.png", &NeverCancelled).contains("内网"));
+    save("file:///etc/hostname", &NeverCancelled);
+
+    remember_page(&state, &repo_id, "track.mp3", "http://127.0.0.1/album");
+    let big = serve_test_http_body(vec![0; MAX_REMOTE_THUMBNAIL_BYTES as usize + 1]);
+    let error = save(&big, &NeverCancelled);
+    assert!(error.contains("太大"), "{error}");
+    let error = save(local, &Stopped);
+    assert!(error.contains(CANCELLED), "{error}");
+
+    let left = fs::read_dir(state.root.join("gather-bytes")).map_or(0, Iterator::count);
+    assert_eq!(left, 0);
+    assert_eq!(count_files(&thumbnail_root), 0);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn ensure_thumbnail_saves_remote_source_url_as_custom_thumbnail() {
     let (state, root, repo_root, thumbnail_root) = create_test_state("thumb-remote-source");
@@ -293,6 +360,7 @@ fn ensure_thumbnail_saves_remote_source_url_as_custom_thumbnail() {
         .write_to(&mut body, image::ImageFormat::Png)
         .expect("test thumbnail image should encode");
     let source_url = serve_test_http_body(body.into_inner());
+    remember_page(&state, &repo_id, "track.mp3", "http://127.0.0.1/album");
 
     let response = state
         .ensure_thumbnail(ThumbnailRequest {
@@ -468,7 +536,7 @@ fn resolve_file_path_reports_an_openable_file_without_recording_access() {
         .load_repository_record(&repo_id)
         .expect("repository should load");
     let connection = state
-        .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
+        .open_repository_connection(&repo)
         .expect("database should open");
     let accessed: i64 = connection
         .query_row(
@@ -584,19 +652,18 @@ fn prepare_preview_file_source_rejects_deleted_source_file() {
         })
         .expect_err("deleted preview source should fail");
 
-    assert!(error.contains("file not found"), "{error}");
+    assert_eq!(
+        error,
+        "文件「model.glb」已经不在这个位置了，可能被移动或删除了。"
+    );
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 
 #[test]
 fn thumbnail_file_name_stays_within_windows_component_limit() {
-    let asset_id = format!(
-        "asset-{}",
-        slugify_repo_id("startIcon.png", LONG_RELATIVE_PATH)
-    );
-    let repo_dir = thumbnail_repository_dir_name(&asset_id, LONG_RELATIVE_PATH);
+    let repo_dir = thumbnail_repository_dir_name(&cubism(), LONG_RELATIVE_PATH);
     let file_name = thumbnail_file_name(
-        &asset_id,
+        &cubism(),
         LONG_RELATIVE_PATH,
         LONG_RELATIVE_PATH,
         "file",
@@ -611,9 +678,9 @@ fn thumbnail_file_name_stays_within_windows_component_limit() {
 
 #[test]
 fn thumbnail_cache_names_are_stable() {
-    let repo_dir = thumbnail_repository_dir_name("repo-cubism", "C:/Assets/Cubism");
+    let repo_dir = thumbnail_repository_dir_name(&cubism(), "C:/Assets/Cubism");
     let file_name = thumbnail_file_name(
-        "repo-cubism",
+        &cubism(),
         "C:/Assets/Cubism",
         LONG_RELATIVE_PATH,
         "file",
@@ -622,12 +689,12 @@ fn thumbnail_cache_names_are_stable() {
 
     assert_eq!(
         repo_dir,
-        thumbnail_repository_dir_name("repo-cubism", "C:/Assets/Cubism")
+        thumbnail_repository_dir_name(&cubism(), "C:/Assets/Cubism")
     );
     assert_eq!(
         file_name,
         thumbnail_file_name(
-            "repo-cubism",
+            &cubism(),
             "C:/Assets/Cubism",
             LONG_RELATIVE_PATH,
             "file",
@@ -639,14 +706,14 @@ fn thumbnail_cache_names_are_stable() {
 #[test]
 fn thumbnail_cache_names_differ_for_different_paths() {
     let first = thumbnail_file_name(
-        "repo-cubism",
+        &cubism(),
         "C:/Assets/Cubism",
         LONG_RELATIVE_PATH,
         "file",
         "generated",
     );
     let second = thumbnail_file_name(
-        "repo-cubism",
+        &cubism(),
         "C:/Assets/Cubism",
         "CubismSdkForNative-5-r.5/Samples/OpenGL/Demo/proj.harmonyos.cmake/Full/entry/src/ohosTest/resources/base/media/icon.png",
         "file",
@@ -660,8 +727,16 @@ fn thumbnail_cache_names_differ_for_different_paths() {
 fn video_thumbnail_ffmpeg_args_write_a_single_image() {
     let source_path = Path::new("C:/Assets/video.mp4");
     let thumbnail_path = Path::new("C:/Cache/thumbnail.jpg");
-    let args = video_thumbnail_ffmpeg_args(source_path, thumbnail_path);
+    let args = video_thumbnail_ffmpeg_args(
+        source_path,
+        thumbnail_path,
+        thumbnail_second(Some(1_440_000_000)),
+    );
 
+    // 24 分钟的一集从第 288 秒取，不取片头。
+    assert!(args.windows(2).any(|items| items == ["-ss", "288.000"]));
+    let from_start = video_thumbnail_ffmpeg_args(source_path, thumbnail_path, 0.0);
+    assert!(!from_start.contains(&"-ss".into()));
     assert!(args.windows(2).any(|items| items == ["-frames:v", "1"]));
     assert!(args.windows(2).any(|items| items == ["-update", "1"]));
 
@@ -676,53 +751,6 @@ fn video_thumbnail_ffmpeg_args_write_a_single_image() {
     assert!(update_index < output_index);
 }
 
-#[test]
-fn audio_thumbnail_ffmpeg_args_extract_the_first_embedded_cover_stream() {
-    let source_path = Path::new("C:/Assets/track.flac");
-    let thumbnail_path = Path::new("C:/Cache/thumbnail.jpg");
-    let args = audio_thumbnail_ffmpeg_args(source_path, thumbnail_path);
-
-    assert!(args.windows(2).any(|items| items == ["-map", "0:v:0"]));
-    assert!(args.windows(2).any(|items| items == ["-frames:v", "1"]));
-    assert!(args.windows(2).any(|items| items == ["-update", "1"]));
-
-    let map_index = args
-        .iter()
-        .position(|item| item == "-map")
-        .expect("missing -map");
-    let output_index = args
-        .iter()
-        .position(|item| item == thumbnail_path.as_os_str())
-        .expect("missing output path");
-    assert!(map_index < output_index);
-}
-
-#[test]
-fn audio_cover_probe_args_select_video_streams_as_json() {
-    let source_path = Path::new("C:/Assets/track.mp3");
-    let args = audio_cover_probe_args(source_path);
-
-    assert!(args
-        .windows(2)
-        .any(|items| items == ["-select_streams", "v"]));
-    assert!(args
-        .windows(2)
-        .any(|items| items == ["-show_entries", "stream=index"]));
-    assert!(args.windows(2).any(|items| items == ["-of", "json"]));
-    assert_eq!(args.last(), Some(&source_path.as_os_str().to_os_string()));
-}
-
-#[test]
-fn audio_cover_probe_output_reports_missing_streams() {
-    assert!(!audio_cover_probe_output_has_stream(br#"{"streams":[]}"#)
-        .expect("probe output should parse"));
-    assert!(!audio_cover_probe_output_has_stream(br#"{}"#).expect("probe output should parse"));
-}
-
-#[test]
-fn audio_cover_probe_output_reports_present_streams() {
-    assert!(
-        audio_cover_probe_output_has_stream(br#"{"streams":[{"index":1}]}"#)
-            .expect("probe output should parse")
-    );
+fn cubism() -> LibraryKey {
+    LibraryKey::unregistered(LibraryId::written("repo-cubism"))
 }

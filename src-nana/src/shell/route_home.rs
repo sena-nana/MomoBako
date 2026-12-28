@@ -1,7 +1,6 @@
 //! 主区路由共用的页面外框：首页和整页滚动。
 //!
-//! 首页各路由（文件、搜索、播放集、管理面板、缺失和空库）都放在同一个外框里（[`home_page`]）：有仓库的
-//! 首页路由在上面嵌常驻筛选栏，下面是主体。文件面板主体固定高度，由面板内部自己滚；其余面板的主体是
+//! 首页各路由（文件、搜索、播放集、管理面板、缺失和空库）都放在同一个外框里（[`home_page`]）：文件面板主体固定高度，由面板内部自己滚；其余面板的主体是
 //! 纵向滚动（[`home_scroll`]），里面自己滚动的块（日志列表）只把自己的盒子算进主体的滚动范围。
 //! 设置和启动页是整页滚动（[`scroll_route`]），内边距跟着内容一起滚。
 //! 外框和滚动容器都常驻，只建一次，滚动偏移自然留着。
@@ -11,15 +10,14 @@ use nana_ui::runtime::{LengthSpec, ScrollAxes, ScrollView, Stack};
 
 use super::render::{PRIMARY_INSET_X, PRIMARY_INSET_Y};
 
-/// 首页外框：占满主区、自身不滚动，内边距左右页面档、上下紧凑页面档（默认 24、20）；有筛选栏时它在主体上方。
-/// 缺失仓库和空库区域不显示筛选栏，传 `None`。
-pub(super) fn home_page(filter: Option<AnyView>, body: AnyView) -> AnyView {
+/// 首页外框：占满主区、自身不滚动，内边距左右页面档、上下紧凑页面档（默认 24、20）。
+pub(super) fn home_page(body: AnyView) -> AnyView {
     widget(
         Stack::fill_column(0.0)
             .min_height(LengthSpec::Px(0.0))
             .padding_step(PRIMARY_INSET_X, PRIMARY_INSET_Y),
     )
-    .children((filter, body))
+    .children((body,))
     .key("workspace-page")
     .into_any()
 }

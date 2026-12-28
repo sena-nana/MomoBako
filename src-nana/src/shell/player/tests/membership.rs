@@ -78,7 +78,13 @@ fn toggling_membership_refreshes_counts_and_the_open_playlist() {
         asset_id: "asset-b".into(),
         playlist_ids: vec!["pl".into()],
     };
-    send(&mut model, PlayerMessage::MembershipSaved(Ok(saved)));
+    send(
+        &mut model,
+        PlayerMessage::MembershipSaved {
+            repo_id: "repo".into(),
+            result: Ok(saved),
+        },
+    );
     assert_eq!(
         playlist_loads(&mut model),
         [
@@ -107,7 +113,13 @@ fn toggling_membership_refreshes_counts_and_the_open_playlist() {
         asset_id: "asset-c".into(),
         playlist_ids: Vec::new(),
     };
-    send(&mut model, PlayerMessage::MembershipSaved(Ok(removed)));
+    send(
+        &mut model,
+        PlayerMessage::MembershipSaved {
+            repo_id: "repo".into(),
+            result: Ok(removed),
+        },
+    );
     assert_eq!(
         playlist_loads(&mut model),
         [reload_list()],
@@ -134,7 +146,10 @@ fn toggling_membership_refreshes_counts_and_the_open_playlist() {
 
     send(
         &mut model,
-        PlayerMessage::MembershipSaved(Err("写入失败".into())),
+        PlayerMessage::MembershipSaved {
+            repo_id: "repo".into(),
+            result: Err("写入失败".into()),
+        },
     );
     assert!(playlist_loads(&mut model).is_empty(), "写入失败不重读");
 }

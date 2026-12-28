@@ -14,16 +14,12 @@ use crate::shell::host_events::HostMessage;
 use crate::shell::player::{PlayerMessage, QueueItem};
 use crate::shell::view_harness::ShellHarness;
 use crate::shell::{
-    GapMessage, InspectMessage, ShellMessage, ShellPage, ShellViewModel, SidebarMessage,
-    ThumbnailFrame,
+    FinderMessage, GapMessage, InspectMessage, ShellMessage, ShellPage, ShellViewModel,
+    SidebarMessage, ThumbnailFrame,
 };
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 不改输入框所在内容的后台消息：日志广播、缩略图、任务进度、播放音量。
@@ -123,7 +119,7 @@ fn title_bar_search_keeps_its_preedit_through_messages_and_frames() {
     harness.flush();
     assert_eq!(harness.input("全局搜索"), search);
     assert_eq!(harness.value(search), "中");
-    assert_eq!(harness.model.inspect.query, "中");
+    assert_eq!(harness.model.inspect.search_ui.finder.text, "中");
     let dialog = harness.content_roots().0.expect("组合结束后对话框打开");
     let focused = harness.focused().expect("焦点");
     assert!(
@@ -158,7 +154,7 @@ fn search_draft_survives_a_background_message_ahead_of_its_keystroke() {
     }
     harness.flush();
     assert_eq!(harness.value(search), "ab");
-    assert_eq!(harness.model.inspect.query, "ab");
+    assert_eq!(harness.model.inspect.search_ui.finder.text, "ab");
 }
 
 /// 对话框常驻以后，组合中的输入框不再等重挂：后台消息、对话框自己的状态变化和动效帧都只改
@@ -261,7 +257,7 @@ fn playback_frames_only_touch_the_bound_bar_fields() {
     std::fs::create_dir_all(&dir).expect("临时目录");
     let path = dir.join("tone.wav");
     std::fs::write(&path, pcm_wav(8_000, &[128u8; 24_000])).expect("写测试音频");
-    let mut model = scene("live-files-plain");
+    let mut model = scene("playlist-open");
     model.player.repo_id = model.workspace.active_repo_id.clone();
     model.player.queue = vec![wav_item(&path)];
     model.reduce(ShellMessage::Player(PlayerMessage::PlayItem {
@@ -321,7 +317,7 @@ fn playback_frames_only_touch_the_bound_bar_fields() {
 fn incremental_sync_matches_a_fresh_mount_step_by_step() {
     let mut harness = ShellHarness::mount(scene("live-files-plain"));
     let steps = [
-        ShellMessage::Inspect(InspectMessage::SetQuery("封面".into())),
+        ShellMessage::Inspect(InspectMessage::ToggleFacetValues("封面".into())),
         ShellMessage::Inspect(InspectMessage::ToggleFilterBar),
         ShellMessage::Sidebar(SidebarMessage::Gap(GapMessage::OpenFolderCreate(
             String::new(),
@@ -385,9 +381,7 @@ fn mount_shell_tells_live_documents_apart() {
     let mut first = crate::acceptance_document_for_model(model.clone()).expect("第一份文档");
     let second = crate::acceptance_document_for_model(model.clone()).expect("第二份文档");
     let mut changed = model.clone();
-    changed.reduce(ShellMessage::Inspect(InspectMessage::SetQuery(
-        "封面".into(),
-    )));
+    changed.reduce(ShellMessage::Finder(FinderMessage::SetText("封面".into())));
     crate::shell::mount_shell(&mut first, &changed).expect("同步第一份");
     // 同步只写信号，搜索框的值在下一次刷新时落到节点上。
     first
@@ -490,11 +484,14 @@ fn size_feedback_settles_in_every_scene() {
         ShellPage::UnsavedEdit,
         ShellPage::Settings,
         ShellPage::SettingsError,
+        ShellPage::Keys,
         ShellPage::Logs,
     ];
+    // 一份视图模型很大，十几份按数组放在栈上会撑满测试线程的栈，逐份收进堆里。
     let mut scenes = pages
+        .into_iter()
         .map(|page| (format!("{page:?}"), ShellViewModel::for_page(page)))
-        .to_vec();
+        .collect::<Vec<_>>();
     scenes.extend(
         crate::shell::acceptance_gap_models()
             .into_iter()

@@ -18,7 +18,7 @@ describe("ASMR plugin contracts", () => {
       contributes: {
         libraryExtension: {
           libraryKind: string;
-          searchShortcuts: string[];
+          searchShortcuts: Array<{ id: string; label: string; metadataFilters: string }>;
         };
         libraryKind: {
           match: Array<{ extensions?: string[]; fields?: string[] }>;
@@ -40,10 +40,14 @@ describe("ASMR plugin contracts", () => {
     expect(manifest.contributes.libraryKind.match).toHaveLength(1);
     expect(manifest.contributes.libraryKind.match[0].extensions).toContain("mp3");
     expect(manifest.contributes.libraryKind.match[0].fields).toEqual(["workId", "rjCode"]);
-    expect(manifest.contributes.libraryExtension).toEqual({
-      libraryKind: "asmr",
-      searchShortcuts: ["works", "lyrics", "continue", "random"],
-    });
+    // 筛什么、怎么排都写在清单里，宿主不认名字。
+    expect(manifest.contributes.libraryExtension.libraryKind).toBe("asmr");
+    const shortcuts = manifest.contributes.libraryExtension.searchShortcuts;
+    expect(shortcuts.map((shortcut) => shortcut.id)).toEqual(["works", "lyrics", "continue", "random"]);
+    for (const shortcut of shortcuts) {
+      expect(shortcut.label).not.toBe("");
+      expect(shortcut.metadataFilters).toContain("libraryKind=asmr");
+    }
     expect(manifest.optional).toEqual(expect.arrayContaining([
       "momobako.parser.audio",
       "momobako.parser.asmr-folder",
@@ -67,6 +71,7 @@ describe("ASMR plugin contracts", () => {
       "lastListenedAt",
     ]));
     expect(manifest.contributes.libraryKind.views.map((view: { id: string }) => view.id)).toEqual([
+      "works",
       "circles",
       "voiceActors",
       "series",

@@ -129,8 +129,10 @@ impl FilesState {
         let kind = row.kind.clone();
         let asset_id = row.asset_id.clone();
         let row_path = row.path.clone();
-        self.select_visible(ctx, &row_path, SelectionMode::Replace);
-        if kind != "directory" {
+        if kind == "directory" {
+            self.select_visible(ctx, &row_path, SelectionMode::Replace);
+        } else {
+            self.select_alone(&row_path);
             if let (Some(repo_id), Some(asset_id)) = (ctx.repo_id.clone(), asset_id) {
                 self.effects
                     .push(FilesEffect::LoadAsset { repo_id, asset_id });
@@ -154,6 +156,11 @@ impl FilesState {
         if !self.selected.iter().any(|item| item == path) {
             self.activate_row(ctx, path, SelectionMode::Replace);
         }
+        self.place_entry_menu(path, x, y);
+    }
+
+    /// 菜单开在这里。封面视图里 `path` 是组的标识。
+    pub(super) fn place_entry_menu(&mut self, path: &str, x: f32, y: f32) {
         self.menu_branch = MenuBranch::default();
         self.menu_pending = None;
         self.entry_menu = Some(EntryMenu {
@@ -184,15 +191,39 @@ impl FilesState {
         if !file {
             return;
         }
+        self.look_aside(path);
+    }
+
+    /// 列表以外的一个文件（打开着的压缩包自己）写在右侧详情里，不打开预览。
+    pub(in crate::shell) fn look_aside(&mut self, path: &str) {
         self.select_only = Some(path.to_string());
+        // 上一次还没读回来又点了同一个：两次都是单击的，后一次回来也不进预览。
+        self.click_again = match self.click_load.as_deref() == Some(path) {
+            true => self.click_again + 1,
+            false => 0,
+        };
         self.click_load = self.select_only.clone();
+    }
+
+    /// 没有素材可读，不用等详情回来。
+    pub(in crate::shell) fn read_aside(&mut self) {
+        self.click_load = None;
+    }
+
+    /// 换到别处去看：不再只在右侧看原来那一个。
+    pub(in crate::shell) fn leave_aside(&mut self) {
+        self.select_only = None;
+        self.click_load = None;
     }
 
     /// 素材详情到达。单击发起的那次读取只在右侧详情里看；双击和外部打开这些别处发起的读取回来就进入预览。
     /// 搜索结果里的文件在目录快照到达时已经打开预览，不靠这一次才开。
     pub(in crate::shell) fn note_detail_arrived(&mut self, path: &str) {
         if self.click_load.as_deref() == Some(path) {
-            self.click_load = None;
+            match self.click_again {
+                0 => self.click_load = None,
+                _ => self.click_again -= 1,
+            }
             return;
         }
         self.select_only = None;
@@ -258,14 +289,6 @@ impl FilesState {
         self.list_width = Some(width);
     }
 
-    /// 标签组是否展开：用户在这个文件上点过就照点的来，否则有标签才展开。
-    pub(in crate::shell) fn tags_expanded(&self, path: &str, has_tags: bool) -> bool {
-        match &self.tags_open {
-            Some((open_path, open)) if open_path == path => *open,
-            _ => has_tags,
-        }
-    }
-
     /// 播放条或播放集显式打开预览，并选中这一条。
     ///
     /// 预览页立刻换上，不等这次素材详情回来。单击选中的同一条也要打开：清掉「只在右侧详情里看」
@@ -276,11 +299,9 @@ impl FilesState {
             eprintln!("Nana 没有可打开预览的路径");
             return;
         }
-        let previous = self.primary.clone();
         self.select_only = None;
         self.click_load = None;
-        self.replace_selection(path);
-        self.clear_rename_if_needed(previous);
+        self.select_alone(path);
     }
 
     /// 预览页是否该替换文件列表。单击选中的文件只在右侧详情里看。
@@ -289,13 +310,16 @@ impl FilesState {
     }
 
     /// 预览页「返回」：把正在看的文件记成单击选中，预览页让位给文件列表。
+    /// `pending` 是它的详情还没读回来：回来时按单击处理。
     /// 不改目录、不改多选、不排目录读取。没有正在看的文件时记日志，选择不动。
-    pub(in crate::shell) fn close_preview(&mut self, target: Option<&str>) {
+    pub(in crate::shell) fn close_preview(&mut self, target: Option<&str>, pending: bool) {
         let Some(path) = target.map(str::trim).filter(|path| !path.is_empty()) else {
             eprintln!("Nana 没有正在看的文件，不能从预览返回");
             return;
         };
+        self.previewing_alone = false;
         self.select_only = Some(path.to_string());
+        self.click_load = pending.then(|| path.to_string());
     }
 
     pub(in crate::shell) fn selection_has_virtual(&self) -> bool {
@@ -341,9 +365,18 @@ impl FilesState {
     }
 
     pub(in crate::shell) fn replace_selection(&mut self, path: &str) {
+        self.previewing_alone = false;
         self.selected = vec![path.to_string()];
         self.primary = Some(path.to_string());
         self.anchor = Some(path.to_string());
+    }
+
+    /// 打开预览时只选这一个文件。
+    fn select_alone(&mut self, path: &str) {
+        let previous = self.primary.clone();
+        self.replace_selection(path);
+        self.previewing_alone = true;
+        self.clear_rename_if_needed(previous);
     }
 
     /// 切换选择：没选中的加进来并成为主选中项和锚点；选中的拿掉，

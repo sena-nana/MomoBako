@@ -190,34 +190,6 @@ pub fn backend_summary(counts: &[BackendCount]) -> String {
         .join(" / ")
 }
 
-pub fn external_status_label(ready: Option<bool>) -> &'static str {
-    match ready {
-        None => "未加载",
-        Some(true) => "运行中",
-        Some(false) => "未就绪",
-    }
-}
-
-pub fn mask_token(token: Option<&str>) -> String {
-    let Some(token) = token.filter(|value| !value.is_empty()) else {
-        return "未加载".into();
-    };
-    let head = token.chars().take(10).collect::<String>();
-    let tail_start = token.chars().count().saturating_sub(6);
-    let tail = token.chars().skip(tail_start).collect::<String>();
-    format!("{head}...{tail}")
-}
-
-pub fn connection_json(base_url: &str, token: &str, version: &str, started_at: &str) -> String {
-    serde_json::to_string_pretty(&serde_json::json!({
-        "baseUrl": base_url,
-        "token": token,
-        "version": version,
-        "startedAt": started_at,
-    }))
-    .unwrap_or_default()
-}
-
 /// 任务弹层的一行：资源库操作或运行中的任务。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PopoverRow {
@@ -239,25 +211,24 @@ pub const TASK_LABEL_FALLBACK: &str = "后台任务";
 /// 「同步资源库」「复制文件」等），其余照后端协议说明（`docs/api-design.md`）。
 pub fn task_protocol_label(protocol_id: &str) -> Option<&'static str> {
     use crate::backend::services::mutsuki_runner::{
-        PROTOCOL_ARCHIVE_IMPORT, PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY, PROTOCOL_ENTRY_DELETE,
-        PROTOCOL_ENTRY_IMPORT, PROTOCOL_ENTRY_MOVE, PROTOCOL_METADATA_LOOKUP,
-        PROTOCOL_ORGANIZE_PLAN, PROTOCOL_ORGANIZE_RUN, PROTOCOL_PLAYBACK_PREPARE,
-        PROTOCOL_PLAYLIST_DOWNLOAD, PROTOCOL_REPOSITORY_ACTION_RUN, PROTOCOL_REPOSITORY_ATTACH,
-        PROTOCOL_REPOSITORY_CREATE, PROTOCOL_REPOSITORY_EXPORT, PROTOCOL_REPOSITORY_IMPORT,
-        PROTOCOL_REPOSITORY_RELOCATE, PROTOCOL_REPOSITORY_SYNC, PROTOCOL_THUMBNAIL_REQUEST,
+        PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY, PROTOCOL_ENTRY_DELETE, PROTOCOL_ENTRY_MOVE,
+        PROTOCOL_ENTRY_TAKE, PROTOCOL_GATHER, PROTOCOL_METADATA_LOOKUP, PROTOCOL_ORGANIZE_PLAN,
+        PROTOCOL_ORGANIZE_RUN, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_PLAYLIST_DOWNLOAD,
+        PROTOCOL_REPOSITORY_ACTION_RUN, PROTOCOL_REPOSITORY_ATTACH, PROTOCOL_REPOSITORY_CREATE,
+        PROTOCOL_REPOSITORY_IMPORT, PROTOCOL_REPOSITORY_RELOCATE, PROTOCOL_REPOSITORY_SYNC,
+        PROTOCOL_THUMBNAIL_REQUEST,
     };
     let label = match protocol_id {
         PROTOCOL_REPOSITORY_CREATE => "创建资源库",
         PROTOCOL_REPOSITORY_IMPORT => "导入资源库",
         PROTOCOL_REPOSITORY_ATTACH => "挂载资源库",
         PROTOCOL_REPOSITORY_RELOCATE => "重定向资源库",
-        PROTOCOL_REPOSITORY_EXPORT => "导出资源库",
         PROTOCOL_REPOSITORY_SYNC => "同步资源库",
-        PROTOCOL_ENTRY_IMPORT => "导入文件",
-        PROTOCOL_ARCHIVE_IMPORT => "导入 ZIP",
+        PROTOCOL_GATHER => "收进资源库",
         PROTOCOL_EAGLE_IMPORT => "导入 Eagle",
         PROTOCOL_ENTRY_COPY => "复制文件",
         PROTOCOL_ENTRY_MOVE => "移动文件",
+        PROTOCOL_ENTRY_TAKE => "交出文件",
         PROTOCOL_ENTRY_DELETE => "删除文件",
         PROTOCOL_ORGANIZE_RUN | PROTOCOL_ORGANIZE_PLAN => "整理文件",
         PROTOCOL_REPOSITORY_ACTION_RUN => "执行仓库动作",

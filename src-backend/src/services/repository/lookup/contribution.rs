@@ -8,7 +8,7 @@ use super::super::*;
 /// 联网要声明的权限。
 const NETWORK_PERMISSION: &str = "network";
 /// 只在本机用来打分、不会发出去的字段。限死在这里，插件不能借它多要资料。
-const MATCH_FIELDS: &[&str] = &["durationMs"];
+const MATCH_FIELDS: &[&str] = &["durationMs", "episodeNumber"];
 /// 每秒最多能声明几次。
 const MAX_REQUESTS_PER_SECOND: f64 = 10.0;
 /// 再慢就等于不能用，也免得换算成间隔时溢出。
@@ -21,6 +21,8 @@ pub struct LookupProvider {
     /// 给用户看的服务名，也是它的候选的 `source`。
     pub label: String,
     pub action: String,
+    /// 查的是什么，写进「没有找到匹配的……」：`录音`。
+    pub result_name: Option<String>,
     pub library_kinds: Vec<String>,
     /// 会发给服务的字段。
     pub query_fields: Vec<String>,
@@ -37,6 +39,8 @@ struct ProviderContribution {
     action: String,
     #[serde(default)]
     label: Option<String>,
+    #[serde(default)]
+    result_name: Option<String>,
     library_kinds: Vec<String>,
     query_fields: Vec<String>,
     #[serde(default)]
@@ -47,7 +51,11 @@ struct ProviderContribution {
 }
 
 /// 读一份清单。`Ok(None)` 是没有声明或者旧形状，`Err` 是声明了但不能注册的原因。
-fn read_provider(manifest: &PluginManifest) -> Result<Option<LookupProvider>, String> {
+/// `manifests` 是所有插件：它管的库类型自己声明的字段（例如第几季）也能拿来查。
+fn read_provider(
+    manifest: &PluginManifest,
+    manifests: &[PluginManifest],
+) -> Result<Option<LookupProvider>, String> {
     let Some(raw) = manifest.contributes.get("provider") else {
         return Ok(None);
     };
@@ -72,11 +80,8 @@ fn read_provider(manifest: &PluginManifest) -> Result<Option<LookupProvider>, St
     if provider.library_kinds.is_empty() || provider.query_fields.is_empty() {
         return Err("libraryKinds 和 queryFields 都不能空".to_string());
     }
-    if let Some(key) = provider
-        .query_fields
-        .iter()
-        .find(|key| !candidate_field_allowed(key))
-    {
+    let known = CandidateFields::of_kinds(manifests, &provider.library_kinds);
+    if let Some(key) = provider.query_fields.iter().find(|key| !known.allows(key)) {
         return Err(format!("queryFields 里的 {key} 不是能查的字段"));
     }
     if let Some(key) = provider
@@ -108,6 +113,10 @@ fn read_provider(manifest: &PluginManifest) -> Result<Option<LookupProvider>, St
         plugin_id: manifest.plugin_id.clone(),
         label,
         action: provider.action,
+        result_name: provider
+            .result_name
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty()),
         library_kinds: provider.library_kinds,
         query_fields: provider.query_fields,
         required_fields: provider.required_fields,
@@ -121,7 +130,7 @@ pub fn lookup_providers(manifests: &[PluginManifest]) -> Vec<LookupProvider> {
     manifests
         .iter()
         .filter(|manifest| plugin_manifest_can_be_called(manifest))
-        .filter_map(|manifest| match read_provider(manifest) {
+        .filter_map(|manifest| match read_provider(manifest, manifests) {
             Ok(provider) => provider,
             Err(reason) => {
                 log_refusal(&manifest.plugin_id, &reason);
@@ -150,37 +159,9 @@ fn log_refusal(plugin_id: &str, reason: &str) {
     }
 }
 
-/// 这个文件归不归联网源管：元数据写了 `libraryKind` 就认它，没写时看启用的库类型里哪些列了这个扩展名。
-pub fn lookup_provider_serves(
-    provider: &LookupProvider,
-    manifests: &[PluginManifest],
-    library_kind: Option<&str>,
-    extension: &str,
-) -> bool {
-    if let Some(kind) = library_kind.map(str::trim).filter(|kind| !kind.is_empty()) {
-        return provider.library_kinds.iter().any(|item| item == kind);
-    }
-    let extension = extension.trim_start_matches('.').to_lowercase();
-    manifests
-        .iter()
-        .filter(|manifest| manifest.enabled)
-        .filter_map(|manifest| manifest.contributes.get("libraryKind"))
-        .filter(|kind| {
-            kind.get("id")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|id| provider.library_kinds.iter().any(|item| item == id))
-        })
-        .filter_map(|kind| kind.get("match")?.as_array())
-        .flatten()
-        // 还要看字段的规则光凭扩展名认不出来。
-        .filter(|rule| rule.get("fields").is_none())
-        .filter_map(|rule| rule.get("extensions")?.as_array())
-        .flatten()
-        .filter_map(serde_json::Value::as_str)
-        .any(|item| {
-            item.trim_start_matches('.')
-                .eq_ignore_ascii_case(&extension)
-        })
+/// 联网源管不管主类型是 `kind` 的素材。带字幕组名的番剧和普通视频扩展名一样，所以只认主类型。
+pub fn lookup_provider_serves(provider: &LookupProvider, kind: Option<&str>) -> bool {
+    kind.is_some_and(|kind| provider.library_kinds.iter().any(|item| item == kind))
 }
 
 #[cfg(test)]
@@ -194,7 +175,7 @@ mod tests {
             "enabled": true, "sdk": "backend", "entry": {}, "source": "user", "runtime": "process",
             "permissions": ["network"], "compat": { "sdkVersion": "1" }, "status": "ready",
             "contributes": { "provider": {
-                "action": "provider.searchCandidates", "label": "查查",
+                "action": "provider.searchCandidates", "label": "查查", "resultName": " 录音 ",
                 "libraryKinds": ["audio"], "queryFields": ["title", "artist"],
                 "requiredFields": ["title"], "matchFields": ["durationMs"], "requestsPerSecond": 1
             } }
@@ -213,10 +194,11 @@ mod tests {
 
     #[test]
     fn a_complete_declaration_registers() {
-        let provider = read_provider(&manifest(serde_json::json!({})))
+        let provider = read_provider(&manifest(serde_json::json!({})), &[])
             .expect("should be accepted")
             .expect("should be a provider");
         assert_eq!(provider.label, "查查");
+        assert_eq!(provider.result_name.as_deref(), Some("录音"));
         assert_eq!(provider.query_fields, ["title", "artist"]);
         assert_eq!(provider.requests_per_second, 1.0);
     }
@@ -230,10 +212,10 @@ mod tests {
             serde_json::json!(null),
         ] {
             let old = manifest(serde_json::json!({ "contributes": { "provider": provider } }));
-            assert_eq!(read_provider(&old), Ok(None));
+            assert_eq!(read_provider(&old, &[]), Ok(None));
         }
         let none = manifest(serde_json::json!({ "contributes": {} }));
-        assert_eq!(read_provider(&none), Ok(None));
+        assert_eq!(read_provider(&none, &[]), Ok(None));
     }
 
     #[test]
@@ -275,7 +257,7 @@ mod tests {
         ];
         for (overrides, reason) in cases {
             let refused = manifest(overrides.clone());
-            let error = read_provider(&refused).expect_err("should be refused");
+            let error = read_provider(&refused, &[]).expect_err("should be refused");
             assert!(error.contains(reason), "{overrides}: {error}");
             assert!(lookup_providers(&[refused]).is_empty());
         }
@@ -283,28 +265,29 @@ mod tests {
         assert!(lookup_providers(&[disabled]).is_empty());
     }
 
+    /// 库类型自己声明的字段也能查，但只限它管的、启用了的类型，归用户的字段照样不行。
     #[test]
-    fn a_stated_kind_wins_over_the_extension() {
-        let provider = read_provider(&manifest(serde_json::json!({})))
+    fn fields_declared_by_the_served_kind_can_be_asked_for() {
+        let kind = |id: &str, enabled: bool| {
+            manifest(serde_json::json!({
+                "enabled": enabled,
+                "contributes": { "libraryKind": { "id": id, "fields": ["seasonNumber", "comment"] } }
+            }))
+        };
+        let asking = |key: &str| {
+            manifest(serde_json::json!({ "provider": {
+                "queryFields": ["title", key], "matchFields": ["episodeNumber"]
+            } }))
+        };
+        let season = asking("seasonNumber");
+        let read = |kinds: &[PluginManifest]| read_provider(&season, kinds);
+        let provider = read(&[kind("audio", true)])
             .expect("accepted")
             .expect("provider");
-        let audio = manifest(serde_json::json!({
-            "contributes": { "libraryKind": { "id": "audio", "match": [{ "extensions": ["flac"] }] } }
-        }));
-        let kinds = [audio];
-        assert!(lookup_provider_serves(&provider, &kinds, None, ".FLAC"));
-        assert!(lookup_provider_serves(
-            &provider,
-            &kinds,
-            Some("audio"),
-            "bin"
-        ));
-        assert!(!lookup_provider_serves(
-            &provider,
-            &kinds,
-            Some("image"),
-            "flac"
-        ));
-        assert!(!lookup_provider_serves(&provider, &kinds, None, "png"));
+        assert_eq!(provider.query_fields, ["title", "seasonNumber"]);
+        assert_eq!(provider.match_fields, ["episodeNumber"]);
+        assert!(read(&[kind("image", true)]).is_err());
+        assert!(read(&[kind("audio", false)]).is_err());
+        assert!(read_provider(&asking("comment"), &[kind("audio", true)]).is_err());
     }
 }

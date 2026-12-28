@@ -61,12 +61,16 @@ pub(crate) fn install_tray(
 
 /// 托盘菜单选中的动作：显示窗口或退出。
 pub(crate) fn on_tray(
+    shell: &mut ShellViewModel,
     context: &RuntimeProgramContext<ShellMessage>,
     action: crate::tray::TrayAction,
 ) {
     let window = context.window();
     match action {
-        crate::tray::TrayAction::Show => crate::tray::show(&window),
+        crate::tray::TrayAction::Show => {
+            crate::tray::show(&window);
+            shell.motion.set_hidden(false);
+        }
         crate::tray::TrayAction::Quit => crate::tray::quit(&window),
     }
 }
@@ -76,6 +80,7 @@ pub(crate) fn after_update(
     app: &mut MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
 ) {
+    crate::global_keys::sync(app, context);
     let window = context.window();
     let tray_ready = app.host.tray_installed;
     let tray_error = app.host.tray_error.clone();
@@ -103,6 +108,8 @@ pub(crate) fn prepare_motion(
         .and_then(|view| view.mounted_thumbnails(&window.document))
     {
         shell.files.note_mounted_thumbnails(mounted);
+        let cards = crate::shell::mounted_entries(&window.document);
+        shell.files.note_mounted_cards(cards);
     }
     shell
         .fills
@@ -166,17 +173,27 @@ pub(crate) fn pass_timer_time(shell: &mut ShellViewModel, step_ms: u64) {
     shell.inspect.pass_time(step_ms);
     shell.files.tick_prefetch(step_ms);
     shell.sidebar.tick_hover(step_ms);
+    shell.sidebar.pass_requery_time(step_ms);
     shell.operation.pass_time(step_ms);
+    shell.motion.pass_time(step_ms);
+    pass_image_view(shell, step_ms);
 }
 
 /// 最早到期的计时器离现在还有多少毫秒，没有在等的计时器时为 `None`：搜索和元数据保存的延时、缩略图和
-/// 下一页的空闲预取、仓库操作行的爬升和收起、拖放停在文件夹上的展开。宿主据此要 NanaUI 到点叫醒。
+/// 下一页的空闲预取、仓库操作行的爬升和收起、拖放停在文件夹上的展开、查询结果的静默重查、动图的下一帧、连不了新程序时名单的
+/// 重读。宿主据此要 NanaUI 到点叫醒。
 pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
     [
         shell.inspect.timer_due_in(),
         shell.files.prefetch_due_in(),
         shell.operation.due_in(),
         shell.sidebar.hover_due_in(),
+        shell.sidebar.requery_due_in(),
+        crate::shell::image_view::due_in(shell),
+        shell.motion.due_in(),
+        clients_open(shell)
+            .then(|| shell.clients.due_in())
+            .flatten(),
     ]
     .into_iter()
     .flatten()
@@ -184,15 +201,33 @@ pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
 }
 
 /// 计时器（检视的延时除外，见 `poll_timers`）拨 `step_ms` 并触发到点的：空闲预取排下解码和下一页读取，
-/// 外部拖放停满时展开文件夹，仓库操作行爬升或收起时任务弹层和「任务」计数跟着整体同步，进度条的宽度过渡到
+/// 外部拖放停满时展开文件夹，该重查的查询结果重查，仓库操作行爬升或收起时任务弹层和「任务」计数跟着整体同步，进度条的宽度过渡到
 /// 新值。
 pub(crate) fn run_timers(shell: &mut ShellViewModel, step_ms: u64) {
     drive_prefetch(shell, step_ms);
     shell.sidebar.tick_hover(step_ms);
+    shell.sidebar.tick_requery(step_ms);
     crate::shell::tick_external_folder_hover(shell);
+    pass_image_view(shell, step_ms);
+    crate::shell::motion::tick(shell, step_ms);
+    if clients_open(shell) {
+        shell.clients.tick(step_ms);
+    }
     if shell.operation.tick(step_ms) {
         shell.mark_surface_dirty();
         shell.follow_task_fills();
+    }
+}
+
+/// 「连着的程序」开着。没开着时不定时重读，打开时本来就会读。
+fn clients_open(shell: &ShellViewModel) -> bool {
+    shell.workspace.panel == crate::shell::WorkspacePanel::Clients
+}
+
+/// 全屏看图的浮条和视频画面上的控制：指针停够了就隐去。
+fn pass_image_view(shell: &mut ShellViewModel, step_ms: u64) {
+    if crate::shell::image_view::tick(shell, step_ms) {
+        shell.mark_surface_dirty();
     }
 }
 
@@ -205,8 +240,10 @@ fn drive_prefetch(shell: &mut ShellViewModel, step_ms: u64) {
     shell.files.poll_thumbnail_prefetch(now, &paths);
     // 来源目录的下一页：到点就读，只生成缩略图，不画进列表。
     shell.files.poll_virtual_page_prefetch(now);
-    // 整理的新位置停下输入以后重算预览。
     let repo_id = shell.workspace.active_repo_id.clone();
+    // 查询结果里露出来的条目，停一下就读内容。
+    shell.files.poll_content(repo_id.as_deref(), now);
+    // 整理的新位置停下输入以后重算预览。
     shell.files.poll_organize_preview(repo_id.as_deref(), now);
 }
 
@@ -345,6 +382,15 @@ pub(crate) fn on_window_event(
         // 进度条填充在下一次准备帧里照文档上下文跟上（`prepare_motion`）。
         nana_ui_platform::WindowEvent::ReducedMotionChanged { .. } => {
             RuntimeProgramUpdate::redraw(context.window_id())
+        }
+        nana_ui_platform::WindowEvent::ModeChanged { id, mode } => {
+            crate::shell::image_view::note_window_full(&mut app.shell, mode.fullscreen.is_some());
+            RuntimeProgramUpdate::redraw(*id)
+        }
+        // 最小化或者整个被盖住时动图停着不解，露出来接着放。
+        nana_ui_platform::WindowEvent::VisibilityChanged { id, hidden } => {
+            app.shell.motion.set_hidden(*hidden);
+            RuntimeProgramUpdate::redraw(*id)
         }
         nana_ui_platform::WindowEvent::FileDialogCompleted { id, result } => {
             let failed = result.error.as_ref().map(|error| format!("{error:?}"));

@@ -10,6 +10,8 @@ pub struct OrganizePreviewRequest {
     pub paths: Vec<String>,
     /// 新位置的模板，占位符写字段的键，例如 `音乐/{artist}/{title}`。
     pub template: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 /// 预览里一个文件的去向。
@@ -127,15 +129,4 @@ pub struct OrganizeResult {
     pub status: OrganizePlanStatus,
     pub moved: Vec<FileRenamed>,
     pub failures: Vec<FileRenameFailure>,
-}
-
-/// 整理进行中报的进度。
-#[derive(Debug, Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct OrganizeProgress {
-    pub phase: String,
-    pub label: String,
-    pub current: usize,
-    pub total: usize,
-    pub percent: f32,
 }

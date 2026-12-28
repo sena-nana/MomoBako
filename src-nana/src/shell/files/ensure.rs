@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 
-use super::{FileContext, FileRow, FilesEffect, FilesState};
+use super::{FileContext, FileRow, FilesEffect, FilesState, RowContent};
 
 /// 一次 `ensure` 交回的缩略图：缓存文件、是不是自定义的，以及顺带回填了色板的元数据。
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,6 +64,11 @@ impl EnsureQueue {
         self.dirty = true;
     }
 
+    /// 这个文件的内容换了，可以再排一次。
+    pub(super) fn forget(&mut self, path: &str) {
+        self.seen.remove(path);
+    }
+
     /// 预取的下一页：记下来，下一次收尾再排。已经记过的路径不重复记。
     pub(in crate::shell::files) fn offer_unlisted(&mut self, rows: Vec<FileRow>) {
         let mut added = false;
@@ -84,6 +89,11 @@ impl EnsureQueue {
 }
 
 impl FilesState {
+    /// 不在列表里、但画在屏幕上的文件（视频页的选集）也排生成。
+    pub(in crate::shell) fn want_thumbnails(&mut self, rows: Vec<FileRow>) {
+        self.ensure.offer_unlisted(rows);
+    }
+
     /// 归约收尾：没有在途的、列表换过或者上一条回来了，就挑下一条还没有缩略图的文件，排一个 `EnsureThumbnail`。
     /// `repo_id` 是当前的活动仓库，列表的行都属于它。
     pub(in crate::shell) fn settle_thumbnail_ensure(&mut self, repo_id: Option<&str>) {
@@ -179,6 +189,14 @@ impl FilesState {
                 )
             },
         );
+        // 内容换过的文件重画以后还是同一个缓存路径，别处（详情卡、播放条）还挂着它时不会再报一次挂载。
+        if self
+            .mounted_thumbnails
+            .as_ref()
+            .is_some_and(|mounted| mounted.contains(&thumbnail_path))
+        {
+            self.request_decode(vec![thumbnail_path]);
+        }
     }
 
     /// 下一条：主选中的优先，再按智能文件夹的行、目录的行、分类视图的行从上往下。
@@ -247,9 +265,12 @@ impl FilesState {
 
 /// 还没有缩略图文件的行。
 fn missing_thumbnail(row: &FileRow) -> bool {
-    row.thumbnail_path
-        .as_deref()
-        .is_none_or(|path| path.trim().is_empty())
+    let coming = matches!(row.content, RowContent::Blank { pictured: true, .. });
+    !coming
+        && row
+            .thumbnail_path
+            .as_deref()
+            .is_none_or(|path| path.trim().is_empty())
 }
 
 /// 这一行该怎么要缩略图。本地文件用 `ensure`（不带地址）。其余条目只在有真实封面地址时用 `save`。

@@ -1,11 +1,9 @@
 //! 按模板整理的服务调用：预览和查计划走浏览服务，移动、继续和退回走后台任务协议。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::{OrganizePlanRun, OrganizeRun};
 use crate::backend::services::repository::{OrganizePlanAction, OrganizeResult};
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::{FilesMessage, OrganizeEffect, OrganizeMessage, ShellMessage};
 
 use super::files_message;
@@ -14,11 +12,7 @@ fn message(message: OrganizeMessage) -> ShellMessage {
     files_message(FilesMessage::Organize(message))
 }
 
-pub(super) fn dispatch(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    effect: OrganizeEffect,
-) {
+pub(super) fn dispatch(app: &MomoBakoApplication, context: &impl TaskHost, effect: OrganizeEffect) {
     let services = app.services.as_ref();
     match effect {
         OrganizeEffect::Preview { seq, request } => {
@@ -84,7 +78,7 @@ pub(super) fn dispatch(
 /// 在后台任务里移动文件，结果回 `Finished`。
 fn run(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     what: &str,
     repo_id: String,
     undo: bool,

@@ -141,7 +141,7 @@ fn silent_hardlink_refresh_keeps_dialog_skipped_and_error() {
 fn protocol_success_reloads_without_rewriting_rows() {
     let mut state = FilesState::default();
     let ctx = writable();
-    state.rows = vec![row("keep", "keep", "file")];
+    state.rows = vec![row("keep", "keep", "file")].into();
     state.selected = vec!["keep".into()];
     state.primary = Some("keep".into());
     state.current_path = "photos".into();
@@ -175,7 +175,7 @@ fn protocol_success_reloads_without_rewriting_rows() {
 fn protocol_failure_keeps_rows_and_dialog() {
     let mut state = FilesState::default();
     let ctx = writable();
-    state.rows = vec![row("keep", "keep", "file")];
+    state.rows = vec![row("keep", "keep", "file")].into();
     state.dialog = FileDialog::Copy;
     state.mutating = true;
     state.reduce(
@@ -199,7 +199,7 @@ fn protocol_failure_keeps_rows_and_dialog() {
 fn protocol_reload_allows_category_and_refuses_smart_folder() {
     let mut category = FilesState::default();
     category.current_path = "photos".into();
-    category.rows = vec![row("keep", "keep", "file")];
+    category.rows = vec![row("keep", "keep", "file")].into();
     category.reduce(
         &category_ctx(),
         FilesMessage::ProtocolFinished {
@@ -215,7 +215,7 @@ fn protocol_reload_allows_category_and_refuses_smart_folder() {
     );
 
     let mut smart = FilesState::default();
-    smart.rows = vec![row("keep", "keep", "file")];
+    smart.rows = vec![row("keep", "keep", "file")].into();
     smart.dialog = FileDialog::Import;
     smart.reduce(
         &smart_ctx(),
@@ -247,7 +247,7 @@ fn thumbnail_prefetch_waits_for_the_idle_gap() {
 fn copy_submits_the_stored_sources() {
     let mut state = FilesState::default();
     let ctx = writable();
-    state.rows = vec![row("a", "a", "file"), row("b", "b", "file")];
+    state.rows = vec![row("a", "a", "file"), row("b", "b", "file")].into();
     state.selected = vec!["a".into(), "b".into()];
     state.primary = Some("a".into());
     assert!(reduce_open(&mut state, &ctx, FileDialog::Copy));
@@ -276,7 +276,7 @@ fn directory_replace_opens_and_file_activation_loads_the_asset() {
     let ctx = writable();
     let mut file = row("photos/a.png", "a.png", "file");
     file.asset_id = Some("asset-1".into());
-    state.rows = vec![row("photos", "photos", "directory"), file];
+    state.rows = vec![row("photos", "photos", "directory"), file].into();
     state.reduce(&ctx, FilesMessage::ActivateRow("photos".into()));
     assert_eq!(state.selected, vec!["photos".to_string()]);
     assert!(state.effects.is_empty());
@@ -301,7 +301,7 @@ fn directory_replace_opens_and_file_activation_loads_the_asset() {
 #[test]
 fn trash_restore_and_empty_push_trash_effects() {
     let mut state = FilesState::default();
-    state.rows = vec![row("gone", "gone", "file")];
+    state.rows = vec![row("gone", "gone", "file")].into();
     state.selected = vec!["gone".into()];
     state.primary = Some("gone".into());
     let trash = trash_ctx();
@@ -357,7 +357,7 @@ fn virtual_snapshot_disables_paging_and_category_browse_is_refused() {
 fn append_uses_the_larger_page_and_display_mode_persists() {
     let mut state = FilesState::default();
     let ctx = writable();
-    state.rows = vec![row("a", "a", "file")];
+    state.rows = vec![row("a", "a", "file")].into();
     state.has_more = true;
     assert!(state.load_more(&ctx));
     assert!(matches!(
@@ -373,10 +373,11 @@ fn append_uses_the_larger_page_and_display_mode_persists() {
 #[test]
 fn custom_thumbnail_result_updates_the_row_and_decodes_the_file() {
     let mut state = FilesState::default();
-    state.rows = vec![row("a.png", "a.png", "file")];
+    state.rows = vec![row("a.png", "a.png", "file")].into();
     state.reduce(
         &writable(),
         FilesMessage::ThumbnailSaved {
+            repo_id: "repo".into(),
             path: "a.png".into(),
             thumbnail_path: Some("thumbs/a.png".into()),
             custom: true,
@@ -396,6 +397,7 @@ fn custom_thumbnail_result_updates_the_row_and_decodes_the_file() {
     state.reduce(
         &writable(),
         FilesMessage::ThumbnailSaved {
+            repo_id: "repo".into(),
             path: "a.png".into(),
             thumbnail_path: None,
             custom: false,

@@ -5,7 +5,10 @@
 
 use crate::backend::services::repository::FileBrowserSnapshot;
 
-use super::{FileContext, FileRow, FilesEffect, FilesState, ReadProgress, normalize_path};
+use super::{
+    FileContext, FileRow, FilesEffect, FilesState, ReadProgress, VirtualQuery, directory_path,
+    normalize_path,
+};
 
 /// 首屏分页，对应 `FILE_BROWSER_INITIAL_PAGE_SIZE`。
 pub(super) const INITIAL_PAGE_SIZE: usize = 80;
@@ -14,7 +17,7 @@ pub(in crate::shell::files) const APPEND_PAGE_SIZE: usize = 160;
 
 /// 导入成功且用户提交时已经有选择：这次重读的目录对上以后改选导入的条目。
 ///
-/// 文件夹和拖放按来源文件名选。ZIP 和 Eagle 选父目录下原先没有的直接子项。没有选择时不记。
+/// 移动和复制按来源文件名选。Eagle 选父目录下原先没有的直接子项。没有选择时不记。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ImportFollowup {
     /// 来源路径的最后一段文件名。
@@ -138,7 +141,7 @@ impl FilesState {
         };
         if let Some(pending) = &self.pending {
             let same = pending.repo_id == snapshot.repo_id
-                && pending.path == normalize_path(&snapshot.current_path)
+                && pending.path == directory_path(&snapshot.current_path)
                 && pending.trash == (snapshot.special_location.as_deref() == Some("trash"));
             if !same {
                 if pending.select_after.is_some() {
@@ -152,7 +155,7 @@ impl FilesState {
         let mut incoming: Vec<FileRow> = snapshot.entries.iter().map(FileRow::from_entry).collect();
         if append {
             let before = self.rows.len();
-            self.rows = merge_rows(&self.rows, &incoming);
+            self.rows = merge_rows(&self.rows, &incoming).into();
             if self.rows.len() > before {
                 self.scroll_page_armed = false;
             } else {
@@ -163,12 +166,15 @@ impl FilesState {
             }
         } else {
             self.carry_thumbnails(&mut incoming);
-            self.rows = incoming;
+            if self.library_rows == super::LibraryRows::Off {
+                self.follow_moved(&incoming);
+            }
+            self.rows = incoming.into();
             self.virtual_rows.clear();
             self.prune_decode_requests();
             self.scroll_page_armed = false;
         }
-        self.current_path = normalize_path(&snapshot.current_path);
+        self.current_path = directory_path(&snapshot.current_path);
         self.trash = snapshot.special_location.as_deref() == Some("trash");
         self.shown_directory = Some((self.current_path.clone(), self.trash));
         self.shown_sort = snapshot.sort.clone();
@@ -262,13 +268,33 @@ impl FilesState {
         true
     }
 
-    pub(in crate::shell) fn set_virtual_rows(&mut self, mut rows: Vec<FileRow>) {
-        self.carry_thumbnails(&mut rows);
-        self.virtual_rows = rows;
-        self.virtual_seq += 1;
-        self.prune_decode_requests();
-        let rows = self.virtual_rows.clone();
-        self.prune_against(&rows);
+    /// 压缩包打不开：照样停在它上面，由列表写出原因。等的不是它时返回 false；重读失败时留着原来的列表。
+    pub(in crate::shell) fn land_failed(&mut self, repo_id: &str, path: &str) -> bool {
+        let Some(pending) = &self.pending else {
+            return false;
+        };
+        if pending.repo_id != repo_id || pending.path != path {
+            return false;
+        }
+        if !pending.silent {
+            self.current_path = path.to_string();
+            self.trash = false;
+            self.rows.clear();
+            self.total_entries = 0;
+            self.has_more = false;
+            // 再点一次要当成重新打开，不当成静默重读。
+            self.shown_directory = None;
+        }
+        true
+    }
+
+    /// 换上内容已经齐全的行。
+    pub(in crate::shell) fn set_virtual_rows(&mut self, rows: Vec<FileRow>) {
+        self.set_found(VirtualQuery {
+            count: rows.len(),
+            rows,
+            ..VirtualQuery::default()
+        });
     }
 
     /// 读一个目录的首页，替换进行中的浏览并清掉错误。`keep_selection` 时选择留着、读完按新列表修剪；
@@ -293,7 +319,7 @@ impl FilesState {
             eprintln!("Nana 目录浏览没有活动仓库");
             return false;
         };
-        let path = normalize_path(path);
+        let path = directory_path(path);
         let trash = ctx.trash;
         // 静默重读已经显示的这一层时，列表和选择留着，
         // 不换成「正在读取目录」。面包屑点当前这一级、侧栏再点正在看的文件夹都是这种。
@@ -345,7 +371,7 @@ impl FilesState {
     /// 侧栏再点已经显示的这一层：只记下静默重读，请求由侧栏自己发出。
     /// 列表不换成「正在读取目录」，选择留着；失败走 `pending.silent`，只记日志。
     pub(in crate::shell) fn arm_shown_reread(&mut self, repo_id: String, path: &str, trash: bool) {
-        let path = normalize_path(path);
+        let path = directory_path(path);
         if !self.shows_directory(&path, trash) {
             eprintln!("Nana 要静默重读的不是正在显示的目录：{path}");
             return;
@@ -372,9 +398,8 @@ impl FilesState {
     /// 移动成功以后改选。
     ///
     /// 目标就是正在看的目录时，记下源文件名，等这次重读的快照对上再选同名条目。
-    /// 目标是别的目录时，选择立刻换成当前列表里第一个没被移走的条目：先按列表顺序找文件夹，
-    /// 再找文件；一个不剩就清空。单击只选中的那一条被移走时，
-    /// 只选中跟着新的文件走，新的是文件夹就清掉，不因此打开预览。
+    /// 目标是别的目录时，选择立刻换成当前列表里第一个没被移走的文件；没有文件就清空，不去选一个用户没点过的
+    /// 文件夹。单击只选中的那一条被移走时，只选中跟着新的文件走。
     pub(super) fn prepare_move_selection(&mut self, sources: &[String], parent: &str) {
         let parent = normalize_path(parent);
         if parent == normalize_path(&self.current_path) {
@@ -397,12 +422,7 @@ impl FilesState {
         let next = self
             .rows
             .iter()
-            .find(|row| row.kind == "directory" && !moved.contains(row.path.as_str()))
-            .or_else(|| {
-                self.rows
-                    .iter()
-                    .find(|row| row.kind != "directory" && !moved.contains(row.path.as_str()))
-            })
+            .find(|row| row.kind != "directory" && !moved.contains(row.path.as_str()))
             .map(|row| row.path.clone());
         let previous_primary = self.primary.clone();
         match &next {
@@ -422,12 +442,7 @@ impl FilesState {
             .as_ref()
             .is_some_and(|path| moved.contains(path.as_str()))
         {
-            let stayed = next.filter(|path| {
-                self.rows
-                    .iter()
-                    .any(|row| row.path == *path && row.kind != "directory")
-            });
-            self.select_only = stayed;
+            self.select_only = next;
         }
         self.clear_rename_if_needed(previous_primary);
     }
@@ -448,26 +463,7 @@ impl FilesState {
         self.import_followup = Some(ImportFollowup::ByName(names));
     }
 
-    /// 文件夹导入或拖放导入：提交时已经有选择才记下源文件名。没有选择时清掉上一份改选。
-    pub(super) fn arm_named_import(&mut self, sources: &[String]) {
-        if !self.explicit_selection() {
-            self.import_followup = None;
-            return;
-        }
-        let names = sources
-            .iter()
-            .map(|path| entry_leaf(path))
-            .filter(|name| !name.is_empty())
-            .collect::<Vec<_>>();
-        if names.is_empty() {
-            eprintln!("Nana 导入来源没有文件名，不改选");
-            self.import_followup = None;
-            return;
-        }
-        self.import_followup = Some(ImportFollowup::ByName(names));
-    }
-
-    /// ZIP 或 Eagle 导入：提交时已经有选择才记下当前目录和当时的路径。
+    /// Eagle 导入：提交时已经有选择才记下当前目录和当时的路径。
     pub(super) fn arm_new_children_import(&mut self, parent: &Option<String>) {
         if !self.explicit_selection() {
             self.import_followup = None;

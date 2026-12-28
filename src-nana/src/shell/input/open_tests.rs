@@ -18,7 +18,7 @@ use super::InputMessage;
 fn opening_a_virtual_file_uses_its_local_path_and_skips_when_there_is_none() {
     let cache = "D:\\cache\\晴天.mp3";
     let mut source = source_repo();
-    source.files.rows = vec![virtual_row("songs/晴天.mp3", Some(format!("  {cache}  ")))];
+    source.files.rows = vec![virtual_row("songs/晴天.mp3", Some(format!("  {cache}  ")))].into();
     source.inspect.target_path = Some("songs/晴天.mp3".into());
     assert_eq!(
         super::resolve_entry_absolute(&source, "songs/晴天.mp3"),
@@ -45,7 +45,7 @@ fn opening_a_virtual_file_uses_its_local_path_and_skips_when_there_is_none() {
         Some(HostRequest::OpenExternal(request)) if !request.reveal && request.target == cache
     ));
 
-    source.files.rows = vec![virtual_row("songs/晴天.mp3", Some("   ".into()))];
+    source.files.rows = vec![virtual_row("songs/晴天.mp3", Some("   ".into()))].into();
     assert!(
         super::resolve_entry_absolute(&source, "songs/晴天.mp3").is_empty(),
         "空白的本机路径不算"
@@ -91,12 +91,40 @@ fn opening_a_virtual_file_uses_its_local_path_and_skips_when_there_is_none() {
 
     let mut local = ready("repo");
     local.workspace.repositories.push(filesystem_repo("repo"));
-    local.files.rows = vec![virtual_row("photos/cover.png", None)];
+    local.files.rows = vec![virtual_row("photos/cover.png", None)].into();
     local.files.rows[0].is_virtual = false;
     local.inspect.target_path = Some("photos/cover.png".into());
     assert_eq!(
         super::resolve_entry_absolute(&local, "photos/cover.png"),
         "C:/repo/photos/cover.png"
+    );
+}
+
+/// 列表里内容还没读到的在线条目，看详情里有没有本机文件，不当成没有。
+#[test]
+fn an_unread_online_entry_uses_the_local_path_of_its_detail() {
+    let (path, cache) = ("songs/晴天.mp3", "D:\\cache\\晴天.mp3");
+    let full = virtual_row(path, Some(cache.into()));
+    let mut blank = virtual_row(path, None);
+    blank.content = crate::shell::files::RowContent::Blank {
+        aspect: None,
+        pictured: false,
+    };
+    let mut model = source_repo();
+    model.files.rows = vec![blank].into();
+    model.inspect.target_path = Some(path.into());
+    assert_eq!(super::resolve_entry_absolute(&model, path), "");
+    let mut detail = crate::shell::acceptance::asset_detail(&full);
+    detail.summary.local_absolute_path = Some(cache.into());
+    model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail)));
+    assert_eq!(super::resolve_entry_absolute(&model, path), cache);
+    let mut read = virtual_row(path, None);
+    read.tags = vec!["读过".into()];
+    model.files.rows = vec![read].into();
+    assert_eq!(
+        super::resolve_entry_absolute(&model, path),
+        "",
+        "读过的照列表"
     );
 }
 
@@ -115,6 +143,7 @@ fn ready(repo: &str) -> ShellViewModel {
 fn source_repo() -> ShellViewModel {
     let mut model = ready("netease");
     model.workspace.repositories.push(WorkspaceRepository {
+        synced: false,
         repo_id: "netease".into(),
         name: "网易云".into(),
         path: "netease".into(),
@@ -125,6 +154,7 @@ fn source_repo() -> ShellViewModel {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model
@@ -132,6 +162,7 @@ fn source_repo() -> ShellViewModel {
 
 fn filesystem_repo(id: &str) -> WorkspaceRepository {
     WorkspaceRepository {
+        synced: false,
         repo_id: id.into(),
         name: id.into(),
         path: "C:/repo".into(),
@@ -142,12 +173,14 @@ fn filesystem_repo(id: &str) -> WorkspaceRepository {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     }
 }
 
 fn virtual_row(path: &str, local_absolute_path: Option<String>) -> FileRow {
     FileRow::from_entry(&FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,

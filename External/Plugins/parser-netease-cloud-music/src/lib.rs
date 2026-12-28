@@ -43,7 +43,9 @@ fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
             let payload: DefaultsPayload = serde_json::from_value(request.payload)
                 .map_err(|error| format!("invalid metadata.defaults.batch payload: {error}"))?;
             Ok(serde_json::json!({
-                "defaultsByPath": metadata_defaults(payload.entries)
+                "defaultsByPath": metadata_defaults(payload.entries),
+                // 只看来源给的字段，没有读不了的。
+                "unreadPaths": []
             }))
         }
         method => Err(format!("unsupported method: {method}")),

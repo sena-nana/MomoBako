@@ -1,8 +1,11 @@
 {
   "pluginId": "momobako.parser.font",
   "build": {
-    "type": "cargo-native",
+    "type": "cargo-process",
     "sourceDir": "src",
-    "outputDir": ".dist/parser-font"
+    "manifestPath": "Cargo.toml",
+    "outputDir": ".dist/parser-font",
+    "binaryName": "momobako_parser_font_runner",
+    "artifactPath": "momobako_parser_font_runner.exe"
   }
 }

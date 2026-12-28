@@ -18,7 +18,6 @@ use nana_ui::Icon;
 use nana_ui::icons_tabler::{
     CARET_DOWN, CARET_RIGHT, FOLDER, FOLDER_OPEN, FOLDER_PLUS, PENCIL, PLUS, TRASH,
 };
-use nana_ui::runtime::FileDropEvent;
 use nana_ui::runtime::view::css;
 use nana_ui::runtime::view::node_ref;
 use nana_ui::runtime::view::{AnyView, IntoView, signal, widget};
@@ -27,6 +26,7 @@ use nana_ui::runtime::{
     Activate, AlignSpec, IconButton, LengthSpec, ListItem, NodeStyle, SecondaryPress,
     SemanticColorRole, SemanticPaint, Stack,
 };
+use nana_ui::runtime::{DragDropEvent, FileDropEvent};
 use nana_ui_core::{ControlSize, SemanticColorMix, SpacingRole, SpacingStep, TextWeight};
 
 use crate::theme_map::tiers::{self, Edge, Height, Square};
@@ -35,6 +35,7 @@ use super::super::field_bind::StyleField;
 use super::super::input::{HostDragPhase, InputMessage};
 use super::super::pointer_gesture::{EntryKind, EntryNode, register_entry};
 
+use super::super::commands::Command;
 use super::super::context_menu::{MenuAction, MenuChrome, MenuEntry, MenuView, context_menu};
 use super::super::field_bind::GlyphIcon;
 use super::super::player_view::key_part;
@@ -188,6 +189,11 @@ fn folder_row(item: FolderItem) -> AnyView {
     .key(folder_row_key(&path))
     .node_ref(target)
     .on_cx(|_, event: &FileDropEvent, cx| cx.dispatch_program_all(sidebar_file_drag(event)))
+    .on_cx(|_, event: &DragDropEvent, cx| {
+        if let Some(message) = crate::shell::input::data_drop_message(event) {
+            cx.dispatch_program_all(message);
+        }
+    })
     .on_cx(move |_, _: &Activate, cx| {
         cx.dispatch_program_all(sidebar_message(SidebarMessage::OpenFolder(
             open_path.clone(),
@@ -508,7 +514,7 @@ const FOLDER_MENU: MenuChrome = MenuChrome {
 pub(crate) struct FolderMenuView;
 
 impl FolderMenuView {
-    /// 文件夹右键菜单：打开、新建子文件夹、重命名和删除，
+    /// 文件夹右键菜单：打开、新建子文件夹、改名和删除文件夹，
     /// 文件服务处理中时后三项禁用。
     pub(crate) fn project(model: &ShellViewModel) -> Option<MenuView> {
         let menu = model.sidebar.folder_menu.as_ref()?;
@@ -520,13 +526,13 @@ impl FolderMenuView {
             MenuEntry::new("create", "新建子文件夹", Some(FOLDER_PLUS))
                 .disabled(mutating)
                 .message(MenuAction::Gap(GapMessage::OpenFolderCreate(path.clone()))),
-            MenuEntry::new("rename", "重命名", Some(PENCIL))
+            MenuEntry::new("rename", Command::Rename.label(model), Some(PENCIL))
                 .disabled(mutating)
                 .message(MenuAction::Gap(GapMessage::OpenFolderRename {
                     path: path.clone(),
                     label: label.clone(),
                 })),
-            MenuEntry::new("delete", "删除", Some(TRASH))
+            MenuEntry::new("delete", "删除文件夹", Some(TRASH))
                 .disabled(mutating)
                 .danger()
                 .message(MenuAction::Gap(GapMessage::OpenFolderDelete {

@@ -141,6 +141,7 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) {
             model.player.settings.object_fit_cover = cover;
             model.player.effects.push(PlayerEffect::PersistSettings);
         }
+        PlayerMessage::PickTrack(pick) => model.player.pick_track(pick),
         PlayerMessage::ToggleQueue => model.player.queue_open = !model.player.queue_open,
         PlayerMessage::QueueToggled(open) => model.player.queue_open = open,
         PlayerMessage::Stop {
@@ -175,7 +176,13 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) {
                 model.workspace.active_repo_id.as_deref(),
             );
         }
-        PlayerMessage::MembershipSaved(result) => {
+        PlayerMessage::MembershipSaved { repo_id, result } => {
+            // 换资源库以前发出去的：两个资源库的素材和播放集编号可能一样，不能写进现在这份。没写成的照样报。
+            let left = model.workspace.active_repo_id.as_deref() != Some(repo_id.as_str());
+            if left && result.is_ok() {
+                eprintln!("Nana 播放集成员的结果回来时已经换了资源库：{repo_id}");
+                return;
+            }
             let saved = result.is_ok();
             let changed = model.player.note_membership_saved(result);
             if saved {
@@ -217,6 +224,8 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) {
                 &mut model.workspace.library_category,
                 &mut model.inspect,
             ) {
+                // 前一个素材的详情还在路上时不能顶掉这一条；这一条自己的读取随后才派出去。
+                model.detail_asks.void();
                 let path = model.inspect.target_path.clone().unwrap_or_default();
                 model.files.reveal_explicit_preview(&path);
                 model.page = ShellPage::SelectedFile;

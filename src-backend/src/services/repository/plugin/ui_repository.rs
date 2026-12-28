@@ -48,11 +48,19 @@ pub(super) fn read_repository<T>(
     state: &RepositoryState,
     repo_id: &str,
     limit: &UiCallLimit<'_>,
-    read: impl Fn(&Transaction<'_>) -> Result<T, rusqlite::Error>,
+    read: impl Fn(&Transaction<'_>, &LibraryKey) -> Result<T, rusqlite::Error>,
 ) -> Result<T, PluginCallError> {
-    let (path, plugin_id) = registered_location(state, repo_id, limit)?;
+    let (path, plugin_id, library, known) = registered_location(state, repo_id, limit)?;
     let storage =
-        resolve_repository_storage_paths(&state.root, repo_id, Path::new(&path), &plugin_id);
+        resolve_repository_storage_paths(&state.root, repo_id, Path::new(&path), &plugin_id)
+            .map_err(unavailable)?;
+    // 位置上换成了别的资源库、认不出来的都不读，这里只读，登记留给平常的读法去改。
+    let found = find_library(&storage.metadata_dir, &library.id, &known);
+    if !matches!(found, Found::Same | Found::Lost) {
+        return Err(unavailable(format!(
+            "资源库 {repo_id} 的位置上现在认不出是它"
+        )));
+    }
     // 元数据文件是「已经重建过」的标记，缺了它库里的内容可能不全。
     if !storage.database_path.is_file()
         || !storage.metadata_dir.join(REPO_METADATA_FILE_NAME).is_file()
@@ -62,25 +70,43 @@ pub(super) fn read_repository<T>(
         )));
     }
     read_database(&storage.database_path, limit, |tx| {
-        if repository_schema_needs_migration(tx)? {
-            return Ok(None);
+        // 版本更新的库也不读：表的意思可能已经变了。
+        match refuse_newer_database(tx) {
+            Ok(()) => {}
+            Err(DatabaseOpenError::Sqlite(error)) => return Err(error),
+            Err(error) => return Ok(Err(String::from(error))),
         }
-        read(tx).map(Some)
+        if repository_schema_needs_migration(tx)? {
+            return Ok(Err(format!("资源库 {repo_id} 的数据库版本旧，要先升级")));
+        }
+        read(tx, &library).map(Ok)
     })?
-    .ok_or_else(|| unavailable(format!("资源库 {repo_id} 的数据库版本旧，要先升级")))
+    .map_err(unavailable)
 }
 
-/// 从登记表读资源库的路径和来源插件，没登记过就是请求写错了。
+/// 从登记表读资源库的路径、来源插件和编号，没登记过就是请求写错了。
 fn registered_location(
     state: &RepositoryState,
     repo_id: &str,
     limit: &UiCallLimit<'_>,
-) -> Result<(String, String), PluginCallError> {
-    let (path, plugin_id) = read_database(&state.registry_path, limit, |tx| {
+) -> Result<(String, String, LibraryKey, KnownLibrary), PluginCallError> {
+    let (path, plugin_id, library_id, known) = read_database(&state.registry_path, limit, |tx| {
         tx.query_row(
-            "SELECT path, backend_plugin_id FROM repositories WHERE repo_id = ?1",
+            "SELECT path, backend_plugin_id, COALESCE(library_id, repo_id), library_created_at,
+               library_db_created_at FROM repositories WHERE repo_id = ?1",
             [repo_id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, LibraryId>(2)?,
+                    KnownLibrary {
+                        created_at: row.get(3)?,
+                        db_created_at: row.get(4)?,
+                        ..KnownLibrary::default()
+                    },
+                ))
+            },
         )
         .optional()
     })?
@@ -91,7 +117,7 @@ fn registered_location(
         )
     })?;
     let plugin_id = plugin_catalog(&state.root).normalize_plugin_id(&plugin_id);
-    Ok((path, plugin_id))
+    Ok((path, plugin_id, LibraryKey::new(library_id, repo_id), known))
 }
 
 /// 只读打开数据库查一次，前后各检查一次取消和时限。
@@ -110,7 +136,7 @@ fn read_database<T>(
                 limit.check()?;
                 return Ok(value);
             }
-            Err(error) if is_busy(&error) => {
+            Err(error) if is_database_busy(&error) => {
                 let remaining = limit.deadline.saturating_duration_since(Instant::now());
                 std::thread::sleep(BUSY_RETRY_INTERVAL.min(remaining));
             }
@@ -128,13 +154,6 @@ fn try_read<T>(
     connection.busy_timeout(Duration::ZERO)?;
     let tx = connection.transaction()?;
     read(&tx)
-}
-
-fn is_busy(error: &rusqlite::Error) -> bool {
-    matches!(
-        error.sqlite_error_code(),
-        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-    )
 }
 
 fn unavailable(message: String) -> PluginCallError {

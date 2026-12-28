@@ -11,11 +11,15 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
 use super::protocols::*;
+use super::task_runtime::TaskGuard;
+use crate::services::plugin_permissions::LibraryOwner;
 use crate::services::repository::{
-    download_playlist_with_progress_cancellable, CancellationCheck, DownloaderPlaylistRequest,
+    copy_entries, download_playlist_with_progress_cancellable, draw_until_current, free_bytes,
+    import_eagle_library, CancellationCheck, CoverFrom, DownloaderPlaylistRequest,
     EntryDeleteRequest, EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest,
-    FileDeleteRequest, Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled,
-    PluginLookupHost, RepositoryState,
+    Gather, GatherProgress, Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled, Permit,
+    PluginLookupHost, RepositoryMutationResponse, RepositoryState, SyncResult, Take, TakeProgress,
+    TakeRequest,
 };
 use crate::services::runtime::{sync_watched_paths, RepositoryRuntime};
 
@@ -28,6 +32,8 @@ pub(super) struct RepositoryTaskExecutor<'a> {
     cancellation: &'a dyn CancellationCheck,
     /// 任务还在跑的时候就把进度写进快照，任务弹层能看着它走。
     report: &'a dyn Fn(&Value),
+    /// 插件提交的才有，宿主自己的不查。
+    guard: Option<&'a dyn TaskGuard>,
 }
 
 impl<'a> RepositoryTaskExecutor<'a> {
@@ -40,7 +46,35 @@ impl<'a> RepositoryTaskExecutor<'a> {
             runtime,
             cancellation,
             report,
+            guard: None,
         }
+    }
+
+    pub(super) fn guarded(mut self, guard: Option<&'a dyn TaskGuard>) -> Self {
+        self.guard = guard;
+        self
+    }
+
+    /// 新建、导入和挂载。插件提交的在执行时再查一次归属：排队时文件夹里的元数据可能换过了。
+    fn open_library<Request: DeserializeOwned>(
+        &self,
+        task: &Task,
+        open: impl FnOnce(
+            &RepositoryState,
+            Request,
+            Option<Permit<'_>>,
+        ) -> Result<RepositoryMutationResponse, String>,
+    ) -> Result<RepositoryMutationResponse, String> {
+        self.collection_write(|state| {
+            let request = decode_request(task)?;
+            match self.guard {
+                Some(guard) => {
+                    let permit = |owners: &[LibraryOwner]| guard.check_opening(task, owners);
+                    open(state, request, Some(&permit))
+                }
+                None => open(state, request, None),
+            }
+        })
     }
 
     /// 在资源库全局写锁内执行普通领域写操作。
@@ -76,68 +110,30 @@ impl<'a> RepositoryTaskExecutor<'a> {
             PROTOCOL_REPOSITORY_CREATE => finish_operation(
                 task,
                 events,
-                self.collection_write(|state| state.create_repository(decode_request(task)?)),
+                self.open_library(task, RepositoryState::create_repository_permitted),
             ),
             PROTOCOL_REPOSITORY_IMPORT => finish_operation(
                 task,
                 events,
-                self.collection_write(|state| state.import_repository(decode_request(task)?)),
+                self.open_library(task, RepositoryState::import_repository_permitted),
             ),
             PROTOCOL_REPOSITORY_ATTACH => finish_operation(
                 task,
                 events,
-                self.collection_write(|state| {
-                    state.attach_repository_folder(decode_request(task)?)
-                }),
+                self.open_library(task, RepositoryState::attach_repository_folder_permitted),
             ),
             PROTOCOL_REPOSITORY_RELOCATE => finish_operation(
                 task,
                 events,
-                self.collection_write(|state| state.relocate_repository(decode_request(task)?)),
-            ),
-            PROTOCOL_REPOSITORY_EXPORT => finish_operation(
-                task,
-                events,
-                self.write(|state| state.export_repository(decode_request(task)?)),
-            ),
-            PROTOCOL_REPOSITORY_SYNC => finish_operation(
-                task,
-                events,
-                self.write(|state| {
-                    state.sync_repository_cancellable(decode_request(task)?, self.cancellation)
+                self.collection_write(|state| {
+                    self.guard.map_or(Ok(()), |guard| guard.check(task))?;
+                    state.relocate_repository(decode_request(task)?)
                 }),
             ),
-            PROTOCOL_ENTRY_IMPORT => finish_operation(
-                task,
-                events,
-                self.write(|state| {
-                    state.import_entries_cancellable(decode_request(task)?, self.cancellation)
-                }),
-            ),
-            PROTOCOL_ARCHIVE_IMPORT => finish_operation(
-                task,
-                events,
-                self.write(|state| {
-                    state.import_archive_entries_cancellable(
-                        decode_request(task)?,
-                        self.cancellation,
-                    )
-                }),
-            ),
-            PROTOCOL_EAGLE_IMPORT => finish_operation(
-                task,
-                events,
-                self.write(|state| {
-                    state.import_eagle_library_cancellable(decode_request(task)?, self.cancellation)
-                }),
-            ),
-            PROTOCOL_ENTRY_COPY => finish_operation(
-                task,
-                events,
-                self.write(|state| {
-                    state.copy_entries_cancellable(decode_request(task)?, self.cancellation)
-                }),
-            ),
+            PROTOCOL_REPOSITORY_SYNC => finish_operation(task, events, self.sync(task)),
+            PROTOCOL_GATHER => self.gather(task, events, |gather, request| gather.run(request)),
+            PROTOCOL_EAGLE_IMPORT => self.gather(task, events, import_eagle_library),
+            PROTOCOL_ENTRY_COPY => self.gather(task, events, copy_entries),
             PROTOCOL_ENTRY_MOVE => finish_operation(
                 task,
                 events,
@@ -154,6 +150,17 @@ impl<'a> RepositoryTaskExecutor<'a> {
                     self.write(|state| self.delete_entries(state, request)),
                 )
             }
+            PROTOCOL_OPERATION_APPLY => finish_operation(
+                task,
+                events,
+                self.write(|state| {
+                    state.apply_operation(
+                        decode_request(task)?,
+                        self.cancellation,
+                        &mut |progress| self.report_live(progress),
+                    )
+                }),
+            ),
             PROTOCOL_ORGANIZE_RUN => finish_operation(
                 task,
                 events,
@@ -182,11 +189,24 @@ impl<'a> RepositoryTaskExecutor<'a> {
             PROTOCOL_THUMBNAIL_REQUEST => finish_operation(
                 task,
                 events,
-                self.write(|state| state.ensure_thumbnail(decode_request(task)?)),
+                decode_request(task).and_then(|request| {
+                    draw_until_current(
+                        || {
+                            let state = &self.runtime.repository_state;
+                            Ok(state.prepare_thumbnail(
+                                &request,
+                                CoverFrom::Found,
+                                self.cancellation,
+                            ))
+                        },
+                        |prepared| self.write(|state| state.store_thumbnail(&request, prepared)),
+                    )
+                }),
             ),
             PROTOCOL_PLAYBACK_PREPARE => self.prepare_playback(task, events),
             PROTOCOL_PLAYLIST_DOWNLOAD => self.download_playlist(task, events),
             PROTOCOL_METADATA_LOOKUP => self.lookup_metadata(task, events),
+            PROTOCOL_ENTRY_TAKE => self.take_entries(task, events),
             protocol_id => Err(runtime_error(
                 "task.unsupported",
                 protocol_id,
@@ -202,40 +222,34 @@ impl<'a> RepositoryTaskExecutor<'a> {
         Ok(())
     }
 
-    /// 删除一个或一批条目。一批时逐条删，条目之间可以取消；结果带最后一次删除后的目录快照。
+    /// 删除一个或一批条目。一批算一件事，条目之间可以取消；结果带删除后的目录快照。
     fn delete_entries(
         &self,
         state: &RepositoryState,
         request: EntryDeleteRequest,
     ) -> Result<EntryDeleteResponse, String> {
-        let (repo_id, paths, mode) = match request {
-            EntryDeleteRequest::Single(request) => {
-                (request.repo_id, vec![request.path], request.mode)
-            }
+        let (repo_id, paths, mode, expected) = match request {
+            EntryDeleteRequest::Single(request) => (
+                request.repo_id,
+                vec![request.path],
+                request.mode,
+                Vec::new(),
+            ),
             EntryDeleteRequest::Batch {
                 repo_id,
                 paths,
                 mode,
-            } => (repo_id, paths, mode),
+                expected,
+            } => (repo_id, paths, mode, expected),
         };
-        if paths.is_empty() {
-            return Err("no paths were provided for batch deletion".to_string());
-        }
-        let deleted_count = paths.len();
-        let mut snapshot = None;
-        for path in paths {
-            self.cancellation.checkpoint()?;
-            snapshot = Some(state.delete_entry(FileDeleteRequest {
-                repo_id: repo_id.clone(),
-                path,
-                mode: mode.clone(),
-            })?);
-        }
+        state.ensure_unchanged(&repo_id, &expected)?;
+        let snapshot =
+            state.delete_entries(&repo_id, &paths, mode.as_deref(), self.cancellation)?;
         self.cancellation.checkpoint()?;
         Ok(EntryDeleteResponse {
             repo_id,
-            deleted_count,
-            snapshot,
+            deleted_count: paths.len(),
+            snapshot: Some(snapshot),
         })
     }
 
@@ -263,6 +277,65 @@ impl<'a> RepositoryTaskExecutor<'a> {
             .checkpoint()
             .map_err(|error| operation_error(task, error))?;
         encode_result(task, response, events)
+    }
+
+    /// 同步：扫描和问插件时不占写锁，每写一段占一次。
+    fn sync(&self, task: &Task) -> Result<SyncResult, String> {
+        let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
+            let _guard = acquire_cancellable_lock(&self.runtime.write_lock, self.cancellation)?;
+            work()
+        };
+        let state = &self.runtime.repository_state;
+        state.sync_repository_in_steps(decode_request(task)?, &locked, self.cancellation)
+    }
+
+    /// 走收集口的几种：取东西时不占写锁，放进库里时才占一次。
+    fn gather<Request: DeserializeOwned, Response: Serialize>(
+        &self,
+        task: &Task,
+        events: &mut Vec<DomainEvent>,
+        collect: impl FnOnce(&Gather<'_>, Request) -> Result<Response, String>,
+    ) -> Result<RunnerResult, RuntimeError> {
+        let report = |progress: GatherProgress| {
+            if let Err(error) = self.report_live(progress) {
+                eprintln!("gather progress could not be encoded: {error}");
+            }
+        };
+        let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
+            let _guard = acquire_cancellable_lock(&self.runtime.write_lock, self.cancellation)?;
+            work()
+        };
+        let gather = Gather {
+            state: &self.runtime.repository_state,
+            cancellation: self.cancellation,
+            report: &report,
+            locked: &locked,
+        };
+        let operation = decode_request(task).and_then(|request| collect(&gather, request));
+        finish_operation(task, events, operation)
+    }
+
+    /// 取用：只读资源库，不占写锁。
+    fn take_entries(
+        &self,
+        task: &Task,
+        events: &mut Vec<DomainEvent>,
+    ) -> Result<RunnerResult, RuntimeError> {
+        let operation = decode_request::<TakeRequest>(task).and_then(|request| {
+            let report = |progress: TakeProgress| {
+                if let Err(error) = self.report_live(progress) {
+                    eprintln!("take progress could not be encoded: {error}");
+                }
+            };
+            Take {
+                state: &self.runtime.repository_state,
+                cancellation: self.cancellation,
+                report: &report,
+                free_bytes: &free_bytes,
+            }
+            .run(request)
+        });
+        finish_operation(task, events, operation)
     }
 
     /// 联网查信息：问的时候不占写锁，每查到一个占一次锁马上存。取消以后已经问到的照样存，所以存的这一步

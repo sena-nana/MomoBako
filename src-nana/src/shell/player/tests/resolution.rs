@@ -188,10 +188,13 @@ fn membership_follows_kind_extension_and_write_permission() {
     assert!(model.player.memberships.is_empty());
     send(
         &mut model,
-        PlayerMessage::MembershipSaved(Ok(PlaylistMembershipSnapshot {
-            asset_id: "asset-1".into(),
-            playlist_ids: vec!["pl".into()],
-        })),
+        PlayerMessage::MembershipSaved {
+            repo_id: "repo".into(),
+            result: Ok(PlaylistMembershipSnapshot {
+                asset_id: "asset-1".into(),
+                playlist_ids: vec!["pl".into()],
+            }),
+        },
     );
     assert_eq!(
         model
@@ -229,10 +232,11 @@ fn membership_follows_kind_extension_and_write_permission() {
             path: "virtual.mp3".into(),
         },
     );
-    assert!(matches!(
-        model.player.take_effects().pop(),
-        Some(PlayerEffect::AddByPaths(_))
-    ));
+    let Some(PlayerEffect::AddByPaths(request)) = model.player.take_effects().pop() else {
+        panic!("应当发出加入播放集的请求");
+    };
+    assert_eq!(request.expected.len(), 1);
+    assert_eq!(request.expected[0].asset_id, "virtual");
     send(
         &mut model,
         PlayerMessage::ToggleMembership {
@@ -265,7 +269,10 @@ fn membership_follows_kind_extension_and_write_permission() {
     let saved = model.player.memberships.clone();
     send(
         &mut model,
-        PlayerMessage::MembershipSaved(Err("写入失败".into())),
+        PlayerMessage::MembershipSaved {
+            repo_id: "repo".into(),
+            result: Err("写入失败".into()),
+        },
     );
     assert_eq!(model.player.memberships, saved);
     let failure = model.status.failure().expect("成员写入失败要进状态区");

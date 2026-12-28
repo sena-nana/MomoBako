@@ -9,15 +9,18 @@ pub(super) fn count_shortcuts(assets: &[ShortcutAsset], trash_count: i64) -> Sho
         ..ShortcutCounts::default()
     };
     for asset in assets.iter().filter(|asset| !asset.deleted) {
+        if asset.accessed {
+            counts.recent += 1;
+        }
+        if asset.within {
+            continue;
+        }
         counts.all += 1;
         if !asset.path.contains('/') {
             counts.uncategorized += 1;
         }
         if asset.untagged {
             counts.untagged += 1;
-        }
-        if asset.accessed {
-            counts.recent += 1;
         }
     }
     counts
@@ -125,6 +128,14 @@ pub(in super::super) fn reduce(model: &mut super::super::ShellViewModel, message
                 .sidebar
                 .submit_smart_folder(model.workspace.active_repo_id.as_deref());
         }
+        SidebarMessage::SetSmartInherits { id, inherits } => {
+            model.sidebar.set_smart_inherits(&id, inherits)
+        }
+        SidebarMessage::SmartQuerySaved {
+            repo_id,
+            smart_folder_id,
+            result,
+        } => model.apply_smart_query_saved(&repo_id, &smart_folder_id, result),
         SidebarMessage::SmartFolderSaved { repo_id, result } => {
             model.apply_smart_saved(&repo_id, result)
         }
@@ -183,9 +194,10 @@ pub(in super::super) fn reduce(model: &mut super::super::ShellViewModel, message
         SidebarMessage::SidebarSmartFolderQueried {
             repo_id,
             smart_folder_id,
+            seq,
             result,
         } => {
-            model.apply_smart_query(&repo_id, &smart_folder_id, result);
+            model.apply_smart_query(&repo_id, &smart_folder_id, seq, result);
         }
         SidebarMessage::SidebarPlaylistsLoaded {
             repo_id,

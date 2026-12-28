@@ -148,6 +148,7 @@ pub(crate) fn create_repository_without_initial_sync(
         "repo-{}",
         slugify_repo_id("test", &repo_root.to_string_lossy())
     );
+    let library_id = fixture_library_id(&repo_id);
     state
         .ensure_initialized()
         .expect("repository state should initialize");
@@ -159,10 +160,10 @@ pub(crate) fn create_repository_without_initial_sync(
     };
     let seed = RepositorySeed {
         repo_id: &repo_id,
+        library_id: &library_id,
         name: "Test Repo",
         root_path: "",
         status: "ready",
-        assets: &[],
     };
     initialize_repository_directory(&state.root, repo_root, &seed, &backend)
         .expect("repository files should be prepared");
@@ -171,9 +172,10 @@ pub(crate) fn create_repository_without_initial_sync(
         .execute(
             r#"
             INSERT OR REPLACE INTO repositories (
-              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at, updated_at
+              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at,
+              updated_at, library_id
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6)
+            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6, ?7)
             "#,
             params![
                 &repo_id,
@@ -181,7 +183,8 @@ pub(crate) fn create_repository_without_initial_sync(
                 &repo_path,
                 LOCAL_FILESYSTEM_PLUGIN_ID,
                 "{}",
-                now_rfc3339()
+                now_rfc3339(),
+                library_id
             ],
         )
         .expect("repository should be registered");
@@ -197,6 +200,7 @@ pub(crate) fn create_local_repository_record_for_external_tests(
         "repo-{}",
         slugify_repo_id("external", &repo_root.to_string_lossy())
     );
+    let library_id = fixture_library_id(&repo_id);
     state
         .ensure_initialized()
         .expect("repository state should initialize");
@@ -248,12 +252,12 @@ pub(crate) fn create_local_repository_record_for_external_tests(
     fs::create_dir_all(&metadata_dir).expect("metadata dir should be created");
     let now = now_rfc3339();
     let metadata = RepositoryMetadataFile {
-        repo_id: repo_id.clone(),
+        repo_id: library_id.clone(),
         name: "External Test Repo".to_string(),
         root_path: repo_root.to_string_lossy().to_string(),
         backend_plugin_id: LOCAL_FILESYSTEM_PLUGIN_ID.to_string(),
         backend_config: serde_json::json!({}),
-        created_at: now.clone(),
+        created_at: Some(now.clone()),
         schema_version: REPO_SCHEMA_VERSION,
     };
     fs::write(
@@ -268,10 +272,10 @@ pub(crate) fn create_local_repository_record_for_external_tests(
         &connection,
         &RepositorySeed {
             repo_id: &repo_id,
+            library_id: &library_id,
             name: "External Test Repo",
             root_path: "",
             status: "ready",
-            assets: &[],
         },
         &now,
     )
@@ -282,9 +286,10 @@ pub(crate) fn create_local_repository_record_for_external_tests(
         .execute(
             r#"
             INSERT OR REPLACE INTO repositories (
-              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at, updated_at
+              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at,
+              updated_at, library_id
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6)
+            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6, ?7)
             "#,
             params![
                 &repo_id,
@@ -292,7 +297,8 @@ pub(crate) fn create_local_repository_record_for_external_tests(
                 repo_root.to_string_lossy().to_string(),
                 LOCAL_FILESYSTEM_PLUGIN_ID,
                 "{}",
-                now
+                now,
+                library_id
             ],
         )
         .expect("repository should be registered");
@@ -315,16 +321,18 @@ pub(crate) fn register_repository_record_only(
         .execute(
             r#"
             INSERT INTO repositories (
-              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at, updated_at
+              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at, updated_at,
+              library_volume
             )
-            VALUES (?1, ?2, ?3, ?4, '{}', 'ready', ?5, ?5)
+            VALUES (?1, ?2, ?3, ?4, '{}', 'ready', ?5, ?5, ?6)
             "#,
             params![
                 repo_id,
                 "Orphaned Backend Repo",
                 repo_root.to_string_lossy().to_string(),
                 backend_plugin_id,
-                now_rfc3339()
+                now_rfc3339(),
+                place_on_volume(repo_root).0
             ],
         )
         .expect("repository should be registered");
@@ -479,6 +487,7 @@ pub(crate) fn insert_virtual_asset(
     provider_item_id: &str,
     source_payload: serde_json::Value,
 ) {
+    let library = library_of(state, repo_id);
     let connection = Connection::open(
         Path::new(&path_from_repo(state, repo_id))
             .join(REPO_META_DIR)
@@ -496,8 +505,8 @@ pub(crate) fn insert_virtual_asset(
             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6, NULL, 'synced', 1, ?6, NULL, 1, ?7, ?8, ?9, NULL)
             "#,
             params![
-                asset_id_for_path(repo_id, path),
-                repo_id,
+                asset_id_for_path(&library, path),
+                library,
                 path,
                 filename,
                 "mp3",
@@ -518,6 +527,7 @@ pub(crate) fn insert_asset_metadata_number(
     key: &str,
     value_json: &str,
 ) {
+    let library = library_of(state, repo_id);
     let connection = Connection::open(
         Path::new(&path_from_repo(state, repo_id))
             .join(REPO_META_DIR)
@@ -533,7 +543,7 @@ pub(crate) fn insert_asset_metadata_number(
             VALUES (?1, ?2, 'number', ?3, 1, ?4)
             "#,
             params![
-                asset_id_for_path(repo_id, path),
+                asset_id_for_path(&library, path),
                 key,
                 value_json,
                 "2026-06-14T00:00:00Z"
@@ -569,35 +579,318 @@ fn path_from_repo(state: &RepositoryState, repo_id: &str) -> String {
         .expect("repository path should load")
 }
 
-/// 素材编号由资源库和路径算出，别的模块的测试用它直接指定素材。
+/// 测试建的资源库在文件夹里写的编号。故意和本机编号不一样，哪里用错了整套测试都会露出来。
+#[cfg(test)]
+pub(super) fn fixture_library_id(repo_id: &str) -> LibraryId {
+    LibraryId::written(format!("library-of-{repo_id}"))
+}
+
+/// 登记着的资源库读写数据库用的两个编号。
+#[cfg(test)]
+pub(super) fn library_of(state: &RepositoryState, repo_id: &str) -> LibraryKey {
+    let record = state.load_repository_record(repo_id);
+    record.expect("repository record should load").library
+}
+
+/// 素材编号由资源库和路径算出，别的模块的测试用它直接指定测试建的资源库里的素材。
 #[cfg(test)]
 pub(crate) fn test_asset_id(repo_id: &str, path: &str) -> String {
-    asset_id_for_path(repo_id, path)
+    let library = LibraryKey::new(fixture_library_id(repo_id), repo_id);
+    asset_id_for_path(&library, path)
 }
 
 /// 整理计划里模拟断电的位置，和还要经过几次才断。
 #[cfg(test)]
-type OrganizeCrash = Option<(&'static str, usize)>;
+type OperationCrash = Option<(&'static str, usize)>;
 
 #[cfg(test)]
 thread_local! {
-    static ORGANIZE_CRASH: std::cell::Cell<OrganizeCrash> = const { std::cell::Cell::new(None) };
-}
-
-/// 让整理在第 `after + 1` 次走到 `point` 时 panic，相当于进程当场没了。
-#[cfg(test)]
-pub(crate) fn set_organize_crash(crash: OrganizeCrash) {
-    ORGANIZE_CRASH.with(|cell| cell.set(crash));
+    static OPERATION_CRASH: std::cell::Cell<OperationCrash> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
-pub(super) fn organize_crash_point(point: &str) {
-    ORGANIZE_CRASH.with(|cell| match cell.get() {
+thread_local! {
+    static TRASHED_PLACES_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 为分清旧记录读了一遍回收站清单和文件夹编号。
+#[cfg(test)]
+pub(super) fn note_trashed_places_read() {
+    TRASHED_PLACES_READS.with(|reads| reads.set(reads.get() + 1));
+}
+
+/// 这个线程从上次问起读了几遍。
+#[cfg(test)]
+pub(crate) fn take_trashed_places_reads() -> usize {
+    TRASHED_PLACES_READS.with(std::cell::Cell::take)
+}
+
+/// 下一次移完、还没记进库时要插进来做的事。
+#[cfg(test)]
+type OperationInterruption = Option<Box<dyn FnOnce()>>;
+
+#[cfg(test)]
+thread_local! {
+    static OPERATION_INTERRUPTION: std::cell::RefCell<OperationInterruption> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn interrupt_operation(interruption: impl FnOnce() + 'static) {
+    OPERATION_INTERRUPTION.with(|cell| *cell.borrow_mut() = Some(Box::new(interruption)));
+}
+
+/// 让操作在第 `after + 1` 次走到 `point` 时 panic，相当于进程当场没了。
+#[cfg(test)]
+pub(crate) fn set_operation_crash(crash: OperationCrash) {
+    OPERATION_CRASH.with(|cell| cell.set(crash));
+}
+
+#[cfg(test)]
+pub(super) fn operation_crash_point(point: &str) {
+    if point == "moved" {
+        if let Some(interruption) = OPERATION_INTERRUPTION.with(|cell| cell.borrow_mut().take()) {
+            interruption();
+        }
+    }
+    OPERATION_CRASH.with(|cell| match cell.get() {
         Some((wanted, 0)) if wanted == point => {
             cell.set(None);
-            panic!("模拟整理中断：{point}");
+            panic!("模拟操作中断：{point}");
         }
         Some((wanted, left)) if wanted == point => cell.set(Some((wanted, left - 1))),
         _ => {}
     });
+}
+
+/// 测试里直接改一项元数据，不留修订。
+#[cfg(test)]
+pub(super) fn put_test_metadata(
+    connection: &Connection,
+    asset_id: &str,
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<(), rusqlite::Error> {
+    asset_store::put_metadata(connection, asset_id, key, value, &now_rfc3339())
+}
+
+#[cfg(test)]
+type GatherHook = Option<Box<dyn FnMut(&Path)>>;
+
+#[cfg(test)]
+thread_local! {
+    static GATHER_TAKEN: std::cell::RefCell<GatherHook> = const { std::cell::RefCell::new(None) };
+    static GATHER_PLACING: std::cell::RefCell<GatherHook> = const { std::cell::RefCell::new(None) };
+    static GATHER_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// 每取完一个来源文件、还没核对它变没变时做一下，模拟用户正在改它。
+#[cfg(test)]
+pub(super) fn set_gather_taken(hook: GatherHook) {
+    GATHER_TAKEN.with(|cell| *cell.borrow_mut() = hook);
+}
+
+#[cfg(test)]
+pub(super) fn gather_taken(source: &Path) {
+    GATHER_TAKEN.with(|cell| {
+        if let Some(hook) = cell.borrow_mut().as_mut() {
+            hook(source);
+        }
+    });
+}
+
+/// 名字定好了、还没放过去时做一下，模拟别的程序刚好放了同名的。
+#[cfg(test)]
+pub(super) fn set_gather_placing(hook: GatherHook) {
+    GATHER_PLACING.with(|cell| *cell.borrow_mut() = hook);
+}
+
+#[cfg(test)]
+pub(super) fn gather_placing(target: &Path) {
+    GATHER_PLACING.with(|cell| {
+        if let Some(hook) = cell.borrow_mut().as_mut() {
+            hook(target);
+        }
+    });
+}
+
+#[cfg(test)]
+thread_local! {
+    static FILES_HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 又从头读了一个文件算哈希。
+#[cfg(test)]
+pub(super) fn note_file_hashed() {
+    FILES_HASHED.set(FILES_HASHED.get() + 1);
+}
+
+/// 收的时候拿着写锁不能再从头读文件，读了就报错。
+#[cfg(test)]
+pub(crate) fn locked_without_hashing(
+    work: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let before = FILES_HASHED.get();
+    work()?;
+    match FILES_HASHED.get() - before {
+        0 => Ok(()),
+        count => Err(format!("拿着写锁又读了 {count} 个文件")),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DISKS: std::cell::RefCell<Vec<(PathBuf, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static OTHER_VOLUME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static RENAME_ASIDE_REPORTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PUT_BACK_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BUSY: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 列表里这个资源库是哪一个，删除时带上的。
+#[cfg(test)]
+pub(super) fn library_stamp(state: &RepositoryState, repo_id: &str) -> Option<LibraryStamp> {
+    let record = state.load_repository_record(repo_id);
+    record.ok().and_then(|record| record.summary.library)
+}
+
+/// 现在插着的盘：挂在哪个文件夹、标识是什么，标识空着是认不出的盘。没挂在它们下面的都在一块固定的盘上。
+#[cfg(test)]
+pub(super) fn set_test_disks(disks: &[(&Path, &'static str)]) {
+    let disks = disks
+        .iter()
+        .map(|(root, id)| (canonicalize_local_path(root).unwrap(), *id));
+    TEST_DISKS.with(|cell| *cell.borrow_mut() = disks.collect());
+}
+
+/// 测试里不问系统，不然认不认得出要看在什么盘上跑。
+#[cfg(test)]
+pub(super) fn test_volume(folder: &Path) -> Option<Volume> {
+    let folder = canonicalize_local_path(folder).ok()?;
+    let disks = TEST_DISKS.with(|cell| cell.borrow().clone());
+    let disk = disks.into_iter().find(|(root, _)| folder.starts_with(root));
+    let root = folder.ancestors().last().unwrap_or(&folder).to_path_buf();
+    let (root, id) = disk.unwrap_or((root, "fixed"));
+    let id = id.to_string();
+    (!id.is_empty()).then_some(Volume { id, root })
+}
+
+/// 这个文件夹当成另一个挂载点：盘号不同，也看不出它通到哪。
+#[cfg(test)]
+pub(super) fn set_other_volume(folder: Option<PathBuf>) {
+    OTHER_VOLUME.with(|cell| *cell.borrow_mut() = folder);
+}
+
+#[cfg(test)]
+pub(super) fn is_on_other_volume(path: &Path) -> bool {
+    OTHER_VOLUME.with(|cell| {
+        let folder = cell.borrow();
+        folder
+            .as_ref()
+            .is_some_and(|folder| path.starts_with(folder))
+    })
+}
+
+/// 原文件改成了临时名字，系统却说没成。
+#[cfg(test)]
+pub(super) fn set_rename_aside_reports(fails: bool) {
+    RENAME_ASIDE_REPORTS.set(fails);
+}
+
+#[cfg(test)]
+pub(super) fn renamed_aside() -> std::io::Result<()> {
+    match RENAME_ASIDE_REPORTS.get() {
+        true => Err(std::io::ErrorKind::TimedOut.into()),
+        false => Ok(()),
+    }
+}
+
+/// 没移走的原文件改不回原来的名字。
+#[cfg(test)]
+pub(super) fn set_put_back_fails(fails: bool) {
+    PUT_BACK_FAILS.set(fails);
+}
+
+#[cfg(test)]
+pub(super) fn putting_back() -> std::io::Result<()> {
+    match PUT_BACK_FAILS.get() {
+        true => Err(std::io::ErrorKind::PermissionDenied.into()),
+        false => Ok(()),
+    }
+}
+
+/// 别的程序一直开着这个文件写。
+#[cfg(test)]
+pub(super) fn set_busy(path: Option<PathBuf>) {
+    BUSY.with(|cell| *cell.borrow_mut() = path);
+}
+
+#[cfg(test)]
+pub(super) fn is_busy(path: &Path) -> bool {
+    BUSY.with(|cell| cell.borrow().as_deref() == Some(path))
+}
+
+/// 暂存最多还能写多少字节，模拟磁盘满。
+#[cfg(test)]
+pub(super) fn set_gather_space(bytes: Option<u64>) {
+    GATHER_SPACE.set(bytes);
+}
+
+#[cfg(test)]
+pub(super) fn gather_space(bytes: u64) -> std::io::Result<()> {
+    let Some(left) = GATHER_SPACE.get() else {
+        return Ok(());
+    };
+    let left = left
+        .checked_sub(bytes)
+        .ok_or(std::io::ErrorKind::StorageFull)?;
+    GATHER_SPACE.set(Some(left));
+    Ok(())
+}
+
+/// 不经过任务直接收：不取消，不报进度，也没有别人抢写锁。
+#[cfg(test)]
+pub(crate) fn gather_on(state: &RepositoryState) -> Gather<'_> {
+    Gather {
+        state,
+        cancellation: &NeverCancelled,
+        report: &|_| {},
+        locked: &|work| work(),
+    }
+}
+
+/// 一直放行的收集请求；`before_import` 在入库前跑一次，模仿下载期间发生的事。
+#[cfg(test)]
+pub(crate) struct OpenGate<F: Fn() = fn()> {
+    pub(crate) before_import: F,
+}
+
+#[cfg(test)]
+impl OpenGate {
+    pub(crate) fn new() -> Self {
+        Self {
+            before_import: || {},
+        }
+    }
+}
+
+#[cfg(test)]
+impl<F: Fn() + Sync> crate::services::repository::ExternalGate for OpenGate<F> {
+    type Permit = ();
+
+    fn collector(&self) -> crate::services::repository::ExternalCollector {
+        crate::services::repository::ExternalCollector {
+            app: "Test".to_string(),
+            browser_extension: true,
+        }
+    }
+
+    fn wanted(&self) -> Result<(), crate::services::repository::ExternalRequestError> {
+        Ok(())
+    }
+
+    fn admit(&self) -> Result<(), crate::services::repository::ExternalRequestError> {
+        (self.before_import)();
+        Ok(())
+    }
 }

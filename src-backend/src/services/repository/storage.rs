@@ -15,6 +15,8 @@ pub(super) enum RepositoryStorage {
     Ready(Connection),
     /// 存储缺失或损坏、要从后端重建，但这次没建成（后端调不了或同步失败），下次打开会再试。
     RebuildPending(String),
+    /// 更新版本的程序升级过这个库，要先更新程序才能打开。
+    NewerVersion(String),
 }
 
 /// 打开时看到的磁盘状态，决定要不要从后端重建。
@@ -58,13 +60,13 @@ impl RepositoryState {
     /// 打开资源库数据库；需要重建却没建成时返回错误。
     pub(super) fn open_repository_connection(
         &self,
-        repo_id: &str,
-        repo_path: &str,
-        backend_record: &RepositoryBackendRecord,
+        repo: &RepositoryRecord,
     ) -> Result<Connection, String> {
-        match self.open_repository_storage(repo_id, repo_path, backend_record)? {
+        match self.open_repository_storage(repo)? {
             RepositoryStorage::Ready(connection) => Ok(connection),
-            RepositoryStorage::RebuildPending(error) => Err(error),
+            RepositoryStorage::RebuildPending(error) | RepositoryStorage::NewerVersion(error) => {
+                Err(error)
+            }
         }
     }
 
@@ -74,43 +76,39 @@ impl RepositoryState {
     /// 同步完成（或失败清理）的整段，别的线程看不到只建了一半的库，也不会把刚重建好的再挪走。
     pub(super) fn open_repository_storage(
         &self,
-        repo_id: &str,
-        repo_path: &str,
-        backend_record: &RepositoryBackendRecord,
+        repo: &RepositoryRecord,
     ) -> Result<RepositoryStorage, String> {
-        let repo_root = Path::new(repo_path);
+        // 认不出是它的，连文件夹也不能建。
+        repo.refuse_away()?;
         let storage_paths = ensure_repository_storage_paths(
             &self.root,
-            repo_id,
-            repo_root,
-            &backend_record.plugin_id,
+            &repo.summary.repo_id,
+            Path::new(&repo.summary.path),
+            &repo.backend_record.plugin_id,
         )?;
         let lock = storage_lock(&storage_paths.database_path);
         {
             let _shared = lock.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(connection) =
-                self.open_intact_storage(repo_id, repo_root, &storage_paths)?
-            {
-                return Ok(RepositoryStorage::Ready(connection));
+            if let Some(storage) = self.open_intact_storage(repo, &storage_paths)? {
+                return Ok(storage);
             }
         }
         let _exclusive = lock
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         // 等锁的时候别的线程可能已经重建好了，刚才的结论作废，重新打开一次再说。
-        if let Some(connection) = self.open_intact_storage(repo_id, repo_root, &storage_paths)? {
-            return Ok(RepositoryStorage::Ready(connection));
+        if let Some(storage) = self.open_intact_storage(repo, &storage_paths)? {
+            return Ok(storage);
         }
-        self.rebuild_repository_storage(repo_id, repo_root, &storage_paths, backend_record)
+        self.rebuild_repository_storage(repo, &storage_paths)
     }
 
     /// 打开不用重建的库；缺失、是空的或者损坏时返回 `None`，这几种情况都不动磁盘上的文件。
     fn open_intact_storage(
         &self,
-        repo_id: &str,
-        repo_root: &Path,
+        repo: &RepositoryRecord,
         storage_paths: &RepositoryStoragePaths,
-    ) -> Result<Option<Connection>, String> {
+    ) -> Result<Option<RepositoryStorage>, String> {
         let condition = StorageCondition::observe(storage_paths);
         if condition.needs_rebuild() {
             return Ok(None);
@@ -119,41 +117,38 @@ impl RepositoryState {
             Ok((connection, _)) => connection,
             Err(DatabaseOpenError::Empty) => return Ok(None),
             Err(error) if error.is_damaged() => return Ok(None),
+            Err(error @ DatabaseOpenError::Newer) => {
+                return Ok(Some(RepositoryStorage::NewerVersion(error.into())));
+            }
             // 磁盘满、没有权限、被占用、升级没成功都不是损坏：库原样留着，把错误交出去。
             Err(error) => {
                 return Err(log_open_failure(
-                    repo_id,
+                    &repo.summary.repo_id,
                     &storage_paths.database_path,
                     error,
                 ));
             }
         };
-        self.prepare_repository_storage(
-            &mut connection,
-            repo_id,
-            repo_root,
-            storage_paths,
-            condition,
-        )?;
-        Ok(Some(connection))
+        self.prepare_repository_storage(&mut connection, repo, storage_paths, condition)?;
+        Ok(Some(RepositoryStorage::Ready(connection)))
     }
 
     /// 从后端重建存储。调用方要拿着这个库的写锁。
     fn rebuild_repository_storage(
         &self,
-        repo_id: &str,
-        repo_root: &Path,
+        repo: &RepositoryRecord,
         storage_paths: &RepositoryStoragePaths,
-        backend_record: &RepositoryBackendRecord,
     ) -> Result<RepositoryStorage, String> {
         // 后端调不了就别开始重建：建出来的空库和元数据会被下次打开当成已重建，损坏的库也先不动。
-        if let Some(error) = self.rebuild_blocked_error(&backend_record.plugin_id) {
+        if let Some(error) = self.rebuild_blocked_error(&repo.backend_record.plugin_id) {
             return Ok(RepositoryStorage::RebuildPending(error));
         }
         let mut condition = StorageCondition::observe(storage_paths);
         let database_path = &storage_paths.database_path;
         let opened = match open_repository_database(database_path, true) {
             Err(error) if error.is_damaged() => {
+                // 后台补索引的线程可能还开着这个文件，先让它关掉。
+                let _paused = search_index::pause(database_path)?;
                 // 原文件改名留底，再建新库、从后端重新同步内容。
                 let kept = set_aside_damaged_database(database_path)?;
                 crate::app_log!(
@@ -162,7 +157,7 @@ impl RepositoryState {
                     "damagedDatabaseSetAside",
                     "资源库数据库损坏，原文件已改名留底，正在从后端重建。",
                     serde_json::json!({
-                        "repoId": repo_id,
+                        "repoId": repo.summary.repo_id,
                         "keptAs": kept.to_string_lossy(),
                         "error": String::from(error),
                     })
@@ -172,16 +167,10 @@ impl RepositoryState {
             opened => opened,
         };
         // 上次新建到一半留下的空文件也算这次新建的，要从后端补内容。
-        let (mut connection, created) =
-            opened.map_err(|error| log_open_failure(repo_id, database_path, error))?;
+        let (mut connection, created) = opened
+            .map_err(|error| log_open_failure(&repo.summary.repo_id, database_path, error))?;
         condition.database_created = created;
-        match self.prepare_repository_storage(
-            &mut connection,
-            repo_id,
-            repo_root,
-            storage_paths,
-            condition,
-        ) {
+        match self.prepare_repository_storage(&mut connection, repo, storage_paths, condition) {
             Ok(()) => Ok(RepositoryStorage::Ready(connection)),
             Err(error) => {
                 // 重建没完成：只丢掉这次新建的库，元数据也还没写，下次打开会从头再建。
@@ -198,16 +187,14 @@ impl RepositoryState {
     fn prepare_repository_storage(
         &self,
         connection: &mut Connection,
-        repo_id: &str,
-        repo_root: &Path,
+        repo: &RepositoryRecord,
         storage_paths: &RepositoryStoragePaths,
         condition: StorageCondition,
     ) -> Result<(), String> {
-        let repo = self.load_repository_record(repo_id)?;
         if condition.needs_rebuild()
-            || !repository_identity_record_is_current(connection, &repo).map_err(db_error)?
+            || !repository_identity_record_is_current(connection, repo).map_err(db_error)?
         {
-            ensure_repository_identity_record(connection, &repo)?;
+            ensure_repository_identity_record(connection, repo, storage_paths)?;
         }
         if !condition.needs_rebuild() {
             return Ok(());
@@ -216,24 +203,23 @@ impl RepositoryState {
         let tx = connection.transaction().map_err(db_error)?;
         sync_repository_files(
             &self.root,
-            &tx,
-            &repo,
-            &HashSet::new(),
-            &std::collections::BTreeSet::new(),
+            repo,
+            &Within(&tx),
             &NeverCancelled,
-        )
-        .map_err(db_error)?;
+            &|| false,
+            &mut HeldMoves::default(),
+        )?;
         tx.commit().map_err(db_error)?;
         // 元数据文件是「已经重建过」的标记，同步成功后才写；同步失败时下次打开还会重建。
         if condition.metadata_missing {
             write_repository_metadata(
                 &storage_paths.metadata_dir,
-                &repo.summary.repo_id,
+                &repo.library.id,
                 &repo.summary.name,
-                repo_root,
+                Path::new(&repo.summary.path),
                 &repo.backend_record.plugin_id,
                 &repo.backend_record.config,
-                None,
+                kept_created_at(&storage_paths.metadata_dir, &repo.library.id, &repo.known),
             )?;
         }
         Ok(())

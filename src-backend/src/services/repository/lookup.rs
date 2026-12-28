@@ -122,6 +122,7 @@ const NUMBER_FIELDS: &[&str] = &[
     "year",
     "trackNumber",
     "discNumber",
+    "seasonNumber",
     "durationMs",
     "bitrate",
     "sampleRate",
@@ -261,6 +262,7 @@ impl Lookup<'_> {
             .into_iter()
             .find(|provider| provider.plugin_id == request.plugin_id)
             .ok_or_else(|| format!("联网候选源不可用：{}", request.plugin_id))?;
+        let kinds = AssetKinds::from_manifests(manifests.iter());
         let cache = LookupCache::open(&self.state.root, &provider.plugin_id, self.host.now())
             .map_err(|error| {
                 crate::app_log!(
@@ -272,7 +274,7 @@ impl Lookup<'_> {
                 );
             })
             .ok();
-        let (_, mut connection) = open_repository(self.state, &request.repo_id)?;
+        let (repo, mut connection) = open_repository(self.state, &request.repo_id)?;
         let mut seen = HashSet::new();
         let asset_ids = request
             .asset_ids
@@ -299,13 +301,7 @@ impl Lookup<'_> {
                 total: asset_ids.len() as u64,
             };
             (self.report)(position.progress(None));
-            let query = build_query(
-                &mut connection,
-                &request.repo_id,
-                asset_id,
-                &provider,
-                &manifests,
-            );
+            let query = build_query(&mut connection, &repo.library, asset_id, &provider, &kinds);
             let answer = match query {
                 Ok(Query::Settled(answer)) => answer,
                 Ok(Query::Ready(payload)) => {
@@ -447,7 +443,7 @@ impl Lookup<'_> {
     }
 }
 
-/// 存一个素材查到的候选：换掉同一来源的旧候选，写一条能单独撤销的修订。
+/// 存一个素材查到的候选：换掉同一来源的旧候选，写一条修订。
 pub(super) fn store_lookup(
     state: &RepositoryState,
     repo_id: &str,

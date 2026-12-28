@@ -1,100 +1,28 @@
-//! 压缩包列表、文件事实和文件列表上的 ASMR 摘要。
-//!
-//! 列表来自已经读出的压缩包条目。目录单击只选中，400 毫秒内再点同一目录才进入下一层，用的仍是这些名字。
-//! 文件单击仍打开这一条。行首种类：目录写 DIR，文件用扩展名前四位大写，没有扩展名写 FILE。
-//! 点开文件以后名单留在左边，右边舞台用现有预览画这一条。再点另一条，舞台换成那一条。
-//! 没打开文件时舞台写提示：没在取文件时写当前目录和「选择内部文件进行预览」；正在取写「准备内部文件」；
-//! 不能内联写文件名和「无法内联预览该文件类型」；取出失败写「无法预览内部文件」和原因。
-//! 没有条目时工具条仍写「0 项」，列表里只写「空目录」。
+//! 预览上方的种类条、文件事实和芯片：PDF 与 Office 的种类、扩展名和页数，收录时间、大小和硬链接状态。
 
-use std::cell::RefCell;
-use std::time::Instant;
-
-use nana_ui::ButtonKind;
-use nana_ui::runtime::view::{AnyView, IntoView, Signal, fields, tag_frame, text, untrack, widget};
-use nana_ui::runtime::{
-    Activate, AlignSpec, Button, EmptyState, JustifySpec, LengthSpec, List, ListItem, ListItemRole,
-    SemanticColorRole, Stack, Text, TextHorizontalAlignment,
+use nana_ui::runtime::view::{
+    AnyView, IntoView, Signal, fields, fields::HiddenWhenEmpty, tag_frame, widget,
 };
+use nana_ui::runtime::{AlignSpec, LengthSpec, SemanticColorRole, Stack, Text};
 use nana_ui_core::{TextWeight, TypeRole};
-use serde_json::Value;
 
-use crate::backend::services::repository::PluginManifest;
-
-use super::inspect::{ArchiveFileNotice, FileFacts, InspectState};
-use super::{InspectMessage, ShellMessage, ShellViewModel};
+use super::ShellViewModel;
+use super::inspect::FileFacts;
 
 use super::files::hardlink_label;
 use super::files_view::style as files_style;
 use nana_ui_core::SpacingStep;
 
-mod archive;
-
-pub(super) use archive::*;
-
-const ARCHIVE_VIEW: &str = "momobako.preview.archive";
-/// 和文件列表 `row_activation` 一样：间隔严格小于 400 毫秒才算连点。
-const ARCHIVE_DOUBLE_CLICK_MS: u128 = 400;
-
-thread_local! {
-    /// 上一次点过的压缩包目录和时刻，认连点用。
-    static LAST_ARCHIVE_DIR: RefCell<Option<(String, Instant)>> = const { RefCell::new(None) };
-}
-
-/// 压缩包目录的一次 Activate。第一次只选中；同一目录、间隔严格小于 400 毫秒的第二次才进入。
-pub(super) fn archive_directory_activation(path: &str) -> InspectMessage {
-    let open = LAST_ARCHIVE_DIR
-        .with(|slot| directory_double_click(&mut slot.borrow_mut(), path, Instant::now()));
-    if open {
-        InspectMessage::EnterArchive(path.to_string())
-    } else {
-        InspectMessage::SelectArchive(path.to_string())
-    }
-}
-
-/// 这次是不是连点。记下这一次的路径和时刻；凑成连点以后也记下，下一次按与这一次的间隔算。
-pub(super) fn directory_double_click(
-    slot: &mut Option<(String, Instant)>,
-    path: &str,
-    now: Instant,
-) -> bool {
-    let open = slot.as_ref().is_some_and(|(previous, at)| {
-        previous == path && now.duration_since(*at).as_millis() < ARCHIVE_DOUBLE_CLICK_MS
-    });
-    *slot = Some((path.to_string(), now));
-    open
-}
-
 const MODEL_VIEW: &str = "momobako.preview.model";
 const PDF_VIEW: &str = "momobako.preview.pdf";
 const OFFICE_VIEW: &str = "momobako.preview.office";
-
-/// ASMR 资源库扩展开着没有：有启用、状态可用、声明了 `libraryExtension.libraryKind = "asmr"` 的插件。
-/// 停用插件以后文件列表上的摘要不出现。
-pub(super) fn asmr_enabled(plugins: &[PluginManifest]) -> bool {
-    plugins.iter().any(|plugin| {
-        plugin.enabled
-            && !matches!(plugin.status.as_str(), "disabled" | "unavailable" | "error")
-            && plugin
-                .contributes
-                .get("libraryExtension")
-                .and_then(|extension| extension.get("libraryKind"))
-                .and_then(Value::as_str)
-                == Some("asmr")
-    })
-}
-
-/// 压缩包视图改成目录列表。其它 view 仍走原来的文本。
-pub(super) fn is_archive(view_id: &str) -> bool {
-    view_id == ARCHIVE_VIEW
-}
 
 /// 模型视图在画面上补扩展名，旋转和缩放按钮不在这里。
 pub(super) fn is_model(view_id: &str) -> bool {
     view_id == MODEL_VIEW
 }
 
-/// Office 和 PDF 走同一条预览工具条。压缩包和模型没有这条。
+/// Office 和 PDF 走同一条预览工具条。模型没有这条。
 pub(super) fn is_office_pdf(view_id: &str) -> bool {
     view_id == PDF_VIEW || view_id == OFFICE_VIEW
 }
@@ -235,119 +163,167 @@ pub(crate) fn label_tag_in(
         .into_any()
 }
 
-/// 预览右侧事实卡的四行：类型、大小、硬链接（空时不占位）和修改时间。
+/// 预览右侧的文件信息：尺寸和硬链接没有时不占行。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct FactsView {
+    pub(super) dimensions: String,
     pub(super) extension: String,
     pub(super) size: String,
     pub(super) hardlink: String,
     pub(super) modified: String,
+    /// 插件写的格式，写了就不列扩展名。
+    format: String,
+    /// 设计稿画面有多大、什么颜色，写在大小前面单独一行。
+    picture: String,
+    /// 动图有几帧、每帧多久、放几遍。
+    motion: String,
 }
 
+/// 没有扩展名、不知道大小、没记修改时间时的占位。
+const NO_EXTENSION: &str = "文件";
+const UNKNOWN_SIZE: &str = "未知";
+const UNRECORDED: &str = "未记录";
+
 impl FactsView {
-    /// 从文件事实取四行的文字。
+    /// 正在预览的这一条。尺寸优先用列表里记下的，没有时用解出来的图片宽高。
+    pub(super) fn project(model: &ShellViewModel) -> Self {
+        let recorded = model.inspect.open_path().and_then(|path| {
+            let row = super::inspect_view::list_fact_row(model, path)?;
+            let side = |key: &str| row.metadata.get(key)?.as_u64().filter(|side| *side > 0);
+            Some((side("width")?, side("height")?))
+        });
+        let natural = super::image_view::natural(model)
+            .map(|(width, height)| (u64::from(width), u64::from(height)));
+        let mut facts = Self::of(&model.inspect.facts);
+        // 一族字体看的是整族，写总共多大。
+        if let Some((count, total)) = super::font_page::family_size(model) {
+            let total = format_original_size(Some(total as f64));
+            facts.size = format!("{count} 个文件，共 {total}");
+        }
+        // 打开着的 3D 模型写「glTF 2.0，18.4 MB」，格式比扩展名说得清楚。
+        if let Some(format) = super::model_page::format(model) {
+            facts.format = format;
+        }
+        // 打开着的设计稿：「3000 × 4110，CMYK，300 dpi」一行，「PSD，184 MB」一行。
+        if let Some((picture, format)) = super::design_page::facts(model) {
+            facts.picture = picture;
+            facts.dimensions.clear();
+            // 格式已经写在上一行时，第二行只剩大小。
+            if format.is_empty() {
+                facts.extension = NO_EXTENSION.into();
+            }
+            facts.format = format;
+            return facts;
+        }
+        Self {
+            dimensions: recorded
+                .or(natural)
+                .map(|(width, height)| format!("{width} × {height}"))
+                .unwrap_or_default(),
+            motion: super::motion::words(model).unwrap_or_default(),
+            ..facts
+        }
+    }
+
+    /// 动图停住以后怎么看。
+    fn hint(&self) -> String {
+        if self.motion.is_empty() {
+            String::new()
+        } else {
+            "停住以后按左右键一帧一帧看".into()
+        }
+    }
+
+    /// 「1600 × 2000，2.3 MB，PNG」。没有大小、没有扩展名的不写。
+    fn summary(&self) -> String {
+        if !self.format.is_empty() {
+            return format!("{}，{}", self.format, self.size);
+        }
+        let size = if self.size == UNKNOWN_SIZE {
+            ""
+        } else {
+            &self.size
+        };
+        let kind = if self.extension == NO_EXTENSION {
+            String::new()
+        } else {
+            self.extension.to_uppercase()
+        };
+        [self.dimensions.as_str(), size, &kind]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("，")
+    }
+
+    /// 「2026/10/8 12:00 修改」。
+    fn dates(&self) -> String {
+        if self.modified == UNRECORDED {
+            return String::new();
+        }
+        format!("{} 修改", self.modified)
+    }
+
+    /// 从文件事实取文字。
     pub(super) fn of(facts: &FileFacts) -> Self {
         Self {
             extension: if facts.extension.trim().is_empty() {
-                "文件".to_string()
+                NO_EXTENSION.to_string()
             } else {
                 facts.extension.clone()
             },
             size: if facts.size_label.trim().is_empty() {
-                "未知".to_string()
+                UNKNOWN_SIZE.to_string()
             } else {
                 facts.size_label.clone()
             },
             hardlink: hardlink_label(facts.hardlink_state.as_deref()).to_string(),
-            modified: super::files::local_time::format_or(&facts.modified_at, "未记录"),
+            modified: super::files::local_time::format_or(&facts.modified_at, UNRECORDED),
+            ..Self::default()
         }
     }
 }
 
-/// 预览右侧的类型、大小、硬链接和修改时间。标签在上，数值在下，数值按字段绑定。
-/// 统计没有「文件」标题，页数在翻页控件里，尺寸只留在标签组后面。
+/// 预览右侧的文件事实，和文件详情一样写成几行弱化的字：尺寸大小格式一行，修改时间和硬链接各一行。
+/// 没记下来的不写。
 pub(super) fn fact_column(facts: Signal<FactsView>) -> AnyView {
-    let read = move |pick: fn(&FactsView) -> String| move || facts.with(|view| pick(view));
     widget(
-        files_style::column(SpacingStep::Xl)
+        files_style::column(SpacingStep::Xxs)
             .width(LengthSpec::Fill)
             .min_width(LengthSpec::Px(0.0)),
     )
     .children((
-        stacked_value(
-            "类型",
-            read(|view| view.extension.clone()),
-            "inspect-stat-type",
-            false,
-            || true,
-        ),
-        stacked_value(
-            "大小",
-            read(|view| view.size.clone()),
-            "inspect-stat-size",
-            true,
-            || true,
-        ),
-        stacked_value(
-            "硬链接",
-            read(|view| view.hardlink.clone()),
-            "inspect-stat-hardlink",
-            true,
-            move || facts.with(|view| !view.hardlink.is_empty()),
-        ),
-        stacked_value(
-            "修改时间",
-            read(|view| view.modified.clone()),
-            "inspect-stat-modified",
-            true,
-            || true,
-        ),
+        fact_line(facts, "inspect-stat-picture", |view| view.picture.clone()),
+        fact_line(facts, "inspect-stat-motion", |view| view.motion.clone()),
+        fact_line(facts, "inspect-stat-facts", FactsView::summary),
+        fact_line(facts, "inspect-stat-modified", FactsView::dates),
+        fact_line(facts, "inspect-stat-hardlink", |view| view.hardlink.clone()),
     ))
     .key("inspect-file-facts")
     .into_any()
 }
 
-/// 一行统计：标签在上（11px 粗体弱色、字距 0.4），数值在下（14px 正文色，长值随处折行），
-/// 两者间距 `Sm`。`divided` 时行顶一条 border-soft 发丝线，线下留 `Xl`；`shown` 为假时不占位。
-fn stacked_value(
-    label: &str,
-    value: impl Fn() -> String + Send + Clone + 'static,
-    key: &str,
-    divided: bool,
-    shown: impl Fn() -> bool + Send + 'static,
+/// 动图底下的一句提示，不是动图时不占位。
+pub(super) fn motion_hint(facts: Signal<FactsView>) -> AnyView {
+    fact_line(facts, "inspect-motion-hint", FactsView::hint)
+}
+
+/// 一行事实。空的不占位，长的随处折行。
+fn fact_line(
+    facts: Signal<FactsView>,
+    key: &'static str,
+    pick: fn(&FactsView) -> String,
 ) -> AnyView {
-    let key = key.to_string();
-    let mut column = files_style::column(SpacingStep::Sm)
-        .width(LengthSpec::Fill)
-        .min_width(LengthSpec::Px(0.0));
-    if divided {
-        column = files_style::top_rule(column, SpacingStep::Xl);
-    }
-    // 标签和眉题同一套：11px 粗体弱色、字距 0.4、1.55 倍行高。
-    let name = files_style::row_label(label);
-    let mut text = Text::new(untrack(&value))
-        .color(SemanticColorRole::Text)
-        .role(nana_ui_core::TypeRole::Section);
-    {
-        let layout = std::sync::Arc::make_mut(&mut text.style.layout);
-        crate::theme_map::tiers::line_ratio(
-            layout,
-            nana_ui_core::TypeRole::Section,
-            files_style::LINE_BODY,
-        );
-        layout.min_width = Some(LengthSpec::Px(0.0));
-        layout.text_ext.overflow_wrap = Some(nana_ui_core::OverflowWrapSpec::Anywhere);
-    }
-    widget(column)
-        .visible(shown)
-        .key(key.clone())
-        .children((
-            widget(name).key(format!("{key}-label")),
-            widget(text)
-                .prop::<String, fields::text::value>(value)
-                .key(format!("{key}-value")),
-        ))
-        .into_any()
+    widget(files_style::wrapping(files_style::text(
+        "",
+        13.0,
+        TextWeight::Regular,
+        SemanticColorRole::Muted,
+        13.0 * files_style::LINE_BODY,
+    )))
+    .prop::<String, HiddenWhenEmpty<fields::text::value>>(move || facts.with(pick))
+    .key(key)
+    .into_any()
 }
 
 /// 1024 以下写 B，其余换成 KB、MB、GB、TB，10 以上取整、以下留一位小数。无效数字记日志并写「未记录」。
@@ -382,66 +358,6 @@ fn plain_number(value: f64) -> String {
         format!("{value:.0}")
     } else {
         value.to_string()
-    }
-}
-
-/// 文件列表上一行的 ASMR 摘要：RJ 号（没有时是作品 ID）、作品名（没有时是标题）、
-/// 收听状态、进度、有歌词状态时「歌词」，用「 · 」连起来。不是 ASMR 条目时是空串；扩展插件开没开由调用方看。
-///
-/// 标题和文件名一样时不算作品名：后端给每个素材种下的 `title` 就是文件名，卡片上已经有了，不再重复一遍。
-pub(super) fn file_summary(row: &super::files::FileRow) -> String {
-    if row.kind == "directory" || !super::inspect_shortcuts::matches_entry("asmr", &row.metadata) {
-        return String::new();
-    }
-    let text = |key: &str| match row.metadata.get(key) {
-        Some(Value::String(text)) => text.trim().to_string(),
-        Some(Value::Number(number)) => number.to_string(),
-        Some(Value::Bool(flag)) => flag.to_string(),
-        _ => String::new(),
-    };
-    let first = |keys: &[&str]| {
-        keys.iter()
-            .map(|key| text(key))
-            .find(|value| !value.is_empty())
-            .unwrap_or_default()
-    };
-    let title = Some(text("title"))
-        .filter(|title| *title != row.name)
-        .unwrap_or_default();
-    let work = Some(text("workTitle"))
-        .filter(|work| !work.is_empty())
-        .unwrap_or(title);
-    // 进度表里有这一条时用它，没有时用旧的收听字段。
-    let progress = first(&["progressPercent", "listeningProgress"])
-        .parse::<f64>()
-        .ok()
-        .filter(|progress| progress.is_finite())
-        .map(|progress| format!("{}%", progress.round()));
-    let lyric = if text("lyricStatus").is_empty() {
-        String::new()
-    } else {
-        "歌词".to_string()
-    };
-    [
-        first(&["rjCode", "workId"]),
-        work,
-        listening_label(&super::playback_progress::listening_status(&row.metadata)),
-        progress.unwrap_or_default(),
-        lyric,
-    ]
-    .into_iter()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join(" · ")
-}
-
-/// 收听状态的标签：认得的三种翻成中文，别的原样。
-pub(super) fn listening_label(status: &str) -> String {
-    match status {
-        "unlistened" => "未收听".into(),
-        "listening" => "收听中".into(),
-        "listened" => "已听完".into(),
-        other => other.into(),
     }
 }
 

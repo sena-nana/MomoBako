@@ -145,13 +145,12 @@ pub fn filtered_plugins<'a>(
 
 /// 只占了清单、没有任何实现的内置插件，启用了也什么都不会发生。清单上看不出来（库类型插件也是
 /// 「仅清单」，但它们由壳层自己实现），所以按编号列；其中哪一个有了实现，就从这里拿掉。
-const RESERVED_PLUGINS: [&str; 6] = [
+const RESERVED_PLUGINS: [&str; 5] = [
     "momobako.cloud-drive",
     "momobako.webdav",
     "momobako.vector-index",
     "momobako.metadata-provider",
     "momobako.service.network-search",
-    "momobako.service.provider.tmdb",
 ];
 /// 预留插件单独成组，排在最后。
 const RESERVED_GROUP: &str = "reserved";

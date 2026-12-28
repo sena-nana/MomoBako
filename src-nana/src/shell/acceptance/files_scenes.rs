@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::backend::services::repository::{
-    AssetDetail, AssetSummary, FileBrowserSnapshot, MetadataEntry, RepositoryStructureCacheState,
-    RevisionEntry,
+    AssetDetail, AssetGroup, AssetSummary, FileBrowserSnapshot, MetadataEntry,
+    RepositoryStructureCacheState, RevisionEntry,
 };
 
 use super::super::admin::AdminMessage;
@@ -26,9 +26,10 @@ use super::super::{
     InspectEffect, ShellMessage, ShellPage, ShellViewModel, ShortcutId, SidebarEffect,
     SidebarMessage, SidebarSmartFolder, WorkspacePanel,
 };
+use super::Scene;
 use super::base_scene::{Base, NOW, REPO_ID, REPO_PATH, dir, file, settle, tagged_file};
 
-mod organize_scenes;
+pub(super) mod organize_scenes;
 
 /// 右键菜单的落点。
 const MENU_POINT: (f32, f32) = (400.0, 470.0);
@@ -43,40 +44,39 @@ const SERVER_COMMENT: &str = "封面定稿，沿用冷色版本。";
 pub(super) const PAGE_PDF: &[u8] = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 14 >>\nstream\n(MomoBako) Tj\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
 
 /// 本面板的离屏对照场景。
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    let mut scenes = vec![
-        ("live-files", live_files_scene()),
-        ("live-files-selected", selected_scene("notes/page.pdf")),
-        ("files-selected-metadata", metadata_scene()),
-        ("files-history", history_scene()),
-        ("files-selected-folder", selected_scene("assets")),
-        ("live-menu", live_menu_scene()),
-        ("copy-dialog", copy_dialog_scene()),
-        ("rename-dialog", rename_dialog_scene()),
-        ("import-folder-dialog", import_folder_dialog_scene()),
-        ("import-zip-dialog", import_zip_dialog_scene()),
-        ("import-eagle-dialog", import_eagle_dialog_scene()),
-        ("import-eagle-move-dialog", import_eagle_move_dialog_scene()),
-        ("hardlink-dialog", hardlink_dialog_scene()),
-        ("export-dialog", export_dialog_scene()),
-        ("files-list-mode", mode_scene(DisplayMode::List)),
-        ("files-list-music", music_list_scene()),
-        ("files-adaptive", mode_scene(DisplayMode::Adaptive)),
-        ("files-masonry", mode_scene(DisplayMode::Masonry)),
-        ("file-operation-progress", file_operation_progress_scene()),
-        ("files-multi-select", multi_select_scene()),
-        ("rename-batch-dialog", rename_batch_scene()),
-        ("trash", trash_scene()),
-        ("uncategorized", category_scene(ShortcutId::Uncategorized)),
-        ("untagged", category_scene(ShortcutId::Untagged)),
-        ("recent", category_scene(ShortcutId::Recent)),
-        ("smart-folder", smart_folder_scene()),
-        ("assets-directory", assets_directory_scene()),
-        ("covers-directory", covers_directory_scene()),
-    ];
-    scenes.extend(organize_scenes::models());
-    scenes
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("live-files", live_files_scene),
+    ("live-files-selected", || selected_scene("notes/page.pdf")),
+    ("files-selected-metadata", metadata_scene),
+    ("files-history", history_scene),
+    ("files-selected-folder", || selected_scene("assets")),
+    ("live-menu", live_menu_scene),
+    ("copy-dialog", copy_dialog_scene),
+    ("rename-dialog", rename_dialog_scene),
+    ("import-folder-dialog", import_folder_dialog_scene),
+    ("import-zip-dialog", import_zip_dialog_scene),
+    ("import-eagle-dialog", import_eagle_dialog_scene),
+    ("import-eagle-move-dialog", import_eagle_move_dialog_scene),
+    ("hardlink-dialog", hardlink_dialog_scene),
+    ("files-list-mode", || mode_scene(DisplayMode::List)),
+    ("files-list-music", music_list_scene),
+    ("files-adaptive", || mode_scene(DisplayMode::Adaptive)),
+    ("files-masonry", || mode_scene(DisplayMode::Masonry)),
+    ("files-mixed", mixed_scene),
+    ("file-operation-progress", file_operation_progress_scene),
+    ("files-multi-select", multi_select_scene),
+    ("files-manual-group", manual_group_scene),
+    ("rename-batch-dialog", rename_batch_scene),
+    ("trash", trash_scene),
+    ("uncategorized", || {
+        category_scene(ShortcutId::Uncategorized)
+    }),
+    ("untagged", || category_scene(ShortcutId::Untagged)),
+    ("recent", || category_scene(ShortcutId::Recent)),
+    ("smart-folder", smart_folder_scene),
+    ("assets-directory", assets_directory_scene),
+    ("covers-directory", covers_directory_scene),
+];
 
 /// 共用底子的文件页：网格、根目录、没有选择。
 fn files_base_scene() -> ShellViewModel {
@@ -239,7 +239,7 @@ fn copy_dialog_scene() -> ShellViewModel {
     model
 }
 
-/// `rename-dialog`：单击选中夹具里的 cover.png，再打开「重命名文件」。
+/// `rename-dialog`：单击选中夹具里的 cover.png，再打开「改名」。
 ///
 /// 输入框停在这一条原来的名字，不提交，目录里的文件还叫 cover.png。夹具没有这条，或单击后没有
 /// 正好选中它，就不打开对话框。
@@ -388,16 +388,50 @@ fn hardlink_dialog_scene() -> ShellViewModel {
     model
 }
 
-/// 导出对话框本身。首页没有入口，场景直接挂导出对话框。
-fn export_dialog_scene() -> ShellViewModel {
-    let mut model = files_base_scene();
-    model.files.present_export();
-    model
-}
-
 fn mode_scene(mode: DisplayMode) -> ShellViewModel {
     let mut model = files_base_scene();
     model.files.display_mode = mode;
+    model
+}
+
+/// 图片、音频、视频和文档混在一起的瀑布流：图上叠着播放按钮、时长和「动图」。
+fn mixed_scene() -> ShellViewModel {
+    let entry = |path: &str, kind: &str, metadata: &[(&str, serde_json::Value)]| {
+        let metadata = metadata
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.clone()))
+            .collect();
+        let mut entry = tagged_file(path, 2_400_000, &[], metadata);
+        entry.asset_kind = Some(kind.into());
+        entry
+    };
+    let mut base = Base::default();
+    base.entries = vec![
+        entry(
+            "海边.png",
+            "image",
+            &[
+                ("rating", 3.into()),
+                ("width", 900.into()),
+                ("height", 1200.into()),
+            ],
+        ),
+        entry("夜航.mp3", "audio", &[("durationMs", 245_000.into())]),
+        entry("片段.mp4", "video", &[("durationMs", 83_000.into())]),
+        entry(
+            "海边延时.gif",
+            "image",
+            &[
+                ("width", 480.into()),
+                ("height", 360.into()),
+                ("frameCount", 36.into()),
+                ("durationMs", 2_880.into()),
+            ],
+        ),
+        entry("说明.pdf", "document", &[]),
+    ];
+    let mut model = base.model();
+    model.files.display_mode = DisplayMode::Masonry;
     model
 }
 
@@ -447,7 +481,6 @@ fn file_operation_progress_scene() -> ShellViewModel {
         trash: false,
         smart_folder: false,
         backend_kind: "filesystem".into(),
-        repo_root: REPO_PATH.into(),
         hover_folder: None,
         over_browser: true,
     }));
@@ -494,6 +527,37 @@ fn multi_select_scene() -> ShellViewModel {
     );
     model.input.modifiers = HeldModifiers::default();
     note_selection(&mut model, "clip-03.png");
+    model
+}
+
+/// 图片和文档手动合成了一组，折成一张卡片，选中它。
+fn manual_group_scene() -> ShellViewModel {
+    let mut base = Base::default();
+    let names = ["人物参考.png", "植物速写.png", "采访笔记.txt"];
+    base.entries
+        .extend(names.iter().enumerate().map(|(index, name)| {
+            let group = json!({ "id": "g1", "title": "夏日企划" });
+            let mut entry = tagged_file(
+                name,
+                1024,
+                &["参考"],
+                BTreeMap::from([("manualGroup".into(), group)]),
+            );
+            entry.asset_group = Some(AssetGroup {
+                noun: None,
+                key: "g1".into(),
+                label: "组".into(),
+                title: "夏日企划".into(),
+                subtitle: None,
+                count: names.len(),
+                position: index + 1,
+                unit: None,
+                missing: Vec::new(),
+            });
+            entry
+        }));
+    let mut model = base.model();
+    click_entry(&mut model, names[0], HeldModifiers::default());
     model
 }
 
@@ -564,7 +628,7 @@ fn select_entry(model: &mut ShellViewModel, path: &str) {
 }
 
 /// 文件选中后读到的素材详情：摘要和元数据。
-fn note_selection(model: &mut ShellViewModel, path: &str) {
+pub(super) fn note_selection(model: &mut ShellViewModel, path: &str) {
     let Some(row) = model
         .files
         .rows
@@ -578,7 +642,10 @@ fn note_selection(model: &mut ShellViewModel, path: &str) {
     if row.kind == "directory" {
         return;
     }
-    model.files.note_selected_only(path);
+    // 刚单击过的已经记下了，详情只会读回来一次。
+    if model.files.click_load.as_deref() != Some(path) {
+        model.files.note_selected_only(path);
+    }
     model.inspect.begin_selection(path);
     let detail = asset_detail(&row);
     model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail)));
@@ -595,6 +662,8 @@ pub(in crate::shell) fn asset_detail(row: &FileRow) -> AssetDetail {
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: row.asset_id.clone().unwrap_or_default(),
             repo_id: REPO_ID.into(),
@@ -718,9 +787,7 @@ fn open_loaded_smart_folder(model: &mut ShellViewModel, folder: SidebarSmartFold
 
 /// `assets-directory`：侧栏打开夹具目录树里的 assets，再交回这一层真实存在的子项。
 ///
-/// 页头眉题是「当前目录」，面包屑是「根目录」加上路径段。
-/// 没有选中、又不是回收站或分类视图时，右侧是目录摘要：目录名、路径、直属文件、直属子文件夹、
-/// 当前视图总条目。列表没有条目时不另写一句空文案，两组卡片都不出现。
+/// 标题是这一层的名字，下面写有几项。没有选中时右侧没有详情。
 /// 子项只从夹具目录树和根目录条目里取。
 fn assets_directory_scene() -> ShellViewModel {
     let base = Base::default();
@@ -743,9 +810,7 @@ fn assets_directory_scene() -> ShellViewModel {
 /// `covers-directory`：从夹具目录树进入 assets/covers，只画这一层真实存在的子项。
 ///
 /// 夹具树里 covers 没有子文件夹，根目录条目也没有路径正好落在这一层的文件，所以列表是空的。
-/// 普通目录没有条目时不另写空文案，两组卡片都不出现；没有选中、
-/// 又不是回收站或分类视图时，右侧仍是目录摘要（目录名、路径、直属计数）。面包屑是「根目录」
-/// 加上 assets、covers。侧栏停在 covers。
+/// 标题是 covers，句子里带着上级 assets。侧栏停在 covers。
 fn covers_directory_scene() -> ShellViewModel {
     let base = Base::default();
     let entries = fixture_directory_entries(&base, "assets/covers");

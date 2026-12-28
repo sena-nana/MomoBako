@@ -1,35 +1,32 @@
 <!doctype html>
-<html>
+<html lang="zh-CN">
   <head>
     <meta charset="utf-8">
     <title>MomoBako</title>
     <link rel="stylesheet" href="styles.css">
   </head>
   <body>
-    <main>
+    <form id="pairing" hidden>
       <label>
-        Base URL
-        <input id="baseUrl" placeholder="http://127.0.0.1:12345/external/v1">
+        连上 MomoBako
+        <span class="line">
+          <input id="code" placeholder="贴上 momo- 开头的码" autocomplete="off" spellcheck="false">
+          <button>连接</button>
+        </span>
+      </label>
+      <p>在 MomoBako 的「设置 → 连着的程序」里点「连一个新的」，复制那串码。</p>
+    </form>
+    <main id="connected" hidden>
+      <label>
+        收进
+        <select id="repositories"></select>
       </label>
       <label>
-        Token
-        <input id="token" type="password">
+        文件夹
+        <input id="parentPath" placeholder="留空就放在最上层" spellcheck="false">
       </label>
-      <label>
-        Repository ID
-        <input id="repoId">
-      </label>
-      <label>
-        Parent Path
-        <input id="parentPath" placeholder="">
-      </label>
-      <div class="actions">
-        <button id="save">Save</button>
-        <button id="loadRepos">Load Repositories</button>
-      </div>
-      <select id="repositories"></select>
-      <p id="status"></p>
     </main>
-    <script src="popup.js"></script>
+    <p id="status" role="status"></p>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>

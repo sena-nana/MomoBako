@@ -5,7 +5,8 @@
 //! 归约结束时由壳层交给槽位（`repo_operation.rs`）。换仓库时清掉上一个仓库的文件表面也在这里。
 
 use super::super::repo_operation::{OperationPatch, OperationStart};
-use super::{FileContext, FileDialog, FilesState};
+use super::{FileContext, FileDialog, FilesEffect, FilesState};
+use crate::backend::services::repository::OperationRequest;
 
 /// 文件变更在任务弹层里的进度行：开始时的种类、阶段和百分比，以及协议完成以后那一步。
 #[derive(Clone, Debug, PartialEq)]
@@ -28,12 +29,6 @@ impl FileOperation {
             start: OperationStart::new(label, detail, value),
             refresh_value,
         }
-    }
-
-    /// 从文件夹导入，对话框和拖入都是。
-    pub(in crate::shell) fn import() -> Self {
-        Self::step("导入文件", "导入文件到当前资源库", 24.0, Some(84.0))
-            .runs(&[crate::backend::services::mutsuki_runner::PROTOCOL_ENTRY_IMPORT])
     }
 
     /// 这次变更在后台跑的任务协议：任务弹层不再把这些任务单列一行（`OperationStart::runs`）。
@@ -122,6 +117,30 @@ impl FilesState {
         self.operation.finish();
     }
 
+    /// 交出一次撤销或重做，有结果以前锁住别的变更。它在任务弹层里自己有一行，不另占进度。
+    pub(in crate::shell) fn apply_operation(
+        &mut self,
+        request: OperationRequest,
+        moves_files: bool,
+    ) {
+        self.begin(None);
+        self.effects.push(FilesEffect::ApplyOperation {
+            request,
+            moves_files,
+        });
+    }
+
+    /// 撤销或重做有结果了：解锁，换了位置的行和选择跟到新路径。
+    pub(in crate::shell) fn finish_operation(
+        &mut self,
+        succeeded: bool,
+        moved: &[(String, String)],
+    ) {
+        self.mutating = false;
+        self.settle_mutation(succeeded);
+        self.move_renamed(moved);
+    }
+
     /// 变更的结果到了：只收尾变更自己的进度行，在读的目录留给读目录收尾。
     pub(super) fn settle_mutation(&mut self, succeeded: bool) {
         if matches!(self.operation_kind, Some(FilesOperation::Mutation { .. })) {
@@ -144,7 +163,7 @@ impl FilesState {
     }
 
     /// 一个仓库的变更有结果了。返回途中有没有切走过：切走过的，提交时的选择和目录都不作数了。
-    pub(super) fn end_left_running(&mut self, repo_id: &str) -> bool {
+    pub(in crate::shell) fn end_left_running(&mut self, repo_id: &str) -> bool {
         self.left_running.remove(repo_id)
     }
 
@@ -168,6 +187,7 @@ impl FilesState {
         self.rows_stale = false;
         self.error.clear();
         self.selected.clear();
+        self.drop_waiting_group();
         self.batch = Default::default();
         self.rename_batch = Default::default();
         self.reset_organize();
@@ -197,7 +217,6 @@ impl FilesState {
         self.skipped_hardlinks.clear();
         self.forget_hardlink_reads();
         self.tag_draft.clear();
-        self.tags_open = None;
         self.detail_asset_id.clear();
         self.detail_metadata.clear();
         if self.operation_kind.take().is_some() {

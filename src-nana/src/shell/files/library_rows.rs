@@ -55,6 +55,7 @@ impl FilesState {
     /// 换上视图读回来的行，或者接在后面。已经能画的缩略图接着用。
     pub(in crate::shell) fn replace_library_rows(&mut self, mut rows: Vec<FileRow>, append: bool) {
         self.carry_thumbnails(&mut rows);
+        self.follow_moved(&rows);
         if append {
             self.category_rows.append(&mut rows);
         } else {

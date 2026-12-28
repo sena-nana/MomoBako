@@ -12,10 +12,18 @@ sha256 = "sha256:build"
 [provides]
 protocols = [
   { protocol_id = "momobako.metadata.candidates.batch", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.metadata.defaults.batch", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.archive.list", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.archive.extract", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.archive.cancel", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
 ]
-protocol_classes = { "momobako.metadata.candidates.batch" = "effect" }
+protocol_classes = { "momobako.metadata.candidates.batch" = "effect", "momobako.metadata.defaults.batch" = "effect", "momobako.archive.list" = "effect", "momobako.archive.extract" = "effect", "momobako.archive.cancel" = "effect" }
 handler_bindings = [
   { binding_id = "binding:momobako.parser.archive:momobako.metadata.candidates.batch", plugin_id = "momobako.parser.archive", protocol_id = "momobako.metadata.candidates.batch", target_protocol_id = "momobako.metadata.candidates.batch", target_runner_hint = "momobako.parser.archive.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.parser.archive:momobako.metadata.defaults.batch", plugin_id = "momobako.parser.archive", protocol_id = "momobako.metadata.defaults.batch", target_protocol_id = "momobako.metadata.defaults.batch", target_runner_hint = "momobako.parser.archive.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.parser.archive:momobako.archive.list", plugin_id = "momobako.parser.archive", protocol_id = "momobako.archive.list", target_protocol_id = "momobako.archive.list", target_runner_hint = "momobako.parser.archive.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.parser.archive:momobako.archive.extract", plugin_id = "momobako.parser.archive", protocol_id = "momobako.archive.extract", target_protocol_id = "momobako.archive.extract", target_runner_hint = "momobako.parser.archive.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.parser.archive:momobako.archive.cancel", plugin_id = "momobako.parser.archive", protocol_id = "momobako.archive.cancel", target_protocol_id = "momobako.archive.cancel", target_runner_hint = "momobako.parser.archive.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
 ]
 resource_schemas = []
 resource_providers = []
@@ -44,7 +52,7 @@ workflows = []
 runner_id = "momobako.parser.archive.runner"
 plugin_id = "momobako.parser.archive"
 plugin_generation = 1
-accepted_protocol_ids = ["momobako.metadata.candidates.batch"]
+accepted_protocol_ids = ["momobako.metadata.candidates.batch", "momobako.metadata.defaults.batch", "momobako.archive.list", "momobako.archive.extract", "momobako.archive.cancel"]
 purity = "effectful"
 execution_class = "io"
 invocation_mode = "sync_exclusive"

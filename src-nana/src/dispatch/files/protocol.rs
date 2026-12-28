@@ -1,15 +1,10 @@
-//! Mutsuki 协议、硬链接和资源库导出副作用。
-
-use nana_ui::RuntimeProgramContext;
+//! Mutsuki 协议和硬链接副作用。
 
 use crate::MomoBakoApplication;
-use crate::backend::services::mutsuki_runner::RepositoryExport;
 use crate::backend::services::repository::{
-    FileBrowserSnapshot, HardlinkConfirmRequest, RepositoryArchiveExportOptions,
-    RepositoryExportRequest, RepositoryExportResponse, RepositoryGitExportOptions,
-    TrashMutationRequest,
+    FileBrowserSnapshot, HardlinkConfirmRequest, TrashMutationRequest,
 };
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::{FilesMessage, HardlinkPrompt, ProtocolFolderTree, ShellMessage};
 
 use super::{files_message, snapshot_message};
@@ -18,7 +13,7 @@ use super::{files_message, snapshot_message};
 /// 成功后再读硬链接候选）。`sidebar_tree` 为真时从结果的目录快照取出文件夹树，没有树就不编。
 pub(super) fn dispatch_protocol(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     what: &str,
     hardlinks: bool,
@@ -37,7 +32,7 @@ pub(super) fn dispatch_protocol(
 
 pub(super) fn dispatch_trash(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     action: String,
     paths: Vec<String>,
@@ -95,7 +90,7 @@ pub(super) enum HardlinkRead {
 /// 拉取硬链接候选，结果按 `read` 交回，带着请求时候选列表的版本 `epoch`。
 pub(super) fn dispatch_hardlinks(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     read: HardlinkRead,
     epoch: u64,
@@ -143,7 +138,7 @@ fn hardlinks_message(
 
 pub(super) fn dispatch_confirm_hardlink(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     candidate_id: String,
 ) {
@@ -179,11 +174,12 @@ pub(super) fn dispatch_confirm_hardlink(
 /// 把整页换成错误页。
 pub(super) fn dispatch_asset(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     asset_id: String,
+    ask: u64,
 ) {
-    let failed = |error| files_message(FilesMessage::NoteError(error));
+    let failed = move |error| ShellMessage::AssetDetailUnsent { ask, error };
     spawn_service(
         app.services.as_ref(),
         context,
@@ -191,7 +187,10 @@ pub(super) fn dispatch_asset(
         failed,
         |services| {
             let query = services.repository_query.clone();
-            move || ShellMessage::AssetDetailLoaded(query.get_asset_detail(repo_id, asset_id))
+            move || ShellMessage::AssetDetailRead {
+                ask,
+                result: query.get_asset_detail(repo_id, asset_id),
+            }
         },
     );
 }
@@ -230,86 +229,4 @@ pub(crate) fn protocol_folder_tree(snapshot: &FileBrowserSnapshot) -> Option<Pro
         trash: snapshot.special_location.as_deref() == Some("trash"),
         nodes,
     })
-}
-
-/// 用对话框里的格式、路径和压缩选项组压缩包导出请求。
-pub(super) fn archive_export(
-    repo_id: String,
-    format: String,
-    output_path: String,
-    compression: String,
-    encrypt: bool,
-    password: String,
-) -> RepositoryExportRequest {
-    let password = password.trim().to_string();
-    RepositoryExportRequest {
-        repo_id,
-        target: "archive".into(),
-        archive: Some(RepositoryArchiveExportOptions {
-            format,
-            output_path,
-            compression,
-            encrypt,
-            password: (!password.is_empty()).then_some(password),
-        }),
-        git: None,
-    }
-}
-
-/// 用对话框里的远端、分支和提交说明组 Git 导出请求。空白字段省略。
-pub(super) fn git_export(
-    repo_id: String,
-    remote: String,
-    branch: String,
-    message: String,
-) -> RepositoryExportRequest {
-    RepositoryExportRequest {
-        repo_id,
-        target: "git".into(),
-        archive: None,
-        git: Some(RepositoryGitExportOptions {
-            remote: filled(remote),
-            branch: filled(branch),
-            message: filled(message),
-        }),
-    }
-}
-
-fn filled(value: String) -> Option<String> {
-    let value = value.trim().to_string();
-    (!value.is_empty()).then_some(value)
-}
-
-/// 调用 `momobako.repository.export`。成功把宿主 message 写回对话框，失败写真实错误。
-pub(super) fn dispatch_export(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    request: RepositoryExportRequest,
-) {
-    let failed = |error| files_message(FilesMessage::ExportFinished(Err(error)));
-    spawn_service(
-        app.services.as_ref(),
-        context,
-        "资源库导出",
-        failed,
-        |services| {
-            let tasks = services.tasks.clone();
-            move || {
-                let result = tasks
-                    .run::<RepositoryExport>(request)
-                    .map(|output| export_notice(&output.result));
-                files_message(FilesMessage::ExportFinished(result))
-            }
-        },
-    );
-}
-
-/// 导出结果的说明。说明是空的时记日志，写「导出已返回，但没有结果说明。」，不编造成功。
-fn export_notice(response: &RepositoryExportResponse) -> String {
-    let message = response.message.trim();
-    if message.is_empty() {
-        eprintln!("Nana 导出返回没有说明：{response:?}");
-        return "导出已返回，但没有结果说明。".into();
-    }
-    message.to_string()
 }

@@ -3,11 +3,35 @@
 use super::*;
 use crate::services::repository::progress::{overlay_progress_maps, related_metadata_keys};
 
+/// 用户改了元数据：写进去，记一条修订。值没变的来源也不变。
 pub(in super::super) fn update_metadata_for_asset_in_transaction(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     metadata: &BTreeMap<String, serde_json::Value>,
+    source: &str,
+) -> Result<(), rusqlite::Error> {
+    write_in_transaction(tx, repo_id, asset_id, metadata, None, source)
+}
+
+/// 收进来时带着的元数据：`origins` 里的字段记成是谁填的，别的都是用户的，插件先填过一样的也算用户的。
+pub(in super::super) fn write_metadata_for_asset_in_transaction(
+    tx: &Transaction<'_>,
+    repo_id: &LibraryKey,
+    asset_id: &str,
+    metadata: &BTreeMap<String, serde_json::Value>,
+    origins: &Origins,
+    source: &str,
+) -> Result<(), rusqlite::Error> {
+    write_in_transaction(tx, repo_id, asset_id, metadata, Some(origins), source)
+}
+
+fn write_in_transaction(
+    tx: &Transaction<'_>,
+    repo_id: &LibraryKey,
+    asset_id: &str,
+    metadata: &BTreeMap<String, serde_json::Value>,
+    origins: Option<&Origins>,
     source: &str,
 ) -> Result<(), rusqlite::Error> {
     let target_asset_ids = load_alias_member_asset_ids(tx, repo_id, asset_id)?;
@@ -19,72 +43,61 @@ pub(in super::super) fn update_metadata_for_asset_in_transaction(
     };
     let now = now_rfc3339();
     for target_asset_id in target_asset_ids {
-        let before_map = load_metadata_map_from_transaction(tx, &target_asset_id)?;
+        let before = MetadataState::load(tx, &target_asset_id)?;
         for (key, value) in metadata {
-            let value_type = infer_value_type(value);
-            tx.execute(
-                r#"
-                INSERT INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-                VALUES (?1, ?2, ?3, ?4, 1, ?5)
-                ON CONFLICT(asset_id, key)
-                DO UPDATE SET
-                  value_type = excluded.value_type,
-                  value_json = excluded.value_json,
-                  version = metadata.version + 1,
-                  updated_at = excluded.updated_at
-                "#,
-                params![target_asset_id, key, value_type, value.to_string(), now],
-            )?;
+            // 代表哪个文件夹要看文件在哪，不写给别名。
+            if key == whole_folder::FOLDER_LEVELS_KEY && target_asset_id != asset_id {
+                continue;
+            }
+            let Some(origins) = origins else {
+                asset_store::put_metadata(tx, &target_asset_id, key, value, &now)?;
+                continue;
+            };
+            let by = origins.get(key).map(String::as_str);
+            // 拿文件名顶上的标题不盖插件已经读出来的；用户起的名字照样盖。
+            let known = before
+                .origins
+                .get(key)
+                .filter(|_| by == Some(FILENAME_ORIGIN));
+            if known.is_some_and(|by| by != FILENAME_ORIGIN) {
+                continue;
+            }
+            asset_store::fill_metadata(tx, &target_asset_id, key, value, by, &now)?;
         }
         if sync_tags {
-            replace_asset_tags(tx, &target_asset_id, &synced_tags)?;
+            asset_store::replace_tags(tx, &target_asset_id, &synced_tags)?;
         }
-        let target_version: i64 = tx.query_row(
-            "SELECT version + 1 FROM assets WHERE repo_id = ?1 AND asset_id = ?2",
-            params![repo_id, target_asset_id],
-            |row| row.get(0),
-        )?;
-        tx.execute(
-            r#"
-            UPDATE assets
-            SET version = ?3, updated_at = ?4, modified_at = ?4
-            WHERE repo_id = ?1 AND asset_id = ?2
-            "#,
-            params![repo_id, target_asset_id, target_version, now],
-        )?;
-        let after_map = load_metadata_map_from_transaction(tx, &target_asset_id)?;
-        let revision_id = format!("rev-{}-{}", target_asset_id, target_version);
-        tx.execute(
-            r#"
-            INSERT INTO revisions (
-              revision_id, repo_id, asset_id, timestamp, operation, before_json, after_json, source
-            )
-            VALUES (?1, ?2, ?3, ?4, 'metadata.updated', ?5, ?6, ?7)
-            "#,
-            params![
-                revision_id,
-                repo_id,
-                target_asset_id,
-                now,
-                serde_json::to_string(&before_map).map_err(|error| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(error))
-                })?,
-                serde_json::to_string(&after_map).map_err(|error| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(error))
-                })?,
-                source
-            ],
-        )?;
-        save_revision_cursor(tx, repo_id, &target_asset_id, Some(&revision_id), None)?;
+        let version = asset_store::bump_asset_version(tx, &target_asset_id, &now)?;
+        let revision = NewRevision {
+            repo_id,
+            asset_id: &target_asset_id,
+            version,
+            at: &now,
+            operation: "metadata.updated",
+            source,
+        };
+        let after = MetadataState::load(tx, &target_asset_id)?;
+        record_revision(tx, &revision, before, after)?;
     }
     Ok(())
 }
 
 pub(in super::super) fn load_assets(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
+    only: Option<&[String]>,
 ) -> Result<Vec<AssetSummary>, rusqlite::Error> {
-    let mut stmt = connection.prepare(
+    let (among, only) = among("a.asset_id", only);
+    // 只读一部分时要按编号找；`+` 让 `repo_id` 不走索引，不然会把整个库翻一遍。
+    let (repo, order) = if among.is_empty() {
+        (
+            "a.repo_id",
+            "ORDER BY a.modified_at DESC, a.filename COLLATE NOCASE",
+        )
+    } else {
+        ("+a.repo_id", "")
+    };
+    let mut stmt = connection.prepare(&format!(
         r#"
         SELECT
           a.asset_id,
@@ -109,12 +122,13 @@ pub(in super::super) fn load_assets(
         FROM assets a
         LEFT JOIN hardlink_members hm ON hm.repo_id = a.repo_id AND hm.asset_id = a.asset_id
         LEFT JOIN metadata added ON added.asset_id = a.asset_id AND added.key = 'addedToLibraryAt'
-        WHERE a.repo_id = ?1 AND a.status != 'deleted'
-        ORDER BY a.modified_at DESC, a.filename COLLATE NOCASE
-        "#,
-    )?;
+        WHERE {repo} = ? AND a.status != 'deleted' {among}
+        {order}
+        "#
+    ))?;
 
-    let rows = stmt.query_map([repo_id], |row| {
+    let params = std::iter::once(repo_id.as_str()).chain(only.as_deref());
+    let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -139,14 +153,14 @@ pub(in super::super) fn load_assets(
     })?;
 
     let base_assets = rows.collect::<Result<Vec<_>, _>>()?;
-    let mut tags_by_asset = load_repository_tags(connection, repo_id)?;
+    let mut tags_by_asset = load_repository_tags(connection, repo_id, only.as_deref())?;
 
     base_assets
         .into_iter()
         .map(
             |(
                 asset_id,
-                repo_id,
+                _,
                 path,
                 filename,
                 extension,
@@ -168,9 +182,11 @@ pub(in super::super) fn load_assets(
                 let tags = tags_by_asset.remove(&asset_id).unwrap_or_default();
 
                 Ok(AssetSummary {
+                    work_folder: None,
+                    within_work: false,
                     added_to_library_at,
                     asset_id,
-                    repo_id,
+                    repo_id: repo_id.repo_id().to_string(),
                     path,
                     filename,
                     extension,
@@ -195,21 +211,37 @@ pub(in super::super) fn load_assets(
         .collect::<Result<Vec<_>, _>>()
 }
 
-/// 一次读出整个资源库的标签，列出全部素材时不用每个文件查一次。
+/// 只读这些素材时要接在 `WHERE` 后面的条件，和它的参数。编号整份当一个 JSON 参数传，不受参数个数限制。
+pub(in super::super) fn among(column: &str, only: Option<&[String]>) -> (String, Option<String>) {
+    match only {
+        Some(ids) => (
+            format!("AND {column} IN (SELECT value FROM json_each(?))"),
+            Some(serde_json::json!(ids).to_string()),
+        ),
+        None => (String::new(), None),
+    }
+}
+
+/// 一次读出整个资源库的标签（或只读 `only` 里那些素材的），列出全部素材时不用每个文件查一次。
 fn load_repository_tags(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
+    only: Option<&str>,
 ) -> Result<HashMap<String, Vec<String>>, rusqlite::Error> {
-    let mut statement = connection.prepare(
-        r#"
-        SELECT tags.asset_id, tags.tag
-        FROM tags
-        JOIN assets ON assets.asset_id = tags.asset_id
-        WHERE assets.repo_id = ?1
-        ORDER BY tags.normalized_tag COLLATE NOCASE
-        "#,
-    )?;
-    let mut rows = statement.query([repo_id])?;
+    let (source, param) = match only {
+        Some(ids) => (
+            "FROM tags WHERE tags.asset_id IN (SELECT value FROM json_each(?1))",
+            ids,
+        ),
+        None => (
+            "FROM tags JOIN assets ON assets.asset_id = tags.asset_id WHERE assets.repo_id = ?1",
+            repo_id.as_str(),
+        ),
+    };
+    let mut statement = connection.prepare(&format!(
+        "SELECT tags.asset_id, tags.tag {source} ORDER BY tags.normalized_tag COLLATE NOCASE"
+    ))?;
+    let mut rows = statement.query([param])?;
     let mut map = HashMap::<String, Vec<String>>::new();
     while let Some(row) = rows.next()? {
         map.entry(row.get(0)?).or_default().push(row.get(1)?);
@@ -280,18 +312,28 @@ pub(in super::super) fn load_metadata_map(
 /// 有的字段要参照别的键才算得对，所以会连同那些键一起读，保证只读几个键和读全部得到的值一样。
 pub(in super::super) fn load_repository_metadata(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     keys: Option<&HashSet<String>>,
+    only: Option<&[String]>,
 ) -> Result<HashMap<String, BTreeMap<String, serde_json::Value>>, rusqlite::Error> {
-    let mut sql = String::from(
-        r#"
-        SELECT metadata.asset_id, metadata.key, metadata.value_json
-        FROM metadata
-        JOIN assets ON assets.asset_id = metadata.asset_id
-        WHERE assets.repo_id = ? AND assets.status != 'deleted'
-        "#,
-    );
-    let mut values = vec![repo_id];
+    let (among, only_param) = among("metadata.asset_id", only);
+    // 只读一部分时按编号直接找；整库读才需要对着素材表筛。
+    let mut sql =
+        String::from("SELECT metadata.asset_id, metadata.key, metadata.value_json FROM metadata ");
+    let mut values = Vec::new();
+    match &only_param {
+        Some(ids) => {
+            sql.push_str(&format!("WHERE 1 {among}"));
+            values.push(ids.as_str());
+        }
+        None => {
+            sql.push_str(
+                "JOIN assets ON assets.asset_id = metadata.asset_id
+                 WHERE assets.repo_id = ? AND assets.status != 'deleted'",
+            );
+            values.push(repo_id.as_str());
+        }
+    }
     if let Some(keys) = keys {
         let keys = keys
             .iter()
@@ -306,13 +348,17 @@ pub(in super::super) fn load_repository_metadata(
     let mut rows = statement.query(rusqlite::params_from_iter(values))?;
     let mut map = HashMap::<String, BTreeMap<String, serde_json::Value>>::new();
     while let Some(row) = rows.next()? {
-        let value = parse_json_column(&row.get::<_, String>(2)?)?;
-        map.entry(row.get(0)?)
-            .or_default()
-            .insert(row.get(1)?, value);
+        let value = parse_json_column(row.get_ref(2)?.as_str()?)?;
+        let asset_id = row.get_ref(0)?.as_str()?;
+        if !map.contains_key(asset_id) {
+            map.insert(asset_id.to_string(), BTreeMap::new());
+        }
+        if let Some(metadata) = map.get_mut(asset_id) {
+            metadata.insert(row.get(1)?, value);
+        }
     }
     map.values_mut().for_each(normalize_loaded_metadata);
-    overlay_progress_maps(connection, repo_id, &mut map)?;
+    overlay_progress_maps(connection, repo_id, only, &mut map)?;
     Ok(map)
 }
 
@@ -324,19 +370,16 @@ pub(in super::super) fn load_metadata_maps_for_assets(
         return Ok(BTreeMap::new());
     }
 
-    let placeholders = std::iter::repeat("?")
-        .take(asset_ids.len())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let (among, ids) = among("asset_id", Some(asset_ids));
     let mut stmt = connection.prepare(&format!(
         r#"
         SELECT asset_id, key, value_json
         FROM metadata
-        WHERE asset_id IN ({placeholders})
+        WHERE 1 {among}
         ORDER BY key COLLATE NOCASE
         "#
     ))?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(asset_ids.iter()), |row| {
+    let rows = stmt.query_map(rusqlite::params_from_iter(ids), |row| {
         let value_json: String = row.get(2)?;
         let value = parse_json_column(&value_json)?;
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, value))
@@ -357,20 +400,17 @@ pub(in super::super) fn load_metadata_maps_for_assets(
 
 pub(in super::super) fn load_alias_paths_for_assets(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_ids: &[String],
 ) -> Result<BTreeMap<String, Vec<String>>, rusqlite::Error> {
     if asset_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = std::iter::repeat("?")
-        .take(asset_ids.len())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let (among, ids) = among("asset_id", Some(asset_ids));
     let mut stmt = connection.prepare(&format!(
         r#"
         WITH selected_assets(asset_id) AS (
-          SELECT asset_id FROM assets WHERE asset_id IN ({placeholders})
+          SELECT asset_id FROM assets WHERE 1 {among}
         ),
         selected_groups(alias_group_id) AS (
           SELECT DISTINCT alias_group_id
@@ -389,11 +429,11 @@ pub(in super::super) fn load_alias_paths_for_assets(
         ORDER BY member.role DESC, member.path COLLATE NOCASE
         "#
     ))?;
-    let params = asset_ids
-        .iter()
-        .map(String::as_str)
-        .chain(std::iter::once(repo_id))
-        .chain(std::iter::once(repo_id));
+    let params = ids
+        .as_deref()
+        .into_iter()
+        .chain(std::iter::once(repo_id.as_str()))
+        .chain(std::iter::once(repo_id.as_str()));
     let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -407,7 +447,7 @@ pub(in super::super) fn load_alias_paths_for_assets(
 
 pub(in super::super) fn load_folder_metadata_map_for_paths(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     paths: &[String],
 ) -> Result<BTreeMap<String, FolderMetadata>, rusqlite::Error> {
     if paths.is_empty() {
@@ -426,7 +466,7 @@ pub(in super::super) fn load_folder_metadata_map_for_paths(
           AND path IN ({placeholders})
         "#
     ))?;
-    let params = std::iter::once(repo_id).chain(paths.iter().map(String::as_str));
+    let params = std::iter::once(repo_id.as_str()).chain(paths.iter().map(String::as_str));
     let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -557,7 +597,7 @@ pub(in super::super) fn normalize_metadata_entries(
 
 pub(in super::super) fn load_alias_member_asset_ids(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
 ) -> Result<Vec<String>, rusqlite::Error> {
     let alias_group_id = tx
@@ -631,22 +671,4 @@ pub(in super::super) fn collect_metadata_tags(value: &serde_json::Value, tags: &
         }
         _ => {}
     }
-}
-
-pub(in super::super) fn replace_asset_tags(
-    tx: &Transaction<'_>,
-    asset_id: &str,
-    tags: &[String],
-) -> Result<(), rusqlite::Error> {
-    tx.execute("DELETE FROM tags WHERE asset_id = ?1", [asset_id])?;
-    for tag in tags {
-        tx.execute(
-            r#"
-            INSERT OR REPLACE INTO tags (asset_id, tag, normalized_tag)
-            VALUES (?1, ?2, ?3)
-            "#,
-            params![asset_id, tag, tag.to_lowercase()],
-        )?;
-    }
-    Ok(())
 }

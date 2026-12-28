@@ -24,11 +24,11 @@ use super::{
     ShellViewModel, SidebarEffect, SidebarMessage, StartupStatus, WorkspaceEffect,
 };
 
-const ALPHA: &str = "alpha";
-const BETA: &str = "beta";
+pub(super) const ALPHA: &str = "alpha";
+pub(super) const BETA: &str = "beta";
 
 /// 启动走完、停在 alpha 的工作区；列表里还有 beta。侧栏、动作和设置包的读取都答过。
-fn ready_on_alpha() -> ShellViewModel {
+pub(super) fn ready_on_alpha() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.last_active_repo_id = Some(ALPHA.into());
     let generation = model.workspace.prepare_initial_list();
@@ -73,7 +73,7 @@ fn sync_requested(model: &mut ShellViewModel, repo_id: &str) -> bool {
 }
 
 /// 一个带文件的目录快照。
-fn directory(repo_id: &str, path: &str, files: &[&str]) -> FileBrowserSnapshot {
+pub(super) fn directory(repo_id: &str, path: &str, files: &[&str]) -> FileBrowserSnapshot {
     let mut snapshot = browser(repo_id);
     snapshot.current_path = path.into();
     snapshot.total_entries = files.len();
@@ -81,6 +81,7 @@ fn directory(repo_id: &str, path: &str, files: &[&str]) -> FileBrowserSnapshot {
     snapshot.entries = files
         .iter()
         .map(|file| FileBrowserEntry {
+            work_folder: None,
             thumbnail_size: None,
             asset_kind: None,
             asset_group: None,
@@ -112,7 +113,7 @@ fn directory(repo_id: &str, path: &str, files: &[&str]) -> FileBrowserSnapshot {
 }
 
 /// 把换仓库的三步答完：同步、摘要、首屏目录。
-fn finish_switch(model: &mut ShellViewModel, repo_id: &str) {
+pub(super) fn finish_switch(model: &mut ShellViewModel, repo_id: &str) {
     let generation = model.workspace.list_generation;
     model.reduce(ShellMessage::RepositorySynced {
         generation,
@@ -894,6 +895,8 @@ fn snapshot_with(assets: Vec<AssetSummary>) -> RepositorySnapshot {
 
 fn asset_of(asset_id: &str, path: &str, version: i64) -> AssetSummary {
     AssetSummary {
+        work_folder: None,
+        within_work: false,
         added_to_library_at: None,
         asset_id: asset_id.into(),
         repo_id: ALPHA.into(),

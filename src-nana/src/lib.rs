@@ -13,12 +13,26 @@ use nana_ui_platform::ApplicationPaths;
 
 mod app_icon;
 mod app_paths;
+mod book_host;
+mod book_text;
+mod clipboard;
 mod component_type;
 mod dispatch;
 mod drag_out;
+mod editors;
 pub(crate) mod frame_clock;
+mod frame_host;
+mod global_keys;
 mod host_bridge;
+#[cfg(test)]
+mod mixed_library_tests;
+mod model_host;
+mod model_view;
+mod open_with;
+#[cfg(test)]
+mod paged_library_tests;
 mod plugin_host;
+pub(crate) mod screenshot;
 pub mod shell;
 mod task_watch;
 pub(crate) mod tray;
@@ -36,8 +50,8 @@ mod acceptance_document;
 pub mod capability;
 #[cfg(any(test, feature = "acceptance"))]
 pub use acceptance_document::{
-    acceptance_document, acceptance_document_at_width, acceptance_document_for,
-    acceptance_document_for_model,
+    AcceptanceModelHost, acceptance_document, acceptance_document_at_width,
+    acceptance_document_for, acceptance_document_for_model, acceptance_presented,
 };
 pub mod host_api;
 pub mod services;
@@ -59,9 +73,17 @@ pub struct MomoBakoApplication {
     shell: ShellViewModel,
     repositories_load_scheduled: bool,
     preview_gpu: Option<NativePreviewGpu>,
+    /// 指针底下那张动图卡片的画面，见 `frame_host.rs`。
+    pub(crate) card_gpu: Option<NativePreviewGpu>,
     /// 缩略图纹理：等上传的像素和已经登记的纹理，见 `thumbnail_host.rs`。
     pub(crate) thumbnails: ThumbnailHost<HostTexture>,
+    /// 书页的纹理，见 `book_host.rs`。
+    pub(crate) book: book_host::HostedBook,
+    /// 正在看的 3D 模型，见 `model_host.rs`。
+    pub(crate) model: model_host::ModelHost,
     host: window_host::HostSession,
+    /// 登记给系统的按键，见 `global_keys.rs`。
+    pub(crate) global_keys: global_keys::GlobalKeys,
     /// 宿主报告的系统深浅色，「跟随系统」时用。
     system_appearance: Option<nana_ui_platform::SystemAppearance>,
     /// 已装进文档的外观。设置变了才重新安装。
@@ -72,7 +94,7 @@ pub struct MomoBakoApplication {
     view: Option<ShellView>,
 }
 
-/// 已经登记在 `file-preview` 槽上的预览画面：记下是哪一张，同一张画面不再上传；尺寸不变时下一张写进同一张纹理。
+/// 已经登记在 `file-preview`、`card-motion` 槽上的画面：记下是哪一张，同一张画面不再上传；尺寸不变时下一张写进同一张纹理。
 pub(crate) struct NativePreviewGpu {
     pub(crate) token: String,
     pub(crate) width: u32,
@@ -87,8 +109,12 @@ impl Default for MomoBakoApplication {
             shell: ShellViewModel::default(),
             repositories_load_scheduled: false,
             preview_gpu: None,
+            card_gpu: None,
             thumbnails: ThumbnailHost::default(),
+            book: book_host::HostedBook::default(),
+            model: model_host::ModelHost::default(),
             host: window_host::HostSession::default(),
+            global_keys: global_keys::GlobalKeys::default(),
             system_appearance: None,
             applied_appearance: None,
             theme: nana_ui::theme::builtin_theme_arc(nana_ui::theme::ThemeAppearance::Dark),
@@ -150,6 +176,15 @@ impl ApplicationState for MomoBakoApplication {
             .workspace
             .load_last_repository_file(&last_repository_path());
         shell.files.load_display_mode_file(&display_mode_path());
+        shell
+            .read
+            .load_ways(shell::read_page::Ways::load(&shell::read_page::ways_path()));
+        shell
+            .fonts
+            .load_ways(shell::font_page::Ways::load(&shell::font_page::ways_path()));
+        shell.models.load_ways(shell::model_page::Ways::load(
+            &shell::model_page::ways_path(),
+        ));
         shell.player.load_default_files();
         shell.admin.load_default_file();
         let system_appearance = context.system_appearance();
@@ -162,8 +197,12 @@ impl ApplicationState for MomoBakoApplication {
             shell,
             repositories_load_scheduled: false,
             preview_gpu: None,
+            card_gpu: None,
             thumbnails: ThumbnailHost::default(),
+            book: book_host::HostedBook::default(),
+            model: model_host::ModelHost::default(),
             host: window_host::HostSession::default(),
+            global_keys: global_keys::GlobalKeys::default(),
             system_appearance,
             applied_appearance: None,
             theme,
@@ -218,7 +257,17 @@ impl ApplicationState for MomoBakoApplication {
         window_host::prepare_motion(&mut self.shell, self.view.as_mut(), window, step);
         // 空闲预取在准备帧里排下解码请求（`drive_prefetch`）：这一帧就交出去，不等下一条消息来了才解码。
         dispatch::files::effects(self, context);
+        // 隔够了的静默重查也在准备帧里排下。
+        dispatch::sidebar::effects(self, context);
+        dispatch::motion::effects(self, context);
+        dispatch::clients::effects(self, context);
         if let Some(message) = shell::load_more_if_sentinel_near(&mut self.shell, &window.document)
+        {
+            context.dispatch(message);
+        }
+        let scrolled = self.view.as_ref().map(ShellView::read_scrolled);
+        if let Some(message) = scrolled
+            .and_then(|done| shell::read_page::follow(&mut self.shell, &window.document, done))
         {
             context.dispatch(message);
         }
@@ -231,12 +280,24 @@ impl ApplicationState for MomoBakoApplication {
             dispatch::sidebar::dispatch_browse_request(self, context, request);
         }
         thumbnail_host::publish_preview(self, window, context);
+        frame_host::publish_card(self, window, context);
+        self.shell.motion.take_redraw();
         self.publish_thumbnails(window, context);
+        self.publish_book(window, context);
+        self.publish_model(window, context);
         appearance::sync(self, &mut window.document);
+        // 书和字体「跟主题」的纸跟着深浅换。
+        let dark = self
+            .applied_appearance
+            .map(|appearance| theme_map::is_dark(appearance.mode));
+        if let Some(dark) = dark.filter(|dark| *dark != self.shell.read.dark()) {
+            let message = shell::read_page::ReadMessage::Dark(dark);
+            context.dispatch(ShellMessage::Read(message));
+        }
     }
 
     /// 一帧画完以后：对话框在这一帧的刷新里才关上、控件也可能刚卸掉，照焦点归还的规则补还焦点；
-    /// 焦点动了再画一帧，焦点环跟着显示。
+    /// 焦点动了再画一帧，焦点环跟着显示。模型画面排出来的大小变了也再画一帧。
     fn presented(
         &mut self,
         window: &mut ApplicationWindow,
@@ -249,7 +310,8 @@ impl ApplicationState for MomoBakoApplication {
         else {
             return RuntimeProgramUpdate::default();
         };
-        if view.settle_focus(&mut window.document, &self.shell) {
+        let moved = view.settle_focus(&mut window.document, &self.shell);
+        if moved || self.model.resized(&window.textures) {
             RuntimeProgramUpdate::redraw(context.window_id())
         } else {
             RuntimeProgramUpdate::default()
@@ -266,8 +328,11 @@ impl ApplicationState for MomoBakoApplication {
         if let ShellMessage::ThumbnailPixels(frames) = &mut message {
             self.queue_thumbnail_frames(frames);
         }
+        if let ShellMessage::Read(message) = &mut message {
+            self.book.queue(&self.shell.read, message);
+        }
         if let ShellMessage::Tray(action) = message {
-            window_host::on_tray(context, action);
+            window_host::on_tray(&mut self.shell, context, action);
             return RuntimeProgramUpdate::default();
         }
         let Some((id, window)) = windows.iter_mut().next() else {
@@ -336,6 +401,15 @@ impl ApplicationState for MomoBakoApplication {
             }
             None => {}
         }
+        if let Some(window) = windows.get(&id) {
+            for message in shell::image_view::note_input(
+                &mut self.shell,
+                &window.document,
+                &input.event.payload,
+            ) {
+                context.dispatch(message);
+            }
+        }
         if let Some(message) = window_host::escape_message(
             &self.shell,
             &input.event.payload,
@@ -367,8 +441,8 @@ impl ApplicationState for MomoBakoApplication {
         window_host::next_timer_in_ms(&self.shell).map(|due_in| self.host.frames.deadline(due_in))
     }
 
-    /// 计时器到点：拨钟并触发到点的计时器，把排下的检视和文件请求交出去。界面要跟着变（有过归约或标了脏）
-    /// 时画一帧，只排了预取解码时不画。
+    /// 计时器到点：拨钟并触发到点的计时器，把排下的检视和文件请求交出去。界面要跟着变（有过归约、标了脏
+    /// 或者动图换了帧）时画一帧，只排了预取解码时不画。
     fn wake(
         &mut self,
         now: std::time::Instant,
@@ -386,7 +460,14 @@ impl ApplicationState for MomoBakoApplication {
         }
         window_host::run_timers(&mut self.shell, timer_ms);
         dispatch::files::effects(self, context);
-        if self.shell.revision != revision || self.shell.surface_dirty {
+        // 隔够了的静默重查也在准备帧里排下。
+        dispatch::sidebar::effects(self, context);
+        dispatch::motion::effects(self, context);
+        dispatch::clients::effects(self, context);
+        if self.shell.revision != revision
+            || self.shell.surface_dirty
+            || self.shell.motion.take_redraw()
+        {
             RuntimeProgramUpdate::redraw(context.window_id())
         } else {
             RuntimeProgramUpdate::default()

@@ -9,17 +9,17 @@ fn copy_entries_records_linked_hardlink_member() {
     fs::write(repo_root.join("source.txt"), b"copy me").expect("source file should be written");
     let repo_id = create_repository_for_path(&state, &repo_root);
 
-    state
-        .copy_entries_cancellable(
-            FileCopyRequest {
-                repo_id: repo_id.clone(),
-                source_paths: vec!["source.txt".to_string()],
-                parent_path: Some("Copies".to_string()),
-                mode: None,
-            },
-            &NeverCancelled,
-        )
-        .expect("copy should complete");
+    copy_entries(
+        &test_support::gather_on(&state),
+        FileCopyRequest {
+            repo_id: repo_id.clone(),
+            source_paths: vec!["source.txt".to_string()],
+            parent_path: Some("Copies".to_string()),
+            mode: None,
+            expected: Vec::new(),
+        },
+    )
+    .expect("copy should complete");
 
     let snapshot = state
         .load_file_browser(FileBrowserRequest {
@@ -71,17 +71,17 @@ fn copy_entries_rejects_same_directory_target() {
     fs::write(repo_root.join("source.txt"), b"copy me").expect("source file should be written");
     let repo_id = create_repository_for_path(&state, &repo_root);
 
-    let error = state
-        .copy_entries_cancellable(
-            FileCopyRequest {
-                repo_id,
-                source_paths: vec!["source.txt".to_string()],
-                parent_path: Some("".to_string()),
-                mode: None,
-            },
-            &NeverCancelled,
-        )
-        .expect_err("same-directory copy should fail");
+    let error = copy_entries(
+        &test_support::gather_on(&state),
+        FileCopyRequest {
+            repo_id,
+            source_paths: vec!["source.txt".to_string()],
+            parent_path: Some("".to_string()),
+            mode: None,
+            expected: Vec::new(),
+        },
+    )
+    .expect_err("same-directory copy should fail");
     assert!(error.contains("不能复制到原目录"));
 
     fs::remove_dir_all(root).expect("test temp root should be removed");
@@ -105,6 +105,7 @@ fn move_entries_updates_filesystem_and_asset_paths() {
                 repo_id: repo_id.clone(),
                 source_paths: vec!["note.txt".to_string()],
                 parent_path: "Archive".to_string(),
+                expected: Vec::new(),
             },
             &NeverCancelled,
         )
@@ -140,6 +141,7 @@ fn move_entries_reject_same_directory_target() {
                 repo_id,
                 source_paths: vec!["source.txt".to_string()],
                 parent_path: String::new(),
+                expected: Vec::new(),
             },
             &NeverCancelled,
         )
@@ -168,6 +170,7 @@ fn move_entries_reject_folder_cycle_nesting() {
                 repo_id,
                 source_paths: vec!["Scenes".to_string()],
                 parent_path: "Scenes/Act1".to_string(),
+                expected: Vec::new(),
             },
             &NeverCancelled,
         )
@@ -184,17 +187,17 @@ fn copy_entries_copy_mode_records_fallback_without_candidate() {
     fs::write(repo_root.join("source.txt"), b"copy me").expect("source file should be written");
     let repo_id = create_repository_for_path(&state, &repo_root);
 
-    state
-        .copy_entries_cancellable(
-            FileCopyRequest {
-                repo_id: repo_id.clone(),
-                source_paths: vec!["source.txt".to_string()],
-                parent_path: Some("Copies".to_string()),
-                mode: Some("copy".to_string()),
-            },
-            &NeverCancelled,
-        )
-        .expect("copy should complete");
+    copy_entries(
+        &test_support::gather_on(&state),
+        FileCopyRequest {
+            repo_id: repo_id.clone(),
+            source_paths: vec!["source.txt".to_string()],
+            parent_path: Some("Copies".to_string()),
+            mode: Some("copy".to_string()),
+            expected: Vec::new(),
+        },
+    )
+    .expect("copy should complete");
 
     let snapshot = state
         .load_file_browser(FileBrowserRequest {
@@ -424,7 +427,7 @@ fn trash_restore_all_and_empty_keep_directory_metadata() {
         .mutate_trash(TrashMutationRequest {
             repo_id: repo_id.clone(),
             action: "restore".to_string(),
-            path: Some("loose.txt".to_string()),
+            path: Some(trash_path_of(&repo_root, "loose.txt")),
         })
         .expect("file should restore from trash");
     assert!(repo_root.join("loose.txt").exists());
@@ -437,14 +440,16 @@ fn trash_restore_all_and_empty_keep_directory_metadata() {
         })
         .expect("directory should move to trash");
     assert!(!repo_root.join("Scenes").exists());
+    let trashed_scenes = trash_path_of(&repo_root, "Scenes");
     assert!(repository_trash_dir(&repo_root)
-        .join("Scenes/Act1/shot.txt")
+        .join(&trashed_scenes)
+        .join("Act1/shot.txt")
         .exists());
 
     let nested_trash_snapshot = state
         .load_file_browser(FileBrowserRequest {
             repo_id: repo_id.clone(),
-            directory_path: Some("Scenes/Act1".to_string()),
+            directory_path: Some(format!("{trashed_scenes}/Act1")),
             include_tree: Some(false),
             special_location: Some("trash".to_string()),
             offset: None,
@@ -455,7 +460,7 @@ fn trash_restore_all_and_empty_keep_directory_metadata() {
     let nested_entry = nested_trash_snapshot
         .entries
         .iter()
-        .find(|entry| entry.path == "Scenes/Act1/shot.txt")
+        .find(|entry| entry.path == format!("{trashed_scenes}/Act1/shot.txt"))
         .expect("nested trash entry should be listed");
     assert_eq!(
         nested_entry.metadata.get("originalPath"),
@@ -577,7 +582,7 @@ fn directory_listing_sorts_before_paging_and_keeps_folders_first() {
     let connection = {
         let record = state.load_repository_record(&repo_id).expect("record");
         state
-            .open_repository_connection(&repo_id, &record.summary.path, &record.backend_record)
+            .open_repository_connection(&record)
             .expect("repository should open")
     };
     for (name, value) in [("a.txt", "10"), ("B.md", "\"9\""), ("c.txt", "[]")] {
@@ -625,6 +630,7 @@ fn batch_rename_swaps_names_and_never_overwrites() {
                     new_name: new_name.to_string(),
                 })
                 .collect(),
+            expected: Vec::new(),
         })
     };
     let asset = |path: &str| {
@@ -686,4 +692,110 @@ fn batch_rename_swaps_names_and_never_overwrites() {
 
     drop(state);
     fs::remove_dir_all(root).expect("test root should be removed");
+}
+
+/// 一页一张的散图照页码走：数字按大小比，不管补没补零，也不管指没指定按名称排；分页前就排好。
+#[test]
+fn numbered_pictures_are_listed_in_page_order() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("browser-pages");
+    for name in ["10.jpg", "2.jpg", "1.jpg", "003.jpg", "P11.jpg", "p4.jpg"] {
+        fs::write(repo_root.join(name), b"x").expect("test file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let names = |sort: Option<&str>, offset: usize, limit: usize| {
+        let request = FileBrowserRequest {
+            repo_id: repo_id.clone(),
+            directory_path: None,
+            include_tree: Some(false),
+            special_location: None,
+            offset: Some(offset),
+            limit: Some(limit),
+            sort: sort.map(|direction| SearchSort {
+                field: "name".into(),
+                direction: direction.into(),
+            }),
+        };
+        let page = state
+            .load_file_browser(request)
+            .expect("listing should load");
+        let entries = page.entries.into_iter();
+        entries.map(|entry| entry.name).collect::<Vec<_>>()
+    };
+    let pages = ["1.jpg", "2.jpg", "003.jpg", "10.jpg", "p4.jpg", "P11.jpg"];
+    assert_eq!(names(None, 0, 10), pages);
+    assert_eq!(names(Some("asc"), 0, 10), pages);
+    assert_eq!(names(None, 2, 2), pages[2..4], "先排序再分页");
+    assert_eq!(names(Some("desc"), 0, 1), ["P11.jpg"]);
+
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
+/// 来源资源库（Eagle 这样的）的回收站：第一层列得出文件夹和散着的文件，一层层打开也对，只列这一层的。
+///
+/// 测试里只有本机文件系统插件有适配器，让它不提供本机根目录，就和这类来源走一样的路。
+#[test]
+fn the_top_of_a_source_trash_is_listed() {
+    let (state, root, _, _) = create_test_state("source-trash");
+    install_local_filesystem_test_plugin(&state);
+    write_test_plugin_archive_with_manifest(
+        &runtime_plugins_dir(&state.root).join("local-filesystem.momoplug"),
+        test_plugin_manifest_json(
+            LOCAL_FILESYSTEM_PLUGIN_ID,
+            "Managed",
+            serde_json::json!({
+                "kind": "filesystem",
+                "category": "source",
+                "type": { "layer": "source", "kind": "filesystem" },
+                "capabilities": ["browse", "read", "write", "sync"],
+                "permissions": ["filesystem:read", "filesystem:write"],
+                "runtime": "manifest-only"
+            }),
+        ),
+    );
+    let folder = root.join("素材.library");
+    fs::create_dir_all(&folder).expect("library");
+    let request = RepositoryMutationRequest {
+        repo_id: None,
+        name: "素材".to_string(),
+        path: folder.to_string_lossy().to_string(),
+        backend_plugin_id: Some(LOCAL_FILESYSTEM_PLUGIN_ID.to_string()),
+        backend_config: None,
+        skip_initial_sync: false,
+    };
+    let created = state.create_repository(request).expect("library");
+    let repo_id = created.repository.repo_id;
+    let connection = super::grouping::open(&state, &repo_id);
+    let library = library_of(&state, &repo_id);
+    for path in ["散的.png", "图/一.png", "图/里/二.png", "图片/三.png"] {
+        connection
+            .execute(
+                "INSERT INTO source_trash_entries VALUES (?1, ?2, ?2, 'file', '1', NULL)",
+                params![library, path],
+            )
+            .expect("trash entry");
+    }
+    drop(connection);
+    let listed = |path: &str| {
+        let request = FileBrowserRequest {
+            repo_id: repo_id.clone(),
+            directory_path: Some(path.to_string()),
+            include_tree: Some(false),
+            special_location: Some("trash".to_string()),
+            offset: None,
+            limit: None,
+            sort: None,
+        };
+        let entries = state.load_file_browser(request).expect("trash").entries;
+        let entries = entries.into_iter();
+        entries
+            .map(|entry| format!("{} {}", entry.kind, entry.path))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed("图"), ["directory 图/里", "file 图/一.png"]);
+    assert_eq!(listed("图/里"), ["file 图/里/二.png"]);
+    assert_eq!(
+        listed(""),
+        ["directory 图", "directory 图片", "file 散的.png"]
+    );
+    fs::remove_dir_all(root).expect("cleanup");
 }

@@ -1,0 +1,55 @@
+{
+  "pluginId": "momobako.reader.comic",
+  "name": "漫画取页",
+  "version": "0.1.0",
+  "kind": "service",
+  "category": "service",
+  "description": "一页一页打开 CBZ、CBR、CB7、CBT 和装着漫画的压缩包，并从名字和 ComicInfo.xml 认作品、卷和话。",
+  "capabilities": [
+    "page-reader",
+    "metadata-defaults"
+  ],
+  "enabled": true,
+  "sdk": "backend",
+  "entry": {
+    "backend": {
+      "executable": "momobako_reader_comic_runner.exe"
+    }
+  },
+  "source": "builtin",
+  "runtime": "process",
+  "permissions": [
+    "readRepository",
+    "readMetadata",
+    "writeCandidates"
+  ],
+  "requires": [],
+  "optional": [],
+  "contributes": {
+    "pageReader": {
+      "listAction": "book.list",
+      "extractAction": "book.extract",
+      "extensions": [
+        "cbz",
+        "cbr",
+        "cb7",
+        "cbt"
+      ],
+      "archives": [
+        "zip",
+        "rar",
+        "7z",
+        "tar"
+      ]
+    },
+    "metadataDefaults": {
+      "action": "metadata.defaults.batch",
+      "candidateOnly": false,
+      "preserveExisting": true
+    }
+  },
+  "compat": {
+    "sdkVersion": "1"
+  },
+  "status": "ready"
+}

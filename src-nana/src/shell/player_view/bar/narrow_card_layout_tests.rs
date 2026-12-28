@@ -7,12 +7,8 @@ use crate::shell::ShellViewModel;
 use crate::shell::view_harness::ShellHarness;
 
 fn scene(name: &str) -> ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1;
-    // 有正在播放的条目，文件页才放播放条。
+    let mut model = crate::shell::acceptance_scene(name);
+    crate::shell::preview_fixture::with_full_bar(&mut model);
     model.player.current_id = Some("gone".into());
     model
 }
@@ -69,7 +65,7 @@ fn a_wide_window_keeps_transport_seek_and_volume_on_one_row_inside_the_card() {
         let mut harness = ShellHarness::mount_at(scene("files-multi-select"), width, 800.0);
         settle(&mut harness);
         assert!(harness.model.viewport_width > 1120.0);
-        let card = bounds(&harness, "file-player-slot");
+        let card = bounds(&harness, "player-card");
         let media = bounds(&harness, "player-media");
         let play = bounds(&harness, "player-play");
         let slots = transport_slots(&harness);

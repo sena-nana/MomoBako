@@ -97,16 +97,23 @@ jobs:
       - name: Test plugin SDK and parsers
         run: >-
           cargo test --locked
+          -p momobako-motion
           -p momobako_mutsuki_plugin_sdk
+          -p momobako_decoder_image
           -p momobako_parser_archive
           -p momobako_parser_audio
+          -p momobako_parser_design
           -p momobako_parser_ebook
           -p momobako_parser_font
           -p momobako_parser_image
+          -p momobako_parser_model
+          -p momobako_parser_program
           -p momobako_parser_video
+          -p momobako_reader_comic
           -p momobako_service_archive_preview
           -p momobako_service_provider_bangumi
           -p momobako_service_provider_musicbrainz
+          -p momobako_service_provider_tmdb
 
   build-external-plugins:
     name: Build External Plugins and Nana package inputs

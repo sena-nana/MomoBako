@@ -63,6 +63,14 @@ pub fn space_expr(step: SpacingStep) -> ThemeExpr {
     ThemeToken::Space(step).into()
 }
 
+/// 负的一档间距：往外多出一档的负外边距用。
+pub fn space_out_expr(step: SpacingStep) -> ThemeExpr {
+    ThemeExpr {
+        constant: 0.0,
+        terms: vec![(ThemeToken::Space(step), -1.0)],
+    }
+}
+
 /// 盒子四边上的一类长度。
 #[derive(Clone, Copy)]
 enum Side {
@@ -93,6 +101,13 @@ fn write_side(layout: &mut LayoutStyle, side: Side, edge: Edge, expr: &ThemeExpr
     *token = Some(expr.clone());
 }
 
+/// 控件自带的内边距都去掉，内容自己居中的小格子用。
+pub fn no_padding(layout: &mut LayoutStyle) {
+    for edge in Edge::ALL {
+        pad_edge_px(layout, edge, 0.0);
+    }
+}
+
 /// 内边距：给出的每条边都取这一档。
 pub fn padding(layout: &mut LayoutStyle, edges: &[Edge], step: SpacingStep) {
     padding_by(layout, edges, space_expr(step));
@@ -109,6 +124,25 @@ pub fn padding_by(layout: &mut LayoutStyle, edges: &[Edge], expr: ThemeExpr) {
 pub fn padding_xy(layout: &mut LayoutStyle, x: SpacingStep, y: SpacingStep) {
     padding(layout, &Edge::X, x);
     padding(layout, &Edge::Y, y);
+}
+
+/// 照画面排的留白：左右、上、下各是默认主题下的像素，写成页面边距档再加一截，主题换间距刻度时跟着变。
+/// 只给和画面里别的尺寸成套的数用，左右是 0 时不动左右。
+pub fn pad_px(layout: &mut LayoutStyle, x: f32, top: f32, bottom: f32) {
+    if x > 0.0 {
+        pad_edge_px(layout, Edge::Left, x);
+        pad_edge_px(layout, Edge::Right, x);
+    }
+    pad_edge_px(layout, Edge::Top, top);
+    if bottom > 0.0 {
+        pad_edge_px(layout, Edge::Bottom, bottom);
+    }
+}
+
+/// [`pad_px`] 的一条边。
+pub fn pad_edge_px(layout: &mut LayoutStyle, edge: Edge, px: f32) {
+    let page = space_expr(SpacingStep::Page).offset(px - space_px(SpacingStep::Page));
+    padding_by(layout, &[edge], page);
 }
 
 /// 外边距：给出的每条边都取这一档。
@@ -150,8 +184,13 @@ pub fn row_gap(layout: &mut LayoutStyle, step: SpacingStep) {
 
 /// 同一行里列与列之间的间距。
 pub fn column_gap(layout: &mut LayoutStyle, step: SpacingStep) {
-    layout.column_gap = Some(LengthSpec::Px(space_px(step)));
-    layout.theme.column_gap = Some(space_expr(step));
+    column_gap_by(layout, space_expr(step));
+}
+
+/// 列与列之间的间距取主题表达式，例如几档间距加在一起。
+pub fn column_gap_by(layout: &mut LayoutStyle, expr: ThemeExpr) {
+    layout.column_gap = Some(LengthSpec::Px(default_px(&expr)));
+    layout.theme.column_gap = Some(expr);
 }
 
 /// 给出的几条边取同一档内边距，其余边不动。
@@ -196,6 +235,12 @@ pub fn line(layout: &mut LayoutStyle, role: LineRole) {
         TypographyTokens::DEFAULT.line_height(role),
     ));
     layout.theme.line_height = Some(ThemeToken::Line(role).into());
+}
+
+/// 字号跟着主题的正文档走，给在外面用 `theme_scope` 换正文字号的地方用。
+pub(crate) fn follow_body_size(layout: &mut LayoutStyle) {
+    layout.font_size = None;
+    layout.theme.font_size = Some(ThemeToken::Type(TypeRole::Body).into());
 }
 
 /// 行高取字号档的倍数，例如正文 1.55 倍。主题换字阶时行高跟着字号一起变，比例不变。

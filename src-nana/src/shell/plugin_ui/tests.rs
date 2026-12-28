@@ -40,7 +40,13 @@ pub(in crate::shell) fn bundled(name: &str) -> (PluginManifest, PluginUiBundle) 
 fn bundled_templates_load_and_read_only_declared_fields() {
     let mut plugins = Vec::new();
     let mut bundles = Vec::new();
-    for name in ["library-anime", "library-asmr", "library-audio"] {
+    for name in [
+        "library-anime",
+        "library-asmr",
+        "library-audio",
+        "library-font",
+        "library-model3d",
+    ] {
         let (manifest, bundle) = bundled(name);
         plugins.push(manifest);
         bundles.push(bundle);
@@ -50,11 +56,12 @@ fn bundled_templates_load_and_read_only_declared_fields() {
         assert_eq!(uis.problem(&bundle.plugin_id), None);
     }
     let none = Preferences::new();
-    for kind in ["anime", "audio"] {
-        let tile = uis.tile(Some(kind), &none).expect("卡片");
-        let inspector = &uis.inspectors(Some(kind))[0];
+    for kind in ["anime", "audio", "font", "model3d"] {
+        let tile = uis.tile(Some(kind), &none);
+        assert_eq!(tile.is_some(), !["font", "model3d"].contains(&kind));
+        let inspector = uis.inspectors(Some(kind)).first();
         let views = uis.views(kind).iter().map(KindSource::ui);
-        for ui in [tile, inspector].into_iter().chain(views) {
+        for ui in tile.into_iter().chain(inspector).chain(views) {
             for field in ui.reads.fields() {
                 assert!(
                     uis.0.fields[kind].iter().any(|known| known == field),
@@ -167,11 +174,7 @@ fn cards_already_on_screen_follow_the_loaded_plugins() {
     use crate::shell::admin::AdminMessage;
     use crate::shell::{DisplayMode, ShellMessage, ShellViewModel};
 
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files")
-        .expect("文件页场景")
-        .1;
+    let mut model = crate::shell::acceptance_scene("live-files");
     let mut row = model.files.rows[..]
         .iter()
         .find(|row| row.kind == "file")
@@ -179,7 +182,7 @@ fn cards_already_on_screen_follow_the_loaded_plugins() {
         .clone();
     row.asset_kind = Some("anime".into());
     row.metadata.insert("episodeNumber".into(), json!(7));
-    model.files.rows = vec![row];
+    model.files.rows = vec![row].into();
     model.files.display_mode = DisplayMode::Grid;
     let mut window = nana_ui::ApplicationWindow::new();
     window.document = crate::acceptance_document_for_model(model.clone()).expect("挂载壳层");

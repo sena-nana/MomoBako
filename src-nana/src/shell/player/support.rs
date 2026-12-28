@@ -221,7 +221,9 @@ pub fn default_capability(player_type_id: &str) -> String {
 /// Nana 自带的内存解码器能放的音频格式，使用稳定的展示顺序。
 /// 这些候选的 PCM 装进同一个游标出声，不依赖任何插件；一个都没有时为空。
 pub fn builtin_audio_formats(candidates: &[PlayerCandidate]) -> Option<String> {
-    const PREFERRED_ORDER: [&str; 7] = ["WAV", "MP3", "FLAC", "Ogg", "Opus", "M4A", "AAC"];
+    const PREFERRED_ORDER: [&str; 10] = [
+        "WAV", "MP3", "FLAC", "Ogg", "Opus", "M4A", "AAC", "AIFF", "MKA", "WMA",
+    ];
     let mut labels = candidates
         .iter()
         .filter(|candidate| {

@@ -57,9 +57,12 @@ pub(in crate::shell) fn fold<'a>(
 impl FilesState {
     /// 折起来的组只能整组选中：选中了其中一个就补上其余成员。补上的排在原有选择后面。
     ///
+    /// 预览页开着时只选正在看的那一个，回到列表才补齐。
+    ///
     /// 只看现在列着的条目：分类视图里没有的成员不能跟着选中，不然会删掉看不见的文件。
     pub(in crate::shell) fn complete_groups(&mut self, ctx: &FileContext) {
-        if !self.folds_groups() || self.selected.is_empty() {
+        let alone = self.previewing_alone && self.selected.len() == 1;
+        if alone || !self.folds_groups() || self.selected.is_empty() {
             return;
         }
         let mut chosen: HashSet<String> = self.selected.iter().cloned().collect();
@@ -137,6 +140,7 @@ mod tests {
     fn row(path: &str, group: Option<(&str, usize, usize)>) -> FileRow {
         FileRow {
             asset_group: group.map(|(key, position, count)| AssetGroup {
+                noun: None,
                 key: key.into(),
                 label: "专辑".into(),
                 title: key.into(),
@@ -176,7 +180,8 @@ mod tests {
                 row("a.mp3", Some(("甲", 1, 2))),
                 row("x.png", None),
                 row("b.mp3", Some(("甲", 2, 2))),
-            ],
+            ]
+            .into(),
             ..FilesState::default()
         };
         state.select_visible(&ctx, "a.mp3", SelectionMode::Replace);
@@ -202,7 +207,8 @@ mod tests {
             rows: vec![
                 row("a.mp3", Some(("甲", 1, 2))),
                 row("b.mp3", Some(("甲", 2, 2))),
-            ],
+            ]
+            .into(),
             category_rows: vec![row("a.mp3", None)].into(),
             ..FilesState::default()
         };
@@ -220,7 +226,8 @@ mod tests {
                 row("x.png", None),
                 row("b.mp3", Some(("甲", 2, 2))),
                 row("y.png", None),
-            ],
+            ]
+            .into(),
             ..FilesState::default()
         };
         state.select_visible(&ctx, "x.png", SelectionMode::Replace);
@@ -238,7 +245,8 @@ mod tests {
             rows: vec![
                 row("a.mp3", Some(("甲", 1, 3))),
                 row("b.mp3", Some(("甲", 2, 3))),
-            ],
+            ]
+            .into(),
             ..FilesState::default()
         };
         state.select_visible(&ctx, "a.mp3", SelectionMode::Replace);

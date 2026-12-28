@@ -10,7 +10,8 @@ use super::super::ShellViewModel;
 use super::super::field_labels::{field_label, field_text, present_value};
 use super::super::player::yield_files;
 use super::reduce::queue_snapshot_after_file_change;
-use super::{FileContext, FileDialog, FileRow, FilesEffect, FilesState};
+use super::{FileContext, FileDialog, FileRow, FilesEffect, FilesState, RowContent};
+use crate::backend::services::repository::{entry_name_problem, is_forbidden_name_char};
 
 /// 「原名」的写法。
 pub(in crate::shell) const NAME_TOKEN: &str = "原名";
@@ -20,12 +21,12 @@ pub(in crate::shell) const NUMBER_TOKEN: &str = "01";
 const MAX_FIELDS: usize = 10;
 /// 写不进文件名的字段：色板和说明文字。
 const HIDDEN_FIELDS: &[&str] = &["色板", "注释", "资源库类型"];
-/// 文件名里不能有的字符。元数据值里的换成连字符。
-const FORBIDDEN: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 
 /// 服务报回来的结果：改成了的旧路径和新路径，没改成的原因。
 #[derive(Clone, Debug, Default)]
 pub struct RenameOutcome {
+    /// 整批的操作记录，按它撤销。
+    pub operation_id: Option<String>,
     pub renamed: Vec<(String, String)>,
     pub failures: Vec<String>,
 }
@@ -39,7 +40,6 @@ pub enum RenameMessage {
     Insert(String),
     Finished {
         repo_id: String,
-        undo: bool,
         result: Result<RenameOutcome, String>,
     },
 }
@@ -51,6 +51,8 @@ struct Source {
     name: String,
     /// 元数据字段，按键和中文名都能找。
     fields: BTreeMap<String, String>,
+    /// 内容还没读到，不知道有哪些字段。
+    unread: bool,
 }
 
 /// 一个文件会改成什么。`problem` 不空时不能提交。
@@ -81,6 +83,8 @@ impl FilesState {
         let sources = self
             .batch_rows(ctx)
             .into_iter()
+            // 整个文件夹一次改一个，不和文件一起套模板。
+            .filter(|row| row.work_folder.is_none())
             .map(Source::of)
             .collect::<Vec<_>>();
         let taken = self
@@ -116,30 +120,13 @@ impl FilesState {
         };
         self.rename_batch.error.clear();
         self.begin(None);
+        let expected = self.expected_of(items.iter().map(|(path, _)| path));
         self.effects.push(FilesEffect::RenameBatch {
             repo_id,
             items,
-            undo: false,
+            expected,
         });
         true
-    }
-
-    /// 把上一次改名的结果反过来改回去。
-    pub(super) fn undo_rename_batch(&mut self, repo_id: String, renamed: Vec<(String, String)>) {
-        if self.mutating {
-            eprintln!("Nana 文件变更进行中，不能撤销重命名");
-            return;
-        }
-        let items = renamed
-            .into_iter()
-            .map(|(path, new_path)| (new_path, file_name(&path).to_string()))
-            .collect();
-        self.begin(None);
-        self.effects.push(FilesEffect::RenameBatch {
-            repo_id,
-            items,
-            undo: true,
-        });
     }
 
     /// 改成了的行当场换上新路径和新名字，选择跟着走，缩略图和元数据都留着。
@@ -170,6 +157,7 @@ impl FilesState {
             .iter_mut()
             .chain(self.primary.as_mut())
             .chain(self.anchor.as_mut())
+            .chain(self.batch.selection.iter_mut())
         {
             if let Some(new_path) = moved.get(path.as_str()) {
                 *path = new_path.to_string();
@@ -194,11 +182,30 @@ impl Source {
             path: row.path.clone(),
             name: row.name.clone(),
             fields,
+            unread: row.content != RowContent::Ready,
         }
     }
 }
 
 impl RenameBatch {
+    pub(super) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.sources.iter().map(|source| source.path.as_str())
+    }
+
+    /// 打开对话框时还没读到内容的，读到以后补上字段。
+    pub(super) fn refill(&mut self, rows: &[FileRow]) {
+        let read = rows
+            .iter()
+            .map(|row| (row.path.as_str(), row))
+            .collect::<HashMap<_, _>>();
+        for source in &mut self.sources {
+            if let Some(row) = read.get(source.path.as_str()) {
+                source.fields = Source::of(row).fields;
+                source.unread = false;
+            }
+        }
+    }
+
     /// 每个选中的文件都填了的字段的中文名，供对话框插入。没有中文名的键和不成一行字的不列。
     pub(in crate::shell) fn shared_fields(&self) -> Vec<String> {
         let Some((first, rest)) = self.sources.split_first() else {
@@ -277,11 +284,12 @@ impl RenameBatch {
                 let width = token.len();
                 built.push_str(&format!("{:0width$}", start + index));
             } else {
-                let value = source
-                    .fields
-                    .get(token)
-                    .ok_or_else(|| format!("没有“{token}”"))?;
-                built.push_str(&value.replace(FORBIDDEN, "-"));
+                let value = source.fields.get(token).filter(|_| !source.unread);
+                let value = value.ok_or_else(|| match source.unread {
+                    true => "还没读到这个文件的信息".to_string(),
+                    false => format!("没有“{token}”"),
+                })?;
+                built.push_str(&value.replace(is_forbidden_name_char, "-"));
             }
             rest = &rest[close + 1..];
         }
@@ -290,13 +298,15 @@ impl RenameBatch {
         if built.is_empty() || built == "." || built == ".." {
             return Err("名称是空的".into());
         }
-        if built.contains(FORBIDDEN) || built.chars().any(char::is_control) {
-            return Err("有不能用在文件名里的字符".into());
-        }
-        Ok(match extension {
+        let name = match extension {
             Some(extension) => format!("{built}.{extension}"),
             None => built.to_string(),
-        })
+        };
+        // 和后端改名用同一套规则，预览里就说清楚；名字没变的不核对，盘上本来就有。
+        match entry_name_problem(&name) {
+            Some(problem) if name != source.name => Err(problem),
+            _ => Ok(name),
+        }
     }
 }
 
@@ -324,11 +334,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: RenameMessage) {
         RenameMessage::SetFind(value) => batch.find = value,
         RenameMessage::SetReplace(value) => batch.replace = value,
         RenameMessage::Insert(token) => batch.pattern.push_str(&format!("{{{token}}}")),
-        RenameMessage::Finished {
-            repo_id,
-            undo,
-            result,
-        } => {
+        RenameMessage::Finished { repo_id, result } => {
             let renamed = result.as_ref().map(|outcome| outcome.renamed.as_slice());
             yield_files::settled(model, &repo_id, result.is_ok(), renamed.ok());
             model.files.end_left_running(&repo_id);
@@ -343,20 +349,14 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: RenameMessage) {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     eprintln!("Nana 批量重命名失败：{error}");
-                    if undo {
-                        let kept = files.batch.renamed.take();
-                        files.note_rename(format!("没有撤销：{error}"), kept);
-                    } else {
-                        files.rename_batch.error = error;
-                    }
+                    files.rename_batch.error = error;
                     return;
                 }
             };
             files.dialog = FileDialog::Closed;
             files.rename_batch = RenameBatch::default();
             files.move_renamed(&outcome.renamed);
-            let verb = if undo { "改回" } else { "重命名" };
-            let mut note = format!("已{verb} {} 个文件", outcome.renamed.len());
+            let mut note = format!("已改名 {} 个文件", outcome.renamed.len());
             if let Some(first) = outcome.failures.first() {
                 for failure in &outcome.failures {
                     eprintln!("Nana 批量重命名有文件没改成：{failure}");
@@ -364,10 +364,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: RenameMessage) {
                 note.push_str(&format!("，{} 个失败：{first}", outcome.failures.len()));
             }
             let changed = !outcome.renamed.is_empty();
-            files.note_rename(
-                note,
-                (!undo && changed).then_some((repo_id, outcome.renamed)),
-            );
+            files.note_rename(note, outcome.operation_id);
             if changed {
                 if !ctx.is_virtual() && !files.off_directory(&ctx) {
                     let path = files.current_path.clone();

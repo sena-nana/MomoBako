@@ -1,8 +1,9 @@
 //! Filesystem watcher lifecycle and repository watch-set synchronization.
 
+use super::external_api::ExternalApi;
 use crate::services::repository::{
-    backend_summary_supports_local_root_access, RepositoryState, RepositoryStructureRefreshRequest,
-    RepositoryStructureUpdatedEvent, RepositorySummary,
+    backend_summary_supports_local_root_access, is_unlisted_name, only_read, RepositoryState,
+    RepositoryStructureRefreshRequest, RepositoryStructureUpdatedEvent, RepositorySummary,
 };
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
@@ -10,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         mpsc::{channel, Receiver, Sender},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock, Weak,
     },
     thread,
     time::{Duration, Instant},
@@ -88,10 +89,11 @@ impl RepositoryWatcher {
 pub(crate) fn start_structure_refresh_worker(
     repository_state: Arc<RepositoryState>,
     write_lock: Arc<Mutex<()>>,
+    external_api: Arc<OnceLock<Weak<ExternalApi>>>,
 ) -> Result<Sender<RepositoryStructureRefreshRequest>, String> {
     let (tx, rx) = channel::<RepositoryStructureRefreshRequest>();
     thread::spawn(move || {
-        run_structure_refresh_worker(repository_state, write_lock, rx);
+        run_structure_refresh_worker(repository_state, write_lock, external_api, rx);
     });
     Ok(tx)
 }
@@ -102,6 +104,8 @@ pub(crate) fn sync_watched_paths(
     watcher_handle: &Arc<Mutex<RepositoryWatcher>>,
 ) -> Result<(), String> {
     let repositories = repository_state.list_repositories_without_asset_counts()?;
+    let kept = repositories.iter().map(|repo| repo.repo_id.as_str());
+    repository_state.stop_removed_follow_ups(&kept.collect());
     let desired_paths = repositories
         .into_iter()
         .filter_map(|repository| repository_watch_path(&repository))
@@ -146,6 +150,7 @@ fn handle_fs_events(repository_state: &RepositoryState, events: Vec<notify::Resu
     let mut paths = Vec::new();
     for event in events {
         match event {
+            Ok(event) if only_read(&event.kind) => {}
             Ok(event) => paths.extend(event.paths),
             Err(error) => log_watcher_error(
                 "eventReadFailed",
@@ -157,7 +162,8 @@ fn handle_fs_events(repository_state: &RepositoryState, events: Vec<notify::Resu
     if paths.is_empty() {
         return;
     }
-    // 只要路径和状态，不打开各资源库的数据库：开关连接本身就会在 `.momo` 里引出新的文件事件。
+    // 只要路径和状态，不打开各资源库的数据库：开关连接本身就会在 `.momo` 里引出新的文件事件。读列表会读
+    // `.momo` 里的元数据文件，只读的通知上面已经去掉了。
     let repositories = match repository_state.list_repositories_without_asset_counts() {
         Ok(repositories) => repositories,
         Err(error) => {
@@ -178,7 +184,7 @@ fn handle_fs_events(repository_state: &RepositoryState, events: Vec<notify::Resu
     }
 }
 
-/// 按资源库归并变更路径。`.momo` 里的变化（同步写库、数据库的 WAL 文件）和资源库根目录本身不算结构变化：
+/// 按资源库归并变更路径。不收的文件夹（`.git`、`node_modules`）里的变化不管。`.momo` 里的变化（同步写库、数据库的 WAL 文件）和资源库根目录本身不算结构变化：
 /// 给它们排刷新会再去读写 `.momo`、再引出事件，监听就会自己转起来停不下，真正的文件变化反而一直排不上。
 fn changed_paths_by_repository(
     repositories: &[RepositorySummary],
@@ -211,7 +217,7 @@ fn repository_relative_event_path(repo_root: &Path, path: &Path) -> Option<Strin
         if part.is_empty() || part == "." {
             continue;
         }
-        if part == ".." || matches!(part, ".momo" | ".meta") {
+        if part == ".." || is_unlisted_name(part) {
             return None;
         }
         parts.push(part);
@@ -222,6 +228,7 @@ fn repository_relative_event_path(repo_root: &Path, path: &Path) -> Option<Strin
 fn run_structure_refresh_worker(
     repository_state: Arc<RepositoryState>,
     write_lock: Arc<Mutex<()>>,
+    external_api: Arc<OnceLock<Weak<ExternalApi>>>,
     rx: Receiver<RepositoryStructureRefreshRequest>,
 ) {
     let mut pending = BTreeMap::<String, (String, Instant, BTreeSet<String>)>::new();
@@ -241,6 +248,10 @@ fn run_structure_refresh_worker(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
 
+        // 这个线程和程序一样长，外部接口自己的线程起不来时靠它再试。
+        if let Some(external_api) = external_api.get().and_then(Weak::upgrade) {
+            external_api.tend();
+        }
         let now = Instant::now();
         let ready = pending
             .iter()
@@ -251,8 +262,38 @@ fn run_structure_refresh_worker(
             })
             .collect::<Vec<_>>();
 
-        for (repo_id, reason, paths) in ready {
+        let owed = repository_state.held_moves_due().into_iter();
+        let owed = owed.filter(|repo_id| !pending.contains_key(repo_id));
+        let ready = owed
+            .map(|repo_id| (repo_id, None))
+            .chain(
+                ready
+                    .into_iter()
+                    .map(|(repo_id, reason, paths)| (repo_id, Some((reason, paths)))),
+            )
+            .collect::<Vec<_>>();
+        for (repo_id, changes) in ready {
+            // 整库同步在跑就先攒着，跑完再处理，两边不同时写。
+            let Some(pass) = repository_state.enter_changed_paths(&repo_id) else {
+                continue;
+            };
             pending.remove(&repo_id);
+            // 上次整库同步留着没写的搬家先了结：变化先写进去的话，新文件夹有了编号，就认不出是搬来的了。
+            let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
+                let _guard = write_lock
+                    .lock()
+                    .map_err(|_| "runtime write lock poisoned".to_string())?;
+                work()
+            };
+            let settled = repository_state.sync_held_moves(&repo_id, &pass, &locked);
+            let Some((reason, paths)) = changes else {
+                if let Some(Ok(result)) = settled {
+                    if result.changed {
+                        announce(&repository_state, repo_id, "watcher".to_string());
+                    }
+                }
+                continue;
+            };
             let Ok(_guard) = write_lock.lock() else {
                 log_watcher_error(
                     "writeLockFailed",
@@ -270,17 +311,6 @@ fn run_structure_refresh_worker(
                 );
             }
             let sync_result = repository_state.sync_repository_changed_paths(&repo_id, &paths);
-            let indexed_at = match repository_state.repository_structure_indexed_at(&repo_id) {
-                Ok(value) => value,
-                Err(error) => {
-                    log_watcher_error(
-                        "indexedAtReadFailed",
-                        "读取资源库结构索引时间失败。",
-                        serde_json::json!({ "repoId": repo_id, "error": error }),
-                    );
-                    None
-                }
-            };
             if let Err(error) =
                 repository_state.set_repository_structure_refreshing(&repo_id, false)
             {
@@ -307,13 +337,7 @@ fn run_structure_refresh_worker(
                             "deletedAssets": result.deleted_assets,
                         })
                     );
-                    repository_state.emit_repository_structure_updated(
-                        RepositoryStructureUpdatedEvent {
-                            repo_id,
-                            reason,
-                            indexed_at,
-                        },
-                    );
+                    announce(&repository_state, repo_id, reason);
                 }
                 Err(error) => {
                     log_watcher_error(
@@ -330,6 +354,25 @@ fn run_structure_refresh_worker(
             }
         }
     }
+}
+
+/// 告诉界面这个资源库的内容变了。
+fn announce(repository_state: &RepositoryState, repo_id: String, reason: String) {
+    let indexed_at = repository_state
+        .repository_structure_indexed_at(&repo_id)
+        .unwrap_or_else(|error| {
+            log_watcher_error(
+                "indexedAtReadFailed",
+                "读取资源库结构索引时间失败。",
+                serde_json::json!({ "repoId": repo_id, "error": error }),
+            );
+            None
+        });
+    repository_state.emit_repository_structure_updated(RepositoryStructureUpdatedEvent {
+        repo_id,
+        reason,
+        indexed_at,
+    });
 }
 
 fn normalize_path(path: &Path) -> String {
@@ -385,6 +428,8 @@ mod tests {
             updated_at: "2026-07-03T00:00:00Z".to_string(),
             local_cache: None,
             authentication: None,
+            library: None,
+            synced: false,
         }
     }
 
@@ -437,6 +482,10 @@ mod tests {
         let relative = repository_relative_event_path(&repo_root, &metadata_path);
 
         assert_eq!(relative, None);
+        for path in ["app/.git/index.lock", "app/node_modules/d/a.js"] {
+            let relative = repository_relative_event_path(&repo_root, &repo_root.join(path));
+            assert_eq!(relative, None, "{path} 不收，变了也不用同步");
+        }
     }
 
     #[test]
@@ -498,5 +547,27 @@ mod tests {
         );
 
         assert!(changed.is_empty());
+    }
+
+    /// 读资源库列表会读元数据文件；把「有人读过」当成变化，监听会一直自己叫醒自己。
+    #[test]
+    fn reading_a_file_is_not_a_change() {
+        use notify::event::{AccessKind, AccessMode, CreateKind, EventKind, ModifyKind};
+        let opened = AccessKind::Open(AccessMode::Any);
+        for access in [
+            opened,
+            AccessKind::Read,
+            AccessKind::Close(AccessMode::Read),
+        ] {
+            assert!(only_read(&EventKind::Access(access)), "{access:?}");
+        }
+        for kind in [
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+            EventKind::Create(CreateKind::Any),
+            EventKind::Modify(ModifyKind::Any),
+            EventKind::Any,
+        ] {
+            assert!(!only_read(&kind), "{kind:?}");
+        }
     }
 }

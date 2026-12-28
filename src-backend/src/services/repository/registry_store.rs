@@ -6,12 +6,14 @@ mod backend;
 mod initialize;
 mod migration;
 mod netease_cache;
+mod repository_id;
 mod upgrade;
 
 pub(super) use backend::*;
 pub(super) use initialize::*;
 pub(super) use migration::*;
 pub(super) use netease_cache::*;
+pub(super) use repository_id::*;
 pub(super) use upgrade::*;
 
 pub(super) fn infer_repository_name(repo_root: &Path) -> String {
@@ -38,8 +40,26 @@ pub(super) fn legacy_repository_meta_dir(repo_root: &Path) -> PathBuf {
     repo_root.join(LEGACY_REPO_META_DIR)
 }
 
-pub(super) fn is_internal_repository_dir(name: &str) -> bool {
-    name == REPO_META_DIR || name == LEGACY_REPO_META_DIR
+/// 是不是宿主自己放数据的文件夹。Windows 上大小写不同、末尾多了点和空格的名字指的是同一个，一起算。
+pub(crate) fn is_internal_repository_dir(name: &str) -> bool {
+    let name = name.trim_end_matches(['.', ' ']);
+    [REPO_META_DIR, LEGACY_REPO_META_DIR]
+        .iter()
+        .any(|one| name.eq_ignore_ascii_case(one))
+}
+
+/// 不列出、不收进库的名字：宿主自己的数据，和版本库、装依赖带来的文件夹。文件系统插件扫描时用同一套规则。
+/// 只管收不收：移动、复制、删除和导出照样带上它们，不然项目就坏了。
+pub(crate) fn is_unlisted_name(name: &str) -> bool {
+    is_internal_repository_dir(name)
+        || [".git", "node_modules"]
+            .iter()
+            .any(|one| name.eq_ignore_ascii_case(one))
+}
+
+/// 相对路径里有没有哪一段是不收的。
+pub(super) fn is_unlisted_path(path: &str) -> bool {
+    path.split('/').any(is_unlisted_name)
 }
 
 pub(super) fn migrate_legacy_meta_dir_if_needed(

@@ -18,7 +18,9 @@ use nana_ui_core::{
 use super::super::super::field_labels::field_text;
 use super::super::super::files::{FileRow, Folded, progress};
 use super::super::super::group_list::missing_label;
+use super::super::super::motion::known_moving;
 use super::super::style;
+use super::hover::Hover;
 use super::{CardBox, CardCell, CardFace, CardItem, CardView, PreviewLook, preview_box, view_key};
 use crate::backend::services::repository::AssetGroup;
 use crate::theme_map::tiers;
@@ -31,6 +33,8 @@ pub(in crate::shell::files_view) const CAPTION_HEIGHT: f32 = 26.0;
 const NAMED_HEIGHT: f32 = 90.0;
 /// 成组卡片最多列几个成员。
 const PANEL_MEMBERS: usize = 3;
+/// 一张图都没有的组画成清单，最多列几个。
+const LISTED_FILES: usize = 5;
 /// 成组卡片里成员一行的高度，和标题、说明占的高度。
 const MEMBER_LINE: f32 = 23.0;
 const PANEL_HEAD: f32 = 76.0;
@@ -57,13 +61,15 @@ pub(in crate::shell::files_view) struct GroupFace {
     pub badge: String,
     /// 前几个成员的名字和时长。
     pub members: Vec<(String, String)>,
+    /// 前几个成员的全名和大小，一张图都没有时画它。
+    pub files: Vec<(String, String)>,
 }
 
 impl GroupFace {
     pub(in crate::shell::files_view) fn of(card: &Folded<'_>) -> Option<Self> {
         let group = card.lead.asset_group.as_ref().filter(|_| card.grouped())?;
         let total = Self::total(card, group);
-        let badge = missing_label(group).unwrap_or_else(|| format!("{} 项", group.count));
+        let badge = missing_label(group).unwrap_or_else(|| Self::counted(card, group));
         let subtitle = [Some(group.label.as_str()), group.subtitle.as_deref()]
             .into_iter()
             .flatten()
@@ -81,25 +87,53 @@ impl GroupFace {
                 .take(PANEL_MEMBERS)
                 .map(|row| (row.display_title(), Self::length(row)))
                 .collect(),
+            files: card
+                .members
+                .iter()
+                .take(LISTED_FILES)
+                .map(|row| (row.name.clone(), row.size_label.clone()))
+                .collect(),
         })
+    }
+
+    /// 角标上的成员数：「3 稿」「4 个版本」，看过几集的写「8 / 12 集」。
+    fn counted(card: &Folded<'_>, group: &AssetGroup) -> String {
+        let unit = Self::unit(group);
+        match Self::watched(card, group) {
+            Some(done) if done > 0 => format!("{done} / {} {unit}", group.count),
+            _ => format!("{} {unit}", group.count),
+        }
+    }
+
+    fn unit(group: &AssetGroup) -> &str {
+        let unit = group.unit.as_deref().or(group.noun.as_deref());
+        unit.unwrap_or("项")
+    }
+
+    /// 连续编号的组看完了几个。成员没读全时数不准，没有放过的也不说。
+    fn watched(card: &Folded<'_>, group: &AssetGroup) -> Option<usize> {
+        group.unit.as_ref()?;
+        let watched = card.members.iter().filter_map(|row| progress(row));
+        if card.members.len() < group.count || watched.clone().next().is_none() {
+            return None;
+        }
+        Some(watched.filter(|at| *at >= 100.0).count())
     }
 
     /// 成员数。连续编号的组用自己的量词，播过的写看完了几个。
     fn total(card: &Folded<'_>, group: &AssetGroup) -> String {
-        let Some(unit) = &group.unit else {
-            return format!("{} 项", group.count);
-        };
-        let watched = card.members.iter().filter_map(|row| progress(row));
-        // 成员没读全时数不准，只写总数。
-        if card.members.len() < group.count || watched.clone().next().is_none() {
-            return format!("{} {unit}", group.count);
+        let unit = Self::unit(group);
+        match Self::watched(card, group) {
+            Some(done) => format!("已看 {done} / {} {unit}", group.count),
+            None => format!("{} {unit}", group.count),
         }
-        let done = watched.filter(|at| *at >= 100.0).count();
-        format!("已看 {done} / {} {unit}", group.count)
     }
 
-    /// 成员的时长；没有时为空。
+    /// 视频和音频的时长；动图只说它会动，一遍多长没有用处。没有时为空。
     pub(in crate::shell::files_view) fn length(row: &FileRow) -> String {
+        if known_moving(row) {
+            return "动图".into();
+        }
         row.metadata
             .get("durationMs")
             .map(|value| field_text("durationMs", value))
@@ -127,6 +161,12 @@ impl CardFace {
         self.title.clone_from(&group.title);
         // 网格和自适应没有角标，成员数写在标题下面那一行。
         self.library.clone_from(&group.badge);
+        // 缺的集数先说；领头的文件自己有角标时用它的，不然写有几个。
+        let own = card.lead.asset_group.as_ref();
+        let missing = own.and_then(missing_label).is_some();
+        if missing || self.badge.is_empty() {
+            self.badge.clone_from(&group.badge);
+        }
         self.group = Some(group);
         self
     }
@@ -199,17 +239,18 @@ pub(super) fn content(
     look: CardLook,
     item: CardItem,
     current: &CardView,
+    hover: Hover,
 ) -> AnyView {
     match look {
         CardLook::Captioned => widget(filling(Stack::column(0.0)))
             .children((
-                picture(cell, item, current, false),
+                picture(cell, item, current, false, hover),
                 caption(cell, item, current),
             ))
             .into_any(),
-        CardLook::Bare => picture(cell, item, current, true),
+        CardLook::Bare => picture(cell, item, current, true, hover),
         CardLook::Bar => bar(cell, item, current),
-        CardLook::Panel => panel(cell, item, current),
+        CardLook::Panel => panel(cell, item, current, hover),
     }
 }
 
@@ -245,7 +286,13 @@ fn line(text: String, size: f32, weight: TextWeight, role: SemanticColorRole) ->
 }
 
 /// 图，成组的右下角带成员数。`named` 时没有画面的卡片在底部写名字。
-fn picture(cell: &CardCell, item: CardItem, current: &CardView, named: bool) -> AnyView {
+fn picture(
+    cell: &CardCell,
+    item: CardItem,
+    current: &CardView,
+    named: bool,
+    hover: Hover,
+) -> AnyView {
     let geometry = cell.geometry;
     let look = move || {
         item.try_with(|card| card.face.preview.clone())
@@ -263,25 +310,27 @@ fn picture(cell: &CardCell, item: CardItem, current: &CardView, named: bool) -> 
             &cell.key,
         )
     });
+    let listing = file_list(cell, item);
     // 成员可能后读到，数目也会变，跟着卡片仓走。
     let badge = move || {
-        item.try_with(|card| card.face.group.as_ref().map(|group| group.badge.clone()))
-            .flatten()
+        item.try_with(|card| card.face.badge.clone())
             .unwrap_or_default()
     };
     let badge = {
         widget(pinned(
             crate::theme_map::tiers::pad_xy(Stack::row(0.0), SpacingStep::Sm, SpacingStep::Xxs)
                 .radius(RadiusTier::Full)
-                .surface(SemanticColorRole::Surface),
+                .with_layout(|layout| {
+                    layout.paint_colors.background = Some(crate::theme_map::MEDIA_CHIP);
+                }),
             if named { Pin::TopEnd } else { Pin::BottomEnd },
         ))
-        .visible(move || !badge().is_empty())
+        .visible(move || !hover.get() && !badge().is_empty())
         .children((widget(line(
             untrack(badge),
             12.0,
             TextWeight::Medium,
-            SemanticColorRole::Text,
+            SemanticColorRole::OnMedia,
         ))
         .prop::<String, fields::text::value>(badge),))
         .key(view_key("file-badge", &cell.key))
@@ -293,8 +342,10 @@ fn picture(cell: &CardCell, item: CardItem, current: &CardView, named: bool) -> 
             Pin::Bottom,
         ))
         .visible(move || {
-            item.try_with(|card| card.face.preview.texture.is_none())
-                .unwrap_or(false)
+            item.try_with(|card| {
+                card.face.preview.texture.is_none() && files_of(&card.face).is_empty()
+            })
+            .unwrap_or(false)
         })
         .children((bound(
             style::centered(line(
@@ -314,7 +365,80 @@ fn picture(cell: &CardCell, item: CardItem, current: &CardView, named: bool) -> 
         geometry.preview_width,
         geometry.preview_height,
     ))
-    .children((preview, name, badge))
+    .children((
+        preview,
+        listing,
+        name,
+        badge,
+        super::hover::layers(cell, item, current, hover),
+    ))
+    .into_any()
+}
+
+/// 折起来的一组一张图都没有时，要列出来的文件。
+fn files_of(face: &CardFace) -> &[(String, String)] {
+    let group = face.group.as_ref().filter(|_| face.preview.slot.is_none());
+    group.map_or(&[], |group| &group.files)
+}
+
+/// 没有图的一组：盖在占位底色上的清单，名字在左、大小在右。
+pub(super) fn file_list(cell: &CardCell, item: CardItem) -> AnyView {
+    let count = move || {
+        item.try_with(|card| files_of(&card.face).len())
+            .unwrap_or_default()
+    };
+    let muted = SemanticColorRole::Muted;
+    widget(
+        filling(Stack::column(0.0).gap_theme(SpacingStep::Sm))
+            .surface(SemanticColorRole::Subtle)
+            .radius(RadiusTier::Md)
+            .with_layout(|layout| {
+                tiers::padding(layout, &tiers::Edge::X, SpacingStep::Xl);
+                tiers::padding(layout, &tiers::Edge::Y, SpacingStep::Xl);
+                layout.position = PositionSpec::Absolute;
+                layout.offset_left = Some(LengthSpec::Px(0.0));
+                layout.offset_top = Some(LengthSpec::Px(0.0));
+                layout.overflow_y = OverflowSpec::Hidden;
+                layout.pointer_events = Some(PointerEventsSpec::None);
+            }),
+    )
+    .visible(move || count() > 0)
+    .children(
+        (0..LISTED_FILES)
+            .map(|at| {
+                let text = move |pick: fn(&(String, String)) -> &String| {
+                    move || {
+                        item.try_with(|card| {
+                            files_of(&card.face).get(at).map(|file| pick(file).clone())
+                        })
+                        .flatten()
+                        .unwrap_or_default()
+                    }
+                };
+                let mut name = line(
+                    String::new(),
+                    12.0,
+                    TextWeight::Regular,
+                    SemanticColorRole::Text,
+                );
+                Arc::make_mut(&mut name.style.layout).flex_grow = Some(1.0);
+                let size = line(String::new(), 12.0, TextWeight::Regular, muted);
+                widget(
+                    style::row(SpacingStep::Md)
+                        .align(AlignSpec::Center)
+                        .width(LengthSpec::Fill)
+                        .min_width(LengthSpec::Px(0.0)),
+                )
+                .visible(move || count() > at)
+                .children((
+                    widget(name).prop::<String, fields::text::value>(text(|file| &file.0)),
+                    widget(size).prop::<String, fields::text::value>(text(|file| &file.1)),
+                ))
+                .into_any()
+            })
+            .collect::<Vec<_>>(),
+    )
+    .key(view_key("file-listing", &cell.key))
     .into_any()
 }
 
@@ -427,7 +551,7 @@ fn bar(cell: &CardCell, item: CardItem, current: &CardView) -> AnyView {
 }
 
 /// 成组：封面，右边标题、说明，底部几个成员。放不下的成员不画。
-fn panel(cell: &CardCell, item: CardItem, current: &CardView) -> AnyView {
+fn panel(cell: &CardCell, item: CardItem, current: &CardView, hover: Hover) -> AnyView {
     let room = ((cell.geometry.preview_height - PANEL_HEAD) / MEMBER_LINE).max(0.0) as usize;
     let members = (0..PANEL_MEMBERS.min(room))
         .map(|index| {
@@ -513,7 +637,7 @@ fn panel(cell: &CardCell, item: CardItem, current: &CardView) -> AnyView {
     Arc::make_mut(&mut cover.face).group = None;
     widget(filling(Stack::row(0.0)))
         .children((
-            picture(cell, item, &cover, false),
+            picture(cell, item, &cover, false, hover),
             widget(side).children((head, list)),
         ))
         .into_any()

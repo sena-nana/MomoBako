@@ -1,4 +1,4 @@
-//! 插件界面交回的候选动作：先查出现在的值做成给用户确认的清单，确认以后执行，执行完能整批撤销。
+//! 插件界面交回的候选动作：先查出现在的值做成给用户确认的清单，确认以后执行，执行完能整件撤销。
 //!
 //! 插件只提建议。改元数据只能写候选能写的字段（评分、标签、注释这些归用户的不行），重命名不改扩展名，
 //! 移动只能去已有的文件夹。执行前逐个核对现值，用户确认期间变过的不动。
@@ -59,10 +59,10 @@ pub(super) fn plan(
         .into_iter()
         .map(|action| Ok((want(&action, &writable)?, action.asset_id)))
         .collect::<Result<Vec<_>, PluginCallError>>()?;
-    let planned = read_repository(state, repo_id, limit, |tx| {
+    let planned = read_repository(state, repo_id, limit, |tx, library| {
         let mut planned = Vec::new();
         for (wanted, asset_id) in &wanted {
-            let Some(summary) = active_asset(tx, repo_id, asset_id)? else {
+            let Some(summary) = active_asset(tx, library, asset_id)? else {
                 return Ok(Err(asset_id.clone()));
             };
             let metadata = load_metadata_map_from_transaction(tx, asset_id)?;
@@ -104,12 +104,12 @@ fn want(action: &RawAction, writable: &CandidateFields) -> Result<Wanted, Plugin
         }
         "entry.rename" => {
             let name = text("name")?;
-            if name.is_empty()
-                || matches!(name, "." | "..")
-                || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-                || name.contains(char::is_control)
-            {
+            // 扩展名由宿主接回去，这里只看插件写的这一段。
+            if name.is_empty() || matches!(name, "." | "..") {
                 return Err(invalid(format!("不能用作文件名：{name}")));
+            }
+            if let Some(problem) = entry_name_problem(&format!("{name}.x")) {
+                return Err(invalid(format!("不能用作文件名：{name}。{problem}")));
             }
             Ok(Wanted::Rename(name.to_string()))
         }
@@ -169,7 +169,10 @@ fn compare(
     })
 }
 
-/// 执行用户确认过的动作，一个失败不影响其他的。
+/// 执行用户确认过的动作，一个失败不影响其他的。整批登记成一件事，一起撤销。
+///
+/// 算法：挨着的改名合成一次批量改名，集数顺延、互换名字这些互相占着名字的也能改成；其余一步一步做。
+/// 非本地资源库改路径以后素材会换编号，所以每走一步记下素材现在的编号和路径，同一素材的下一步用新的。
 pub(in super::super) fn apply(
     state: &RepositoryState,
     repo_id: &str,
@@ -177,142 +180,78 @@ pub(in super::super) fn apply(
     actions: Vec<PluginUiAction>,
 ) -> Result<PluginUiActionsResult, String> {
     let source = format!("plugin-ui:{plugin_id}");
-    let steps = actions
-        .into_iter()
-        .map(|action| Step {
-            place: Place {
-                asset_id: action.asset_id.clone(),
-                path: action.path.clone(),
-            },
-            changes: action.changes.clone(),
-            action,
-            revision_id: None,
-        })
-        .collect();
-    Ok(run(state, repo_id, steps, |step| {
-        update_metadata(state, repo_id, &source, &step.place.asset_id, &step.changes).map(Some)
-    }))
-}
-
-/// 从后往前撤销。之后又改过的素材不动，写进 `failures`。
-pub(in super::super) fn undo(
-    state: &RepositoryState,
-    repo_id: &str,
-    done: Vec<PluginUiDone>,
-) -> Result<PluginUiActionsResult, String> {
-    let steps = done
-        .into_iter()
-        .rev()
-        .map(|done| Step {
-            place: Place {
-                asset_id: done.asset_id,
-                path: done.path,
-            },
-            changes: reversed(&done.action.changes),
-            action: done.action,
-            revision_id: done.revision_id,
-        })
-        .collect();
-    Ok(run(state, repo_id, steps, |step| {
-        let revision_id = step.revision_id.clone().ok_or("没有可以撤销的修订")?;
-        let response = state.undo_metadata_batch(MetadataBatchUndoRequest {
-            repo_id: repo_id.to_string(),
-            changes: vec![MetadataBatchChange {
-                asset_id: step.place.asset_id.clone(),
-                revision_id: revision_id.clone(),
-            }],
-        })?;
-        match response.failures.into_iter().next() {
-            Some(failure) => Err(failure.error),
-            None => Ok(Some(revision_id)),
-        }
-    }))
-}
-
-/// 要走的一步：素材现在在哪、改哪几处。
-struct Step {
-    /// 用户确认的那个动作，结果里原样带回。
-    action: PluginUiAction,
-    place: Place,
-    changes: Vec<PluginUiChange>,
-    revision_id: Option<String>,
-}
-
-/// 逐步执行。
-///
-/// 算法：挨着的改名合成一次批量改名，集数顺延、互换名字这些互相占着名字的也能改成；其余一步一步做。
-/// 非本地资源库改路径以后素材会换编号，所以每走一步记下素材现在的编号和路径，同一素材的下一步用新的。
-fn run(
-    state: &RepositoryState,
-    repo_id: &str,
-    steps: Vec<Step>,
-    metadata: impl Fn(&Step) -> Result<Option<String>, String>,
-) -> PluginUiActionsResult {
+    let plugin = plugin_catalog(&state.root)
+        .manifest(plugin_id)
+        .map_or_else(|| plugin_id.to_string(), |manifest| manifest.name.clone());
+    let mut operation = Operation::begin(
+        state,
+        repo_id,
+        state.desktop_origin(),
+        OperationKind::Plugin,
+        move |count| format!("用「{plugin}」改了 {count} 项"),
+    )?;
     let mut result = PluginUiActionsResult::default();
     // 动作里的素材编号 → 现在的位置。
     let mut places = BTreeMap::<String, Place>::new();
-    let mut steps = steps.into_iter().peekable();
-    while let Some(first) = steps.next() {
-        let kind = first.action.kind;
+    let mut actions = actions.into_iter().peekable();
+    while let Some(first) = actions.next() {
+        let kind = first.kind;
         let mut group = vec![first];
         while kind == PluginUiActionKind::Rename {
-            let next = steps.next_if(|next| {
-                next.action.kind == kind
-                    && group
-                        .iter()
-                        .all(|step| step.action.asset_id != next.action.asset_id)
+            let next = actions.next_if(|next| {
+                next.kind == kind && group.iter().all(|action| action.asset_id != next.asset_id)
             });
             match next {
                 Some(next) => group.push(next),
                 None => break,
             }
         }
-        for step in &mut group {
-            if let Some(place) = places.get(&step.action.asset_id) {
-                step.place = place.clone();
-            }
-        }
-        let outcomes = match kind {
-            PluginUiActionKind::UpdateMetadata => group
-                .iter()
-                .map(|step| metadata(step).map(|revision| (step.place.clone(), revision)))
-                .collect::<Vec<_>>(),
-            PluginUiActionKind::Move => group
-                .iter()
-                .map(|step| {
-                    move_asset(state, repo_id, &step.place, &step.changes)
-                        .map(|place| (place, None))
+        let at = group
+            .iter()
+            .map(|action| {
+                places.get(&action.asset_id).cloned().unwrap_or(Place {
+                    asset_id: action.asset_id.clone(),
+                    path: action.path.clone(),
                 })
+            })
+            .collect::<Vec<_>>();
+        let steps = at
+            .iter()
+            .zip(&group)
+            .map(|(place, action)| (place, action.changes.as_slice()))
+            .collect::<Vec<_>>();
+        let outcomes = match kind {
+            PluginUiActionKind::UpdateMetadata => steps
+                .iter()
+                .map(|(place, changes)| {
+                    update_metadata(&mut operation, &source, &place.asset_id, changes)
+                        .map(|()| (*place).clone())
+                })
+                .collect::<Vec<_>>(),
+            PluginUiActionKind::Move => steps
+                .iter()
+                .map(|(place, changes)| move_asset(&mut operation, repo_id, place, changes))
                 .collect(),
-            PluginUiActionKind::Rename => {
-                let items = group
-                    .iter()
-                    .map(|step| (&step.place, step.changes.as_slice()))
-                    .collect::<Vec<_>>();
-                rename_assets(state, repo_id, &items)
-                    .into_iter()
-                    .map(|outcome| outcome.map(|place| (place, None)))
-                    .collect()
-            }
+            PluginUiActionKind::Rename => rename_assets(&mut operation, repo_id, &steps),
         };
-        for (step, outcome) in group.into_iter().zip(outcomes) {
-            if let Ok((place, _)) = &outcome {
-                places.insert(step.action.asset_id.clone(), place.clone());
+        for (action, outcome) in group.into_iter().zip(outcomes) {
+            if let Ok(place) = &outcome {
+                places.insert(action.asset_id.clone(), place.clone());
             }
-            result.note(step.action, outcome);
+            result.note(action, outcome);
         }
     }
-    result
+    result.operation_id = operation.finish(None)?;
+    Ok(result)
 }
 
 impl PluginUiActionsResult {
-    fn note(&mut self, action: PluginUiAction, outcome: Result<(Place, Option<String>), String>) {
+    fn note(&mut self, action: PluginUiAction, outcome: Result<Place, String>) {
         match outcome {
-            Ok((place, revision_id)) => self.done.push(PluginUiDone {
+            Ok(place) => self.done.push(PluginUiDone {
                 action,
                 asset_id: place.asset_id,
                 path: place.path,
-                revision_id,
             }),
             Err(error) => {
                 crate::app_log!(
@@ -332,27 +271,14 @@ impl PluginUiActionsResult {
     }
 }
 
-fn reversed(changes: &[PluginUiChange]) -> Vec<PluginUiChange> {
-    changes
-        .iter()
-        .map(|change| PluginUiChange {
-            field: change.field.clone(),
-            before: change.after.clone(),
-            after: change.before.clone(),
-        })
-        .collect()
-}
-
-/// 写元数据，返回写下的修订。有一个字段和确认时看到的不一样就都不写。
+/// 写元数据。有一个字段和确认时看到的不一样就都不写。
 fn update_metadata(
-    state: &RepositoryState,
-    repo_id: &str,
+    operation: &mut Operation<'_>,
     source: &str,
     asset_id: &str,
     changes: &[PluginUiChange],
-) -> Result<String, String> {
-    let (repo, mut connection) = open_repository(state, repo_id)?;
-    let writable = CandidateFields::load(state)?;
+) -> Result<(), String> {
+    let writable = CandidateFields::load(operation.state())?;
     if let Some(change) = changes
         .iter()
         .find(|change| !writable.allows(&change.field))
@@ -360,30 +286,23 @@ fn update_metadata(
         return Err(format!("插件不能改字段：{}", change.field));
     }
     let mut stale = false;
-    let revision = patch_asset(
-        state,
-        &repo,
-        &mut connection,
-        asset_id,
-        source,
-        |current, _| {
-            stale = changes.iter().any(|change| {
-                current
-                    .get(&change.field)
-                    .unwrap_or(&serde_json::Value::Null)
-                    != &change.before
-            });
-            if stale {
-                return BTreeMap::new();
-            }
-            changes
-                .iter()
-                .map(|change| (change.field.clone(), change.after.clone()))
-                .collect()
-        },
-    )?;
+    let revision = operation.patch_asset(asset_id, source, |current, _| {
+        stale = changes.iter().any(|change| {
+            current
+                .get(&change.field)
+                .unwrap_or(&serde_json::Value::Null)
+                != &change.before
+        });
+        if stale {
+            return BTreeMap::new();
+        }
+        changes
+            .iter()
+            .map(|change| (change.field.clone(), change.after.clone()))
+            .collect()
+    })?;
     match revision {
-        Some(revision) => Ok(revision),
+        Some(_) => Ok(()),
         None if stale => Err("确认以后又改过，没有动它".to_string()),
         None => Err("没有写下修订".to_string()),
     }

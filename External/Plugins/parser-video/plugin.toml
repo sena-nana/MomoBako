@@ -12,10 +12,12 @@ sha256 = "sha256:build"
 [provides]
 protocols = [
   { protocol_id = "momobako.metadata.candidates.batch", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.metadata.defaults.batch", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
 ]
-protocol_classes = { "momobako.metadata.candidates.batch" = "effect" }
+protocol_classes = { "momobako.metadata.candidates.batch" = "effect", "momobako.metadata.defaults.batch" = "effect" }
 handler_bindings = [
   { binding_id = "binding:momobako.parser.video:momobako.metadata.candidates.batch", plugin_id = "momobako.parser.video", protocol_id = "momobako.metadata.candidates.batch", target_protocol_id = "momobako.metadata.candidates.batch", target_runner_hint = "momobako.parser.video.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.parser.video:momobako.metadata.defaults.batch", plugin_id = "momobako.parser.video", protocol_id = "momobako.metadata.defaults.batch", target_protocol_id = "momobako.metadata.defaults.batch", target_runner_hint = "momobako.parser.video.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
 ]
 resource_schemas = []
 resource_providers = []
@@ -44,7 +46,7 @@ workflows = []
 runner_id = "momobako.parser.video.runner"
 plugin_id = "momobako.parser.video"
 plugin_generation = 1
-accepted_protocol_ids = ["momobako.metadata.candidates.batch"]
+accepted_protocol_ids = ["momobako.metadata.candidates.batch", "momobako.metadata.defaults.batch"]
 purity = "effectful"
 execution_class = "io"
 invocation_mode = "sync_exclusive"

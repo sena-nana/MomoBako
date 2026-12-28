@@ -151,16 +151,14 @@ fn action(id: &str, status: &str, enabled: bool) -> RepositoryAction {
 fn connection() -> ExternalApiConnectionStatus {
     ExternalApiConnectionStatus {
         base_url: "http://127.0.0.1:9/external/v1".into(),
-        token: "1234567890abcdef".into(),
         version: "1".into(),
-        started_at: "2026-01-01T00:00:00Z".into(),
         ready: true,
-        connection_file_path: "external-api.json".into(),
     }
 }
 
 fn repository(id: &str, plugin_id: &str, name: &str) -> RepositorySummary {
     RepositorySummary {
+        synced: false,
         repo_id: id.into(),
         name: id.into(),
         path: format!("C:/{id}"),
@@ -174,6 +172,7 @@ fn repository(id: &str, plugin_id: &str, name: &str) -> RepositorySummary {
         asset_count: 0,
         updated_at: String::new(),
         local_cache: None,
+        library: None,
         authentication: None,
     }
 }
@@ -250,6 +249,7 @@ fn audio_labels(view: &support::AudioView) -> Vec<String> {
 fn attach_repository(model: &mut ShellViewModel, capabilities: Vec<String>) {
     model.workspace.active_repo_id = Some("repo".into());
     model.workspace.repositories = vec![WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "资料库".into(),
         path: "C:/repo".into(),
@@ -260,6 +260,7 @@ fn attach_repository(model: &mut ShellViewModel, capabilities: Vec<String>) {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     }];
 }

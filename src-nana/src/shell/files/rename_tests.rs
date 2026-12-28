@@ -19,7 +19,8 @@ fn rename_selects_the_snapshot_entry_with_the_new_name() {
     state.rows = vec![
         row("cover.png", "cover.png", "file"),
         row("notes.txt", "notes.txt", "file"),
-    ];
+    ]
+    .into();
     state.selected = vec!["cover.png".into()];
     state.primary = Some("cover.png".into());
     state.anchor = Some("cover.png".into());
@@ -53,7 +54,7 @@ fn rename_selects_the_snapshot_entry_with_the_new_name() {
     assert_eq!(state.anchor.as_deref(), Some("poster.png"));
 
     let mut failed = FilesState::default();
-    failed.rows = vec![row("cover.png", "cover.png", "file")];
+    failed.rows = vec![row("cover.png", "cover.png", "file")].into();
     failed.selected = vec!["cover.png".into()];
     failed.primary = Some("cover.png".into());
     failed.reduce(&ctx, FilesMessage::OpenDialog(FileDialog::Rename));
@@ -72,7 +73,7 @@ fn rename_selects_the_snapshot_entry_with_the_new_name() {
     assert_eq!(failed.primary.as_deref(), Some("cover.png"));
 
     let mut missing = FilesState::default();
-    missing.rows = vec![row("cover.png", "cover.png", "file")];
+    missing.rows = vec![row("cover.png", "cover.png", "file")].into();
     missing.selected = vec!["cover.png".into()];
     missing.primary = Some("cover.png".into());
     missing.reduce(&ctx, FilesMessage::OpenDialog(FileDialog::Rename));
@@ -93,7 +94,7 @@ fn rename_selects_the_snapshot_entry_with_the_new_name() {
 
     let mut category = FilesState::default();
     category.current_path = "photos".into();
-    category.rows = vec![row("keep", "keep", "file")];
+    category.rows = vec![row("keep", "keep", "file")].into();
     category.selected = vec!["photos/cover.png".into()];
     category.primary = Some("photos/cover.png".into());
     let category_ctx = FileContext {
@@ -134,13 +135,15 @@ fn rename_selects_the_snapshot_entry_with_the_new_name() {
     sidebar.rows = vec![
         row("photos", "photos", "directory"),
         row("cover.png", "cover.png", "file"),
-    ];
+    ]
+    .into();
     sidebar.selected = vec!["cover.png".into()];
     sidebar.primary = Some("cover.png".into());
     sidebar.enqueue(FilesEffect::Rename {
         repo_id: "repo".into(),
         path: "photos".into(),
         new_name: "albums".into(),
+        expected: Vec::new(),
     });
     sidebar.reduce(
         &ctx,
@@ -184,6 +187,7 @@ fn writable() -> FileContext {
 
 fn entry(path: &str, name: &str, kind: &str) -> FileBrowserEntry {
     FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,

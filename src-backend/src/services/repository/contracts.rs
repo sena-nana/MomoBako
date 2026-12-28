@@ -2,22 +2,34 @@
 
 use super::*;
 
+mod archive;
 mod browser;
 mod catalog;
+mod conditions;
+mod entry_list;
 mod files;
+mod gather;
 mod grouping;
 mod lookup;
+mod operation;
 mod organize;
 mod plugin_ui;
 mod repository;
 mod system;
+mod take;
 
+pub use archive::*;
 pub use browser::*;
 pub use catalog::*;
+pub use conditions::*;
+pub use entry_list::*;
 pub use files::*;
+pub use gather::*;
 pub use grouping::*;
 pub use lookup::*;
+pub use operation::*;
 pub use organize::*;
 pub use plugin_ui::*;
 pub use repository::*;
 pub use system::*;
+pub use take::*;

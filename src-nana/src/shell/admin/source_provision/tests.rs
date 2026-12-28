@@ -89,6 +89,7 @@ fn model() -> ShellViewModel {
 /// 已登录的网易云仓库，缓存在 `D:/cache/old`。
 fn with_repository(model: &mut ShellViewModel) {
     model.workspace.repositories.push(WorkspaceRepository {
+        synced: false,
         repo_id: REPO.into(),
         name: "桃子的网易云".into(),
         path: "netease-cloud-music://account/10086".into(),
@@ -99,9 +100,11 @@ fn with_repository(model: &mut ShellViewModel) {
         cache_status: "ready".into(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model.admin.note_backends(&[RepositorySummary {
+        synced: false,
         repo_id: REPO.into(),
         name: "桃子的网易云".into(),
         path: "netease-cloud-music://account/10086".into(),
@@ -119,6 +122,7 @@ fn with_repository(model: &mut ShellViewModel) {
             path: Some("D:/cache/old".into()),
             status: "ready".into(),
         }),
+        library: None,
         authentication: Some(RepositoryAuthenticationStatus {
             required: true,
             logged_in: true,
@@ -424,6 +428,7 @@ fn new_account_creates_the_repository_without_secrets_then_syncs() {
         AdminMessage::SourceRepositoryCreated {
             name: "桃子".into(),
             result: Ok(RepositorySummary {
+                synced: false,
                 repo_id: REPO.into(),
                 name: "桃子".into(),
                 path: "D:/cache/new".into(),
@@ -441,6 +446,7 @@ fn new_account_creates_the_repository_without_secrets_then_syncs() {
                     path: None,
                     status: "ready".into(),
                 }),
+                library: None,
                 authentication: None,
             }),
         },

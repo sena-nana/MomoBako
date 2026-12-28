@@ -35,11 +35,7 @@ pub(super) fn pace(provider: &LookupProvider) -> String {
 }
 
 pub(super) fn not_found(provider: &LookupProvider) -> String {
-    let noun = if provider.library_kinds.iter().any(|kind| kind == "audio") {
-        "录音"
-    } else {
-        "结果"
-    };
+    let noun = provider.result_name.as_deref().unwrap_or("结果");
     let keys = &provider.query_fields[..provider.query_fields.len().min(2)];
     format!("没有找到匹配的{noun}。改一下{}再试。", join(keys, "或"))
 }

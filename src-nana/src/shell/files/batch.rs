@@ -1,19 +1,24 @@
-//! 多选时的批量编辑：给选中的文件加减标签、设评分，并能整批撤销。
+//! 多选时的批量编辑：给选中的文件加减标签、设评分，并能整批撤销（`shell/operations.rs`）。
 //!
 //! 只作用于有素材 id 的本地文件；文件夹和在线条目跳过。服务逐个写入并报告结果，成功的行当场换上新值，
 //! 不重读目录，选择和滚动位置不动。结果和「撤销」只跟着发起时的那份选择，换了选择就不再显示。
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
-use crate::backend::services::repository::PluginManifest;
+use crate::backend::services::repository::{OperationAction, OperationOutcome, PluginManifest};
 
 use super::super::ShellViewModel;
 use super::super::inspect::refresh_asset::selected_asset_id;
 use super::super::inspect::support::{map_rating, map_tags};
+use super::super::operations;
 use super::super::workspace::WorkspaceEffect;
+use super::manual_group;
 use super::{FileContext, FileRow, FilesEffect, FilesState};
+
+/// 整组只改成了一部分时，接在说明后面。
+const SPLIT_GROUP: &str = "。没有一起改的文件会分在另一组";
 
 /// 一次批量编辑改什么。
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -28,12 +33,18 @@ pub enum BatchChange {
     AdoptCandidates,
     /// 逐个素材写的字段，键是素材编号：候选写进整组。
     Fields(BTreeMap<String, BTreeMap<String, Value>>),
+    /// 手动组：没有编号时把选中的合成一组（没有名字就是离开），有编号时给那一整组改名或拆开。
+    Group {
+        id: Option<String>,
+        title: Option<String>,
+    },
 }
 
-/// 服务报回来的结果。`changes` 是改掉的素材和各自写下的修订，撤销时原样交回去。
+/// 服务报回来的结果：改掉的素材，和能把它们一起撤回去的那条操作记录（读候选没有）。
 #[derive(Clone, Debug, Default)]
 pub struct BatchOutcome {
-    pub changes: Vec<(String, String)>,
+    pub operation_id: Option<String>,
+    pub changed: Vec<String>,
     pub failures: Vec<String>,
 }
 
@@ -41,23 +52,40 @@ pub struct BatchOutcome {
 pub enum BatchMessage {
     SetTagDraft(String),
     Apply(BatchChange),
+    /// 把选中的合成一组、拆开或拿出来，按现在选中的算。
+    ToggleGroup,
+    /// 把这一条代表的文件夹改回普通文件夹，或者（`true`）改回一件。
+    WholeFolder {
+        path: String,
+        whole: bool,
+    },
+    /// 正在改的组名：哪一组，写成了什么。
+    SetGroupTitle(String, String),
+    /// 把改好的组名写给整组。
+    RenameGroup,
+    /// 在卡片上给这一个文件打分，不用先选中。
+    RateRow {
+        path: String,
+        rating: i64,
+    },
     /// 给正在看的这一个文件读候选。
     ReadCurrent,
+    /// 撤销说明里写的那一次。
     Undo,
-    /// `undo` 为真是撤销的结果。
     Finished {
         repo_id: String,
-        undo: bool,
         result: Result<BatchOutcome, String>,
     },
 }
 
-/// 撤销一批要用的：各素材的修订，和改之前列表行上的元数据与标签。
+/// 说明里写的那一次还能撤销。
 #[derive(Clone, Debug)]
 struct BatchUndo {
-    repo_id: String,
-    changes: Vec<(String, String)>,
-    previous: HashMap<String, (BTreeMap<String, Value>, Vec<String>)>,
+    operation_id: String,
+    /// 改了元数据的素材；批量重命名没有。
+    changed: Vec<String>,
+    /// 批量重命名动的是文件，撤销前播放器要先放开。
+    moves_files: bool,
     /// 这一批是候选写进整组，「撤销」跟在补全的说明后面。
     fields: bool,
 }
@@ -70,27 +98,35 @@ pub(in crate::shell) enum NotePlace {
     Completion,
     /// 「联网查信息」。
     Lookup,
+    /// 不写在详情里：在卡片上打的分，结果就在卡片上。
+    Card,
 }
-
-/// 改成了名字的文件：资源库，各文件的旧路径和新路径。
-pub(super) type RenamedFiles = (String, Vec<(String, String)>);
 
 /// 批量编辑的界面状态。
 #[derive(Clone, Debug, Default)]
 pub struct BatchEdit {
     pub(in crate::shell) tag_draft: String,
+    pub(in crate::shell) group_draft: manual_group::TitleDraft,
+    /// 等上一次写完再写的整组改名或拆开。
+    pub(super) group_waiting: Option<BatchChange>,
     /// 在途的改动；撤销在途时是 `None` 而 `busy` 为真。
-    pending: Option<BatchChange>,
-    busy: bool,
+    pub(super) pending: Option<BatchChange>,
+    pub(super) busy: bool,
+    /// 这一批交出去几个素材；后端跟着改的不算。
+    sent: usize,
     note: String,
     /// 发起时的选择，结果和撤销只在它没变时显示。
-    selection: Vec<String>,
+    pub(super) selection: Vec<String>,
     undo: Option<BatchUndo>,
-    /// 上一次批量重命名改成了的（资源库，旧路径和新路径），和 `undo` 最多有一个。
-    pub(super) renamed: Option<RenamedFiles>,
     /// 只给这一个素材读候选，或者从它的候选写进整组时，是它的 id，结果写在 `place`。
     single: Option<String>,
     place: NotePlace,
+    /// 在卡片上点了、等前一次写完再写的评分：素材 id 和点的那颗星。
+    ratings: VecDeque<(String, i64)>,
+    /// 卡片上的评分在写时，之前那次批量编辑的说明和撤销先放在这里，写完放回去。
+    held: Option<Box<BatchEdit>>,
+    /// 这次卡片上的评分写的正是编辑器里的那个，写之前停住了编辑器。
+    editor_held: bool,
 }
 
 impl FilesState {
@@ -122,9 +158,7 @@ impl FilesState {
         }
         (
             &self.batch.note,
-            (self.batch.undo.is_some() || self.batch.renamed.is_some())
-                && !self.batch.busy
-                && !self.mutating,
+            self.batch.undo.is_some() && !self.batch.busy && !self.mutating,
         )
     }
 
@@ -152,7 +186,7 @@ impl FilesState {
     pub(in crate::shell) fn retire_fields(&mut self, asset_id: &str) {
         let batch = &mut self.batch;
         let holds = batch.undo.as_ref().is_some_and(|undo| {
-            undo.fields && undo.changes.iter().any(|(changed, _)| changed == asset_id)
+            undo.fields && undo.changed.iter().any(|changed| changed == asset_id)
         });
         if holds && !batch.busy {
             batch.undo = None;
@@ -167,30 +201,48 @@ impl FilesState {
             && self.batch.undo.as_ref().is_some_and(|undo| undo.fields)
     }
 
-    fn apply_batch(&mut self, ctx: &FileContext, change: BatchChange, single: Option<String>) {
+    pub(super) fn apply_batch(
+        &mut self,
+        ctx: &FileContext,
+        change: BatchChange,
+        single: Option<String>,
+    ) {
+        // 只改一个素材时按它自己算，不看选中了哪些。
+        let targets = match &single {
+            Some(asset_id) => self
+                .listed_rows(ctx)
+                .into_iter()
+                .filter(|row| row.asset_id.as_ref() == Some(asset_id))
+                .collect(),
+            None => self.batch_rows(ctx),
+        };
         let change = match change {
             BatchChange::AddTag(tag) | BatchChange::RemoveTag(tag) if tag.trim().is_empty() => {
                 return;
             }
             BatchChange::AddTag(tag) => BatchChange::AddTag(tag.trim().to_string()),
             // 再点当前这一颗星是清掉评分，和单个文件的星级一样。
-            BatchChange::Rating(rating) if common_rating(&self.batch_rows(ctx)) == Some(rating) => {
+            BatchChange::Rating(rating) if common_rating(&targets) == Some(rating) => {
                 BatchChange::Rating(0)
             }
             change => change,
         };
         let asset_ids = match (&change, &single) {
             (BatchChange::Fields(patches), _) => patches.keys().cloned().collect(),
+            // 给整组的改动由后端找齐成员，不带现在选中的，免得把别的文件加进去。
+            (BatchChange::Group { id: Some(_), .. }, _) => Vec::new(),
             (_, Some(asset_id)) => vec![asset_id.clone()],
-            (_, None) => self
-                .batch_rows(ctx)
+            (_, None) => targets
                 .iter()
                 .filter_map(|row| row.asset_id.clone())
                 .collect::<Vec<_>>(),
         };
-        let (Some(repo_id), false, false) =
-            (ctx.repo_id.clone(), self.batch.busy, asset_ids.is_empty())
-        else {
+        let whole_group = matches!(change, BatchChange::Group { id: Some(_), .. });
+        let (Some(repo_id), false, false) = (
+            ctx.repo_id.clone(),
+            self.batch.busy,
+            asset_ids.is_empty() && !whole_group,
+        ) else {
             eprintln!("Nana 现在不能批量编辑");
             return;
         };
@@ -202,12 +254,13 @@ impl FilesState {
         self.batch.place = NotePlace::Completion;
         self.batch.note = match change {
             BatchChange::ReadCandidates => format!("正在读取 {} 个文件", asset_ids.len()),
+            _ if whole_group => "正在更新这一组".into(),
             _ => format!("正在更新 {} 个文件", asset_ids.len()),
         };
         self.batch.undo = None;
-        self.batch.renamed = None;
         self.batch.selection = self.selected.clone();
         self.batch.pending = Some(change.clone());
+        self.batch.sent = asset_ids.len();
         self.effects.push(FilesEffect::BatchMetadata {
             repo_id,
             asset_ids,
@@ -215,37 +268,25 @@ impl FilesState {
         });
     }
 
-    /// 批量重命名的结果也写在这里；`renamed` 是能撤销的改动，取代之前那次的撤销。
-    pub(super) fn note_rename(&mut self, note: String, renamed: Option<RenamedFiles>) {
+    /// 批量重命名的结果也写在这里，按 `operation_id` 撤销，取代之前那次。
+    pub(super) fn note_rename(&mut self, note: String, operation_id: Option<String>) {
         self.batch = BatchEdit {
             tag_draft: std::mem::take(&mut self.batch.tag_draft),
+            group_draft: self.batch.group_draft.take(),
             note,
-            renamed,
+            undo: operation_id.map(|operation_id| BatchUndo {
+                operation_id,
+                changed: Vec::new(),
+                moves_files: true,
+                fields: false,
+            }),
             selection: self.selected.clone(),
             ..BatchEdit::default()
         };
     }
 
-    fn undo_batch(&mut self) {
-        if let Some((repo_id, renamed)) = self.batch.renamed.clone() {
-            self.undo_rename_batch(repo_id, renamed);
-            return;
-        }
-        let Some(undo) = self.batch.undo.as_ref().filter(|_| !self.batch.busy) else {
-            eprintln!("Nana 没有可以撤销的批量编辑");
-            return;
-        };
-        self.effects.push(FilesEffect::UndoBatchMetadata {
-            repo_id: undo.repo_id.clone(),
-            changes: undo.changes.clone(),
-        });
-        self.batch.busy = true;
-        self.batch.pending = None;
-        self.batch.note = "正在撤销".into();
-    }
-
-    /// 结果写回：改成了的行当场换上新值（撤销时换回旧值），说明写进面板。
-    fn finish_batch(&mut self, repo_id: &str, undo: bool, result: Result<BatchOutcome, String>) {
+    /// 结果写回：改成了的行当场换上新值，说明写进面板。
+    fn finish_batch(&mut self, result: Result<BatchOutcome, String>) {
         self.batch.busy = false;
         let pending = self.batch.pending.take();
         let outcome = match result {
@@ -257,77 +298,99 @@ impl FilesState {
             }
         };
         let changed = outcome
-            .changes
+            .changed
             .iter()
-            .map(|(asset_id, _)| asset_id.as_str())
+            .map(String::as_str)
             .collect::<HashSet<_>>();
-        let undone = self.batch.undo.take().filter(|_| undo);
-        // 整组没撤完的留着，用户处理好那几个文件以后还能再撤。
-        let left = undone
-            .as_ref()
-            .filter(|undone| undone.fields)
-            .map(|undone| {
-                let mut left = undone.clone();
-                left.changes
-                    .retain(|(asset_id, _)| !changed.contains(asset_id.as_str()));
-                left
-            });
-        self.batch.undo = left.filter(|left| !left.changes.is_empty());
-        let grouped = undone.as_ref().is_some_and(|undone| undone.fields)
-            || matches!(pending, Some(BatchChange::Fields(_)));
-        let mut previous = HashMap::new();
-        for row in self
-            .rows
-            .iter_mut()
-            .chain(self.virtual_rows.iter_mut())
-            .chain(self.category_rows.iter_mut())
+        let grouped = matches!(
+            pending,
+            Some(BatchChange::Fields(_) | BatchChange::Group { .. })
+        );
+        // 改名写成了，草稿没有再动过就收起来。
+        if !changed.is_empty()
+            && let Some(BatchChange::Group { title, .. }) = &pending
+            && self
+                .batch
+                .group_draft
+                .as_ref()
+                .map(|(_, draft)| draft.trim())
+                == title.as_deref()
         {
-            let Some(asset_id) = row
-                .asset_id
-                .clone()
-                .filter(|asset_id| changed.contains(asset_id.as_str()))
-            else {
-                continue;
-            };
-            if let Some(undone) = &undone {
-                if let Some((metadata, tags)) = undone.previous.get(&asset_id) {
-                    row.metadata.clone_from(metadata);
-                    row.tags.clone_from(tags);
-                }
-            } else if let Some(change) = &pending {
-                previous
-                    .entry(asset_id)
-                    .or_insert_with(|| (row.metadata.clone(), row.tags.clone()));
-                change.apply(row);
-            }
+            self.batch.group_draft = None;
         }
-        let verb = if undo { "撤销" } else { "更新" };
+        if let Some(change) = &pending {
+            let edit = |row: &mut FileRow| {
+                // 没读到内容的行不知道原来有哪些标签，不写半截的，等读到。
+                if !row.blank() {
+                    change.apply(row);
+                }
+            };
+            self.edit_assets(|id| changed.contains(id), edit);
+        }
         let mut note = match (changed.len(), &pending) {
             (0, Some(BatchChange::ReadCandidates)) => "没有读到新的信息".to_string(),
             (count, Some(BatchChange::ReadCandidates)) => {
                 format!("{count} 个文件读到新的信息，确认后采纳")
             }
+            (count, Some(BatchChange::Group { id, title })) if count > 0 => {
+                let sent = self.batch.sent.saturating_sub(outcome.failures.len());
+                manual_group::done_note(id.as_deref(), title.as_deref(), count, sent)
+            }
             (0, _) if outcome.failures.is_empty() => "选中的文件已经是这样".to_string(),
-            (0, _) => format!("没有{verb}任何文件"),
-            (count, _) => format!("已{verb} {count} 个文件"),
+            (0, _) => "没有更新任何文件".to_string(),
+            (count, _) => format!("已更新 {count} 个文件"),
         };
         if let Some(first) = outcome.failures.first() {
             for failure in &outcome.failures {
-                eprintln!("Nana 批量编辑有文件没有{verb}：{failure}");
+                eprintln!("Nana 批量编辑有文件没有更新：{failure}");
             }
             note.push_str(&format!("，{} 个失败：{first}", outcome.failures.len()));
-            if grouped && !changed.is_empty() {
-                note.push_str("。没有一起改的文件会分在另一组");
+            let same_group = matches!(pending, Some(BatchChange::Group { id: Some(_), .. }));
+            if grouped && !same_group && !changed.is_empty() {
+                note.push_str(SPLIT_GROUP);
             }
         }
         self.batch.note = note;
-        if !undo && !outcome.changes.is_empty() {
-            self.batch.undo = Some(BatchUndo {
-                repo_id: repo_id.to_string(),
-                changes: outcome.changes,
-                previous,
-                fields: grouped,
-            });
+        self.batch.undo = outcome.operation_id.map(|operation_id| BatchUndo {
+            operation_id,
+            changed: outcome.changed,
+            moves_files: false,
+            fields: grouped,
+        });
+    }
+
+    /// 说明里那一次撤销完了，或者在别处撤掉了：换上新的说明。没撤完的留着，处理好那几个文件以后还能再撤。
+    fn finish_undo(&mut self, result: &Result<OperationOutcome, String>) {
+        let batch = &mut self.batch;
+        batch.busy = false;
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                batch.note = format!("没有撤销：{error}");
+                return;
+            }
+        };
+        let mut note = match outcome.changed {
+            0 => "没有撤销任何文件".to_string(),
+            count => format!("已撤销 {count} 个文件"),
+        };
+        if let Some(first) = outcome.failures.first() {
+            note.push_str(&format!(
+                "，{} 个失败：{}：{}",
+                outcome.failures.len(),
+                first.path,
+                first.error
+            ));
+            if outcome.changed > 0 && batch.undo.as_ref().is_some_and(|undo| undo.fields) {
+                note.push_str(SPLIT_GROUP);
+            }
+        }
+        batch.note = note;
+        if let Some(undo) = &mut batch.undo {
+            undo.changed.retain(|id| !outcome.asset_ids.contains(id));
+        }
+        if !outcome.operation.as_ref().is_some_and(|left| left.can_undo) {
+            batch.undo = None;
         }
     }
 }
@@ -355,8 +418,12 @@ impl BatchChange {
                 let patch = row.asset_id.as_ref().and_then(|id| patches.get(id));
                 row.metadata.extend(patch.cloned().into_iter().flatten());
             }
+            Self::Group {
+                id: Some(_),
+                title: Some(title),
+            } => manual_group::retitle(row, title),
             // 写进去什么由后端定，随后静默重读目录。
-            Self::ReadCandidates | Self::AdoptCandidates => {}
+            Self::ReadCandidates | Self::AdoptCandidates | Self::Group { .. } => {}
         }
     }
 }
@@ -387,6 +454,10 @@ pub(in crate::shell) fn row_tags(row: &FileRow) -> Vec<String> {
 
 /// 这些行共同的评分；不一致或有一行读不到时为 `None`。
 pub(in crate::shell) fn common_rating(rows: &[&FileRow]) -> Option<i64> {
+    // 还没读到内容的不知道打了几分。
+    if rows.iter().any(|row| row.blank()) {
+        return None;
+    }
     let mut ratings = rows.iter().map(|row| map_rating(&row.metadata));
     let first = ratings.next()??;
     ratings.all(|rating| rating == Some(first)).then_some(first)
@@ -421,12 +492,14 @@ pub(in crate::shell) fn write_fields(
     place: NotePlace,
 ) -> Result<(), String> {
     let ctx = FileContext::from_model(model);
-    if model.files.batch.busy || ctx.repo_id.is_none() || patches.is_empty() {
+    let ready = ctx.repo_id.as_deref();
+    let ready = ready.filter(|_| !model.files.batch.busy && !patches.is_empty());
+    let Some(repo_id) = ready else {
         return Err("现在不能写进整组，稍后再试".into());
-    }
+    };
     model
         .inspect
-        .begin_batch_write(patches.keys().cloned().collect())?;
+        .begin_batch_write(repo_id, patches.keys().cloned().collect())?;
     let single = Some(asset_id.to_string());
     model
         .files
@@ -435,19 +508,114 @@ pub(in crate::shell) fn write_fields(
     Ok(())
 }
 
-/// 撤销整组的写入以前，先把这些素材的编辑器停住。
-fn hold_for_undo(model: &mut ShellViewModel) -> Result<(), String> {
-    let batch = &model.files.batch;
-    let undo = batch
-        .undo
-        .as_ref()
-        .filter(|undo| undo.fields && !batch.busy);
-    let Some(undo) = undo else {
-        return Ok(());
+/// 写下一个在卡片上点的评分。别的批量编辑在途时先等着，它写完再来。
+///
+/// 评分借用批量编辑的写入，但不占它的说明和撤销：之前那次的先收起来，写完由 [`restore_held`] 放回去。
+fn write_next_rating(model: &mut ShellViewModel, ctx: &FileContext) {
+    let Some(repo_id) = ctx.repo_id.as_deref() else {
+        return;
     };
-    let ids = undo.changes.iter().map(|(asset_id, _)| asset_id.clone());
-    let ids = ids.collect();
-    model.inspect.begin_batch_write(ids)
+    while !model.files.batch.busy
+        && let Some((asset_id, rating)) = model.files.batch.ratings.pop_front()
+    {
+        // 编辑器里就是它时先停住，免得备注带着旧版本号去存。别的文件不碰：编辑器可能还在等上一次的重读。
+        let current = model.inspect.current_asset_id();
+        let editor_held = current.or(selected_asset_id(&model.files)) == Some(&asset_id);
+        let stopped = if editor_held {
+            let ids = BTreeSet::from([asset_id.clone()]);
+            model.inspect.begin_batch_write(repo_id, ids)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = stopped {
+            model
+                .player
+                .note_failure(format!("评分没有写进去：{error}"));
+            continue;
+        }
+        let batch = &mut model.files.batch;
+        let mut held = std::mem::take(batch);
+        batch.ratings = std::mem::take(&mut held.ratings);
+        batch.tag_draft.clone_from(&held.tag_draft);
+        batch.group_draft = held.group_draft.take();
+        batch.group_waiting = held.group_waiting.take();
+        batch.held = Some(Box::new(held));
+        model
+            .files
+            .apply_batch(ctx, BatchChange::Rating(rating), Some(asset_id));
+        if model.files.batch.busy {
+            model.files.batch.place = NotePlace::Card;
+            model.files.batch.editor_held = editor_held;
+        } else {
+            restore_held(model, &[]);
+            if editor_held {
+                model.inspect.end_batch_write(repo_id, None);
+            }
+        }
+    }
+}
+
+/// 卡片上的评分写完了，放回之前那次批量编辑的说明和撤销。`written` 是评分改了的素材，
+/// 那次的撤销里有它们时已经撤不干净，一起收起来。
+fn restore_held(model: &mut ShellViewModel, written: &[String]) {
+    let batch = &mut model.files.batch;
+    if let Some(mut held) = batch.held.take() {
+        held.ratings = std::mem::take(&mut batch.ratings);
+        held.tag_draft = std::mem::take(&mut batch.tag_draft);
+        held.group_draft = batch.group_draft.take();
+        held.group_waiting = batch.group_waiting.take();
+        *batch = *held;
+        let stale = batch.undo.as_ref().is_some_and(|undo| {
+            undo.changed
+                .iter()
+                .any(|asset_id| written.contains(asset_id))
+        });
+        if stale {
+            batch.undo = None;
+            batch.note.clear();
+        }
+    }
+}
+
+/// 撤销说明里写的那一次：把它动过的素材的编辑器先停住，再交给操作记录去撤。
+fn undo(model: &mut ShellViewModel) {
+    let Some(undo) = model.files.batch.undo.clone() else {
+        eprintln!("Nana 没有可以撤销的批量编辑");
+        return;
+    };
+    let started = operations::start(
+        model,
+        OperationAction::Undo,
+        undo.operation_id,
+        undo.moves_files,
+        undo.changed.into_iter().collect(),
+    );
+    let batch = &mut model.files.batch;
+    match started {
+        Ok(()) => {
+            batch.busy = true;
+            batch.note = "正在撤销".into();
+        }
+        Err(error) => {
+            eprintln!("Nana 现在不撤销批量编辑：{error}");
+            batch.note = error;
+        }
+    }
+}
+
+/// 一件事撤销完了（不管从哪撤的）：说明里写的正是它时收尾，再接着写等着的整组改名和评分。
+pub(in crate::shell) fn undone(
+    model: &mut ShellViewModel,
+    operation_id: &str,
+    result: &Result<OperationOutcome, String>,
+) {
+    let noted = model.files.batch.undo.as_ref();
+    if noted.is_some_and(|undo| undo.operation_id == operation_id) {
+        model.files.finish_undo(result);
+    }
+    let ctx = FileContext::from_model(model);
+    manual_group::write_waiting(model, &ctx);
+    write_next_rating(model, &ctx);
 }
 
 /// 批量编辑的消息。结果回来以后重读摘要（标签计数和筛选候选跟着变），检视里正是改过的素材时重读它的详情，
@@ -457,6 +625,32 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
     match message {
         BatchMessage::SetTagDraft(value) => model.files.batch.tag_draft = value,
         BatchMessage::Apply(change) => model.files.apply_batch(&ctx, change, None),
+        BatchMessage::ToggleGroup => manual_group::toggle(model),
+        BatchMessage::WholeFolder { path, whole } => {
+            super::whole_folder::set_whole(model, &ctx, &path, whole);
+        }
+        BatchMessage::SetGroupTitle(id, title) => {
+            model.files.batch.group_draft = Some((id, title));
+        }
+        BatchMessage::RenameGroup => manual_group::rename(model),
+        BatchMessage::RateRow { path, rating } => {
+            let asset_id = model
+                .files
+                .listed_rows(&ctx)
+                .into_iter()
+                .find(|row| row.path == path && row.kind == "file" && !row.is_virtual)
+                .and_then(|row| row.asset_id.clone())
+                .filter(|_| !ctx.trash);
+            let Some(asset_id) = asset_id else {
+                eprintln!("Nana 这个条目不能打分：{path}");
+                return;
+            };
+            // 同一个文件连着点，只写最后一次。
+            let ratings = &mut model.files.batch.ratings;
+            ratings.retain(|(waiting, _)| *waiting != asset_id);
+            ratings.push_back((asset_id, rating));
+            write_next_rating(model, &ctx);
+        }
         BatchMessage::ReadCurrent => match model.inspect.current_asset_id().map(str::to_string) {
             Some(asset_id) => {
                 model
@@ -465,27 +659,17 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
             }
             None => eprintln!("Nana 没有正在看的素材，不读取文件信息"),
         },
-        BatchMessage::Undo => match hold_for_undo(model) {
-            Ok(()) => model.files.undo_batch(),
-            Err(error) => {
-                eprintln!("Nana 现在不撤销整组的写入：{error}");
-                model.files.batch.note = error;
-            }
-        },
-        BatchMessage::Finished {
-            repo_id,
-            undo,
-            result,
-        } => {
+        BatchMessage::Undo => undo(model),
+        BatchMessage::Finished { repo_id, result } => {
             if ctx.repo_id.as_deref() != Some(repo_id.as_str()) {
                 eprintln!("Nana 批量编辑的结果回来时已经换了资源库：{repo_id}");
-                model.files.batch = BatchEdit::default();
-                model.inspect.end_batch_write(None);
+                // 说明、撤销和等着写的在换资源库时已经收掉，手上的是现在这个资源库的。
+                model.inspect.end_batch_write(&repo_id, None);
                 return;
             }
             let changed = result
                 .as_ref()
-                .map(|outcome| outcome.changes.clone())
+                .map(|outcome| outcome.changed.clone())
                 .unwrap_or_default();
             let reload = matches!(
                 model.files.batch.pending,
@@ -493,23 +677,38 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                     BatchChange::ReadCandidates
                         | BatchChange::AdoptCandidates
                         | BatchChange::Fields(_)
+                        | BatchChange::Group { .. }
                 )
-            ) || (undo
-                && model
-                    .files
-                    .batch
-                    .undo
-                    .as_ref()
-                    .is_some_and(|undo| undo.fields));
-            model.files.finish_batch(&repo_id, undo, result);
+            );
+            // 在卡片上打的分没有地方写说明，没写成就交给状态区。
+            if model.files.batch.place == NotePlace::Card {
+                let failure = match &result {
+                    Ok(outcome) => outcome.failures.first(),
+                    Err(error) => Some(error),
+                };
+                if let Some(error) = failure {
+                    model
+                        .player
+                        .note_failure(format!("评分没有写进去：{error}"));
+                }
+            }
+            model.files.finish_batch(result);
+            let release =
+                model.files.batch.place != NotePlace::Card || model.files.batch.editor_held;
+            if model.files.batch.place == NotePlace::Card {
+                restore_held(model, &changed);
+            }
             // 刚换的文件详情还没读回时，照列表上选中的那一行认。
             let selected = selected_asset_id(&model.files);
             let current = model.inspect.current_asset_id().or(selected);
             let current = current.map(str::to_string);
-            let current =
-                current.filter(|current| changed.iter().any(|(asset_id, _)| asset_id == current));
-            model.inspect.end_batch_write(current.as_deref());
+            let current = current.filter(|current| changed.contains(current));
+            if release {
+                model.inspect.end_batch_write(&repo_id, current.as_deref());
+            }
             if changed.is_empty() {
+                manual_group::write_waiting(model, &ctx);
+                write_next_rating(model, &ctx);
                 return;
             }
             if reload && !ctx.smart_folder && !model.files.off_directory(&ctx) {
@@ -517,6 +716,10 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                 model.files.request_browse(&ctx, &path);
             } else if reload {
                 model.files.note_rows_stale();
+                // 智能文件夹和筛选结果是查出来的，摘要重读不会带回新的。
+                if ctx.smart_folder {
+                    model.sidebar.requery_quietly();
+                }
             }
             // 分组字段可能变了，不等摘要回来就重读同组。
             model.group_list.mark_stale();
@@ -527,6 +730,8 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                 .workspace
                 .effects
                 .push(WorkspaceEffect::LoadSnapshotSilent { repo_id });
+            manual_group::write_waiting(model, &ctx);
+            write_next_rating(model, &ctx);
         }
     }
 }

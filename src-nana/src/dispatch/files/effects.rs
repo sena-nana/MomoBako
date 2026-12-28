@@ -1,13 +1,16 @@
 //! 文件浏览相关的缩略图、浏览和条目操作副作用。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
+use crate::backend::app::repository::RepositoryInteractionService;
 use crate::backend::services::repository::{
-    FileBrowserRequest, FileCreateRequest, FileRenameRequest, ThumbnailRequest,
+    ArchiveBrowseRequest, EntryPageRequest, FileBrowserRequest, FileCreateRequest,
+    FileRenameRequest, ThumbnailRequest,
 };
-use crate::dispatch::task_guard::{settle, spawn, spawn_service};
-use crate::shell::{CompletionMessage, EnsuredThumbnail, FilesMessage, ShellMessage};
+use crate::dispatch::task_guard::{TaskHost, settle, spawn, spawn_service};
+use crate::shell::archive_page::{ArchiveMessage, Asked, archive_message, is_inside, query_for};
+use crate::shell::{
+    CompletionMessage, ContentPage, EnsuredThumbnail, FileRow, FilesMessage, ShellMessage,
+};
 
 use super::{files_message, snapshot_message};
 
@@ -15,7 +18,7 @@ use super::{files_message, snapshot_message};
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_thumbnail(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
     kind: String,
@@ -60,6 +63,7 @@ pub(super) fn dispatch_thumbnail(
                 saved
             };
             files_message(FilesMessage::ThumbnailSaved {
+                repo_id,
                 path,
                 thumbnail_path: saved.thumbnail_path,
                 custom: saved.thumbnail_custom,
@@ -68,11 +72,57 @@ pub(super) fn dispatch_thumbnail(
     });
 }
 
+/// 按编号读一批条目的内容。
+pub(in crate::dispatch) fn load_content(
+    interaction: &RepositoryInteractionService,
+    repo_id: &str,
+    folder: &str,
+    asset_ids: Vec<String>,
+) -> Result<ContentPage, String> {
+    let request = EntryPageRequest {
+        repo_id: repo_id.to_string(),
+        folder: folder.to_string(),
+        asset_ids,
+    };
+    interaction.load_entries(request).map(|page| ContentPage {
+        revision: page.revision,
+        progress_revision: page.progress_revision,
+        rows: page.entries.iter().map(FileRow::from_entry).collect(),
+    })
+}
+
+/// 查询结果里露出来的、选中的条目，内容读回来交给 `ContentLoaded`。
+pub(super) fn dispatch_content(
+    app: &MomoBakoApplication,
+    context: &impl TaskHost,
+    repo_id: String,
+    folder: String,
+    asset_ids: Vec<String>,
+) {
+    let loaded =
+        move |repo_id, result| files_message(FilesMessage::ContentLoaded { repo_id, result });
+    let failed_repo = repo_id.clone();
+    let failed = move |error| loaded(failed_repo.clone(), Err(error));
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "条目内容",
+        failed,
+        |services| {
+            let interaction = services.repository_interaction.clone();
+            move || {
+                let result = load_content(&interaction, &repo_id, &folder, asset_ids);
+                loaded(repo_id, result)
+            }
+        },
+    );
+}
+
 /// 浏览时给一个还没有缩略图的条目要一张。`source_url` 有值时用 `save` 下载来源封面，否则用 `ensure` 从本地文件生成。
 /// 成功和失败都交回 `ThumbnailEnsured`：队列等它回来才排下一条，服务没起来、任务排不进去或者 panic 也照样交回失败。
 pub(super) fn dispatch_ensure(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
     source_url: Option<String>,
@@ -122,13 +172,15 @@ fn ensured_message(
 }
 
 /// 用户点「保存封面」或候选上的「封面」：按这个 http(s) 地址 `save`，不占用浏览队列的在途名额。
+/// `pasted` 是用户自己粘贴的地址，局域网里的也取。
 /// 失败也交回，按钮才能从「保存中」恢复。
 pub(super) fn dispatch_save_cover(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
     source_url: String,
+    pasted: bool,
 ) {
     let (fail_repo, fail_path) = (repo_id.clone(), path.clone());
     let failed = move |error| cover_saved(fail_repo.clone(), fail_path.clone(), Err(error));
@@ -142,13 +194,16 @@ pub(super) fn dispatch_save_cover(
             move || {
                 let request =
                     thumbnail_request(&repo_id, &path, "save", None, None, Some(source_url));
-                let result = browser
-                    .ensure_thumbnail(request)
-                    .map(|response| EnsuredThumbnail {
-                        thumbnail_path: response.thumbnail_path,
-                        custom: response.thumbnail_custom,
-                        metadata: response.metadata,
-                    });
+                let saved = if pasted {
+                    browser.save_pasted_cover(request)
+                } else {
+                    browser.ensure_thumbnail(request)
+                };
+                let result = saved.map(|response| EnsuredThumbnail {
+                    thumbnail_path: response.thumbnail_path,
+                    custom: response.thumbnail_custom,
+                    metadata: response.metadata,
+                });
                 if let Err(error) = &result {
                     eprintln!("Nana 保存封面失败：{path}：{error}");
                 }
@@ -191,10 +246,7 @@ fn thumbnail_request(
 
 /// 解码缩略图。每个文件单独接住 panic（图片解码器出错只丢这一张），解不出的记日志；整个任务排不进去时交回空的一批，
 /// 这些行留着类型图标。
-pub(super) fn dispatch_thumbnails(
-    context: &RuntimeProgramContext<ShellMessage>,
-    paths: Vec<String>,
-) {
+pub(super) fn dispatch_thumbnails(context: &impl TaskHost, paths: Vec<String>) {
     spawn(
         context,
         "缩略图解码",
@@ -218,13 +270,17 @@ pub(super) fn dispatch_thumbnails(
 
 pub(super) fn dispatch_browse(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
     trash: bool,
     offset: usize,
     limit: usize,
 ) {
+    if is_inside(&path) {
+        dispatch_archive(app, context, repo_id, path, offset, limit);
+        return;
+    }
     let request = FileBrowserRequest {
         repo_id,
         directory_path: if trash || path.is_empty() {
@@ -256,10 +312,53 @@ pub(super) fn dispatch_browse(
     );
 }
 
+/// 压缩包里的一层。请插件列目录要一会儿，边打字边找时先发的会后到，结果带着当时找的字。
+fn dispatch_archive(
+    app: &MomoBakoApplication,
+    context: &impl TaskHost,
+    repo_id: String,
+    path: String,
+    offset: usize,
+    limit: usize,
+) {
+    let query = query_for(&app.shell, &path).to_string();
+    let request = ArchiveBrowseRequest {
+        repo_id: repo_id.clone(),
+        path: path.clone(),
+        query: Some(query.clone()),
+        sort: app.shell.browse_sort(),
+        offset: Some(offset),
+        limit: Some(limit),
+    };
+    let asked = Asked {
+        repo_id,
+        path,
+        query,
+        append: offset > 0,
+    };
+    let done = move |result| {
+        archive_message(ArchiveMessage::Listed {
+            asked: asked.clone(),
+            result,
+        })
+    };
+    let failed = done.clone();
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "打开压缩包",
+        move |error| failed(Err(error)),
+        |services| {
+            let browser = services.file_browser.clone();
+            move || done(browser.browse_archive(request))
+        },
+    );
+}
+
 /// 下一页只为生成缩略图。结果走 `VirtualThumbnailPage`，不进会改列表的 `FileBrowserLoaded`。
 pub(super) fn dispatch_virtual_page(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
     trash: bool,
@@ -279,6 +378,7 @@ pub(super) fn dispatch_virtual_page(
         limit: Some(limit),
         sort: app.shell.browse_sort(),
     };
+    let request_query = query_for(&app.shell, &path).to_string();
     let failed_repo = repo_id.clone();
     let failed_path = path.clone();
     let failed = move |error| ShellMessage::VirtualThumbnailPage {
@@ -295,12 +395,28 @@ pub(super) fn dispatch_virtual_page(
         failed,
         |services| {
             let browser = services.file_browser.clone();
-            move || ShellMessage::VirtualThumbnailPage {
-                repo_id,
-                path,
-                trash,
-                offset,
-                result: browser.get_file_browser(request),
+            let query = request_query;
+            move || {
+                let result = if is_inside(&path) {
+                    let page = browser.browse_archive(ArchiveBrowseRequest {
+                        repo_id: repo_id.clone(),
+                        path: path.clone(),
+                        query: Some(query),
+                        sort: request.sort,
+                        offset: request.offset,
+                        limit: request.limit,
+                    });
+                    page.map(|page| page.snapshot)
+                } else {
+                    browser.get_file_browser(request)
+                };
+                ShellMessage::VirtualThumbnailPage {
+                    repo_id,
+                    path,
+                    trash,
+                    offset,
+                    result,
+                }
             }
         },
     );
@@ -308,7 +424,7 @@ pub(super) fn dispatch_virtual_page(
 
 pub(super) fn dispatch_create(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     parent: Option<String>,
     name: String,
@@ -346,18 +462,11 @@ pub(super) fn dispatch_create(
 
 pub(super) fn dispatch_rename(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    repo_id: String,
-    path: String,
-    new_name: String,
+    context: &impl TaskHost,
+    request: FileRenameRequest,
 ) {
-    let result_repo = repo_id.clone();
-    let failed_repo = repo_id.clone();
-    let request = FileRenameRequest {
-        repo_id,
-        path,
-        new_name,
-    };
+    let result_repo = request.repo_id.clone();
+    let failed_repo = request.repo_id.clone();
     let failed = move |error| snapshot_message(failed_repo.clone(), Err(error), None);
     spawn_service(
         app.services.as_ref(),

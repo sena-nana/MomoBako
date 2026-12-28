@@ -5,6 +5,8 @@
 
 mod models;
 #[cfg(test)]
+mod paging_tests;
+#[cfg(test)]
 mod tests;
 
 use std::{
@@ -15,9 +17,14 @@ use std::{
 };
 
 use momobako_backend::{
-    build_eagle_source_snapshot, EagleSourceEntry, EagleSourceEntryKind, EagleSourceSnapshot,
+    build_eagle_source_snapshot, unread_eagle_smart_folders, EagleSourceEntry,
+    EagleSourceEntryKind, EagleSourceSnapshot,
 };
-use momobako_mutsuki_plugin_sdk::{export_mutsuki_momobako_plugin, PluginCallEnvelope};
+use momobako_mutsuki_plugin_sdk::{
+    export_mutsuki_momobako_plugin,
+    pages::{self, directory_page, flatten_tree, Page},
+    state, PluginCallEnvelope,
+};
 use serde_json::{Map, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
@@ -55,6 +62,7 @@ export_mutsuki_momobako_plugin!(
         "filesystem.describeRepositoryState",
         "filesystem.writeAssetMetadata",
         "filesystem.writeRepositoryState",
+        "filesystem.writeRepositoryStatePart",
     ],
     requires = [],
     permissions = ["filesystem:read", "filesystem:write"],
@@ -62,6 +70,10 @@ export_mutsuki_momobako_plugin!(
 );
 
 fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
+    if request.method == "filesystem.writeRepositoryStatePart" {
+        return write_repository_state_part(&request.payload);
+    }
+    let page = Page::of(&request.method, &request.payload)?;
     let payload: PluginPayload =
         serde_json::from_value(request.payload).map_err(|error| error.to_string())?;
     match request.method.as_str() {
@@ -74,43 +86,30 @@ fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
             Ok(serde_json::json!({}))
         }
         "filesystem.listFiles" => {
-            let snapshot = load_snapshot(&payload.repo_root)?;
-            serde_json::to_value(snapshot.files).map_err(|error| error.to_string())
+            pages::answer(page, || Ok(load_snapshot(&payload.repo_root)?.files))
         }
         "filesystem.listTree" => {
-            let snapshot = load_snapshot(&payload.repo_root)?;
-            serde_json::to_value(snapshot.tree).map_err(|error| error.to_string())
+            // 整份交时套着，分批时交平的。
+            let flat = page.is_some();
+            pages::answer(page, || {
+                let tree = load_snapshot(&payload.repo_root)?.tree;
+                Ok(if flat {
+                    flatten_tree(tree, |node| std::mem::take(&mut node.children))
+                } else {
+                    tree
+                })
+            })
         }
-        "filesystem.listDirectory" => {
-            let snapshot = load_snapshot(&payload.repo_root)?;
-            let directory_path =
-                normalize_relative_path(payload.directory_path.as_deref().unwrap_or_default());
-            let entries = snapshot
-                .directories
-                .get(&directory_path)
-                .cloned()
-                .ok_or_else(|| format!("directory not found: {directory_path}"))?;
-            serde_json::to_value(entries).map_err(|error| error.to_string())
-        }
+        "filesystem.listDirectory" => pages::answer(page, || directory_entries(&payload)),
         "filesystem.listDirectoryPage" => {
-            let snapshot = load_snapshot(&payload.repo_root)?;
-            let directory_path =
-                normalize_relative_path(payload.directory_path.as_deref().unwrap_or_default());
-            let entries = snapshot
-                .directories
-                .get(&directory_path)
-                .cloned()
-                .ok_or_else(|| format!("directory not found: {directory_path}"))?;
+            let entries = directory_entries(&payload)?;
             let total_entries = entries.len();
             let offset = payload.offset.unwrap_or(0).min(total_entries);
             let limit = payload
                 .limit
                 .unwrap_or(total_entries.saturating_sub(offset));
-            serde_json::to_value(DirectoryPageResult {
-                entries: entries.into_iter().skip(offset).take(limit).collect(),
-                total_entries,
-            })
-            .map_err(|error| error.to_string())
+            let entries = entries.into_iter().skip(offset).take(limit).collect();
+            directory_page(entries, offset, total_entries)
         }
         "filesystem.statEntry" => {
             let snapshot = load_snapshot(&payload.repo_root)?;
@@ -167,8 +166,14 @@ fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
             Ok(serde_json::json!({}))
         }
         "filesystem.describeRepositoryState" => {
-            let snapshot = load_snapshot(&payload.repo_root)?;
-            serde_json::to_value(snapshot.repository_state).map_err(|error| error.to_string())
+            let describe = || {
+                let snapshot = load_snapshot(&payload.repo_root)?;
+                serde_json::to_value(snapshot.repository_state).map_err(|error| error.to_string())
+            };
+            match page {
+                Some(page) => page.answer(|| Ok(state::entries(describe()?))),
+                None => describe(),
+            }
         }
         "filesystem.writeAssetMetadata" => {
             let path = payload.path.as_deref().ok_or("missing path")?;
@@ -189,4 +194,24 @@ fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
         }
         method => Err(format!("unsupported method: {method}")),
     }
+}
+
+fn directory_entries(payload: &PluginPayload) -> Result<Vec<EagleSourceEntry>, String> {
+    let directory_path =
+        normalize_relative_path(payload.directory_path.as_deref().unwrap_or_default());
+    load_snapshot(&payload.repo_root)?
+        .directories
+        .remove(&directory_path)
+        .ok_or_else(|| format!("directory not found: {directory_path}"))
+}
+
+/// 收宿主分批写来的仓库状态，收齐了才动 Eagle 的文件。
+fn write_repository_state_part(part: &Value) -> Result<Value, String> {
+    if let Some(mut whole) = state::collect_part(part)? {
+        whole["repoRoot"] = part["repoRoot"].clone();
+        let payload: PluginPayload =
+            serde_json::from_value(whole).map_err(|error| error.to_string())?;
+        write_repository_state(&payload.repo_root, &payload)?;
+    }
+    Ok(serde_json::json!({}))
 }

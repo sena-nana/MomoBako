@@ -5,28 +5,17 @@
 
 use super::*;
 
-/// 按取值精确匹配的条件。同一个字段的几个值是「或」，不同字段之间是「且」。
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct FacetFilter {
-    pub key: String,
-    pub values: Vec<String>,
-}
-
 /// 一次统计或列出的范围：连同子文件夹里的文件，不含文件夹和回收站。
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryScope {
     pub repo_id: String,
-    /// 筛选条件，和智能文件夹同一套；文件夹写在 `pathPrefix`。
-    #[serde(default)]
-    pub filter: SmartFolderFilter,
-    /// 只看这些扩展名。库类型用它限定自己的文件，不受 `matchMode` 影响。
-    #[serde(default)]
-    pub extensions: Option<Vec<String>>,
+    /// 筛选条件。最外层写 `asset.folder within` 就是只看那个文件夹。
+    #[serde(default, rename = "where")]
+    pub condition: Condition,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FacetRequest {
     pub scope: EntryScope,
@@ -64,12 +53,55 @@ pub struct FacetResponse {
     pub facets: Vec<Facet>,
 }
 
+/// 看一个字段：条件编辑时列取值、画分布。`scope` 里不带正在编辑的那一条。
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldProfileRequest {
+    pub scope: EntryScope,
+    /// 条件里写的字段名，保留字段和元数据键都行。
+    pub field: String,
+    /// 最多给几个取值，空着时全给。
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldProfile {
+    pub repo_id: String,
+    pub field: String,
+    /// 范围里的文件数。
+    pub total: usize,
+    /// 取值从多到少；数值和时间的保留字段没有。
+    pub values: Vec<FacetValue>,
+    pub distinct: usize,
+    /// 没有这个字段的文件数。
+    pub missing: usize,
+    /// 数值的分布；不是数值、或只有一种数时没有。
+    pub spread: Option<NumberSpread>,
+}
+
+/// 数值分成几段，`counts[i]` 是 `bounds[i]` 到 `bounds[i + 1]` 之间的文件数。
+#[derive(Debug, Serialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberSpread {
+    pub bounds: Vec<f64>,
+    pub counts: Vec<usize>,
+    /// 一段只装一个整数，`bounds[i]` 就是那个数。
+    pub one_by_one: bool,
+    pub min: f64,
+    pub max: f64,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupRequest {
     pub scope: EntryScope,
     /// 第一个字段决定分组，没有值的文件算进 `missing`；后面的字段只用来分开同名的组。
     pub group_by: Vec<String>,
+    /// 组名取哪个字段里最常见的值；空着或组里都没有时用第一个分组字段。
+    #[serde(default)]
+    pub title: Option<String>,
     /// 每组还要带上哪些字段。
     #[serde(default)]
     pub subtitle: Vec<String>,
@@ -100,6 +132,8 @@ pub struct EntryGroup {
     /// 组里各文件 `durationMs` 的和，都没有时长时为 0。
     pub total_duration_ms: u64,
     pub fields: BTreeMap<String, GroupFieldValue>,
+    /// 组里有哪些扩展名，小写、不重复。
+    pub extensions: Vec<String>,
     /// 代表文件：有缩略图的排在前面。
     pub cover_path: String,
     pub cover_thumbnail_path: Option<String>,
@@ -115,6 +149,62 @@ pub struct GroupResponse {
     pub total: usize,
     /// 没有分组字段的文件数。
     pub missing: usize,
+}
+
+/// 选中的几组，只说是哪几组：成员用到的时候现查，和点进组看到的一样。
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChosenGroups {
+    /// 组是在哪个范围里分出来的，和 `GroupRequest` 的一样。
+    #[serde(default, rename = "where")]
+    pub condition: Condition,
+    pub group_by: Vec<String>,
+    /// 组名取哪个字段，空着时是第一个分组字段。
+    #[serde(default)]
+    pub title: Option<String>,
+    /// 按用户看到的次序。
+    pub group_ids: Vec<String>,
+    /// 组里文件的次序，和 `ScopeEntriesRequest` 的一样。
+    #[serde(default)]
+    pub sort: Vec<SearchSort>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupsSummaryRequest {
+    pub repo_id: String,
+    #[serde(default)]
+    pub groups: ChosenGroups,
+    /// 单独选的素材，和组里的合在一起数，重复的只数一次。
+    #[serde(default)]
+    pub asset_ids: Vec<String>,
+    /// 正在看的文件夹，见 `EntryList::folder`。
+    #[serde(default)]
+    pub folder: String,
+}
+
+/// 选中的合起来有多少，同时在几组里的只数一次。
+#[derive(Debug, Serialize, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupsSummary {
+    /// 文件数；代表整个文件夹的按里面的文件数。
+    pub files: usize,
+    pub bytes: u64,
+    pub shapes: Vec<GroupShape>,
+}
+
+/// 扩展名和尺寸都一样的合成一条，估导出以后的大小用。
+#[derive(Debug, Serialize, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupShape {
+    /// 小写。代表整个文件夹的为空。
+    pub extension: String,
+    pub folder: bool,
+    /// 没有尺寸时为 0。
+    pub width: u32,
+    pub height: u32,
+    pub files: usize,
+    pub bytes: u64,
 }
 
 /// 选中的一组。`group_id` 为空时是没有分组字段的那些文件。

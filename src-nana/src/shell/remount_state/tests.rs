@@ -37,6 +37,7 @@ fn unrelated_update(model: &mut ShellViewModel) {
 fn files_model(count: usize) -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.present_repository(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "动画素材".into(),
         path: "D:/Libraries/Anime".into(),
@@ -47,6 +48,7 @@ fn files_model(count: usize) -> ShellViewModel {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model.reduce(ShellMessage::FileBrowserLoaded(Ok(snapshot(count))));
@@ -58,6 +60,7 @@ fn snapshot(count: usize) -> FileBrowserSnapshot {
         .map(|index| {
             let name = format!("file-{index:03}.txt");
             FileBrowserEntry {
+                work_folder: None,
                 thumbnail_size: None,
                 asset_kind: None,
                 asset_group: None,

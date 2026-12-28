@@ -167,6 +167,81 @@ fn changed_path_sync_expands_and_deletes_directory_prefix() {
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 
+/// 版本库和装依赖带来的文件夹不收：扫描、按路径同步和文件夹计数都没有，以前收过的下次同步时移出，磁盘上的不动。
+#[test]
+fn version_control_and_dependency_folders_stay_out_of_the_library() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("unlisted-folders");
+    let repo_id = create_repository_without_initial_sync(&state, &repo_root);
+    for path in [
+        "app/.git/HEAD",
+        "app/node_modules/d/logo.txt",
+        "app/main.txt",
+    ] {
+        let path = repo_root.join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("folder should be created");
+        fs::write(path, "x").expect("file should be written");
+    }
+
+    let hints = changed_paths(&["app", "app/.git/HEAD", "app/node_modules/d/logo.txt"]);
+    let changed = state
+        .sync_repository_changed_paths(&repo_id, &hints)
+        .expect("changed paths should sync");
+    assert_eq!(changed.created_assets, 1);
+
+    // 旧版本收过的。
+    let repo = state
+        .load_repository_record(&repo_id)
+        .expect("repository record should load");
+    let connection = state
+        .open_repository_connection(&repo)
+        .expect("repository connection should open");
+    connection
+        .execute(
+            "UPDATE assets SET path = 'app/node_modules/d/logo.txt' WHERE path = 'app/main.txt'",
+            [],
+        )
+        .expect("old row should be written");
+    drop(connection);
+    let request = SyncRequest {
+        repo_id: repo_id.clone(),
+    };
+    let synced = state.sync_repository(request).expect("sync");
+    assert_eq!((synced.created_assets, synced.deleted_assets), (1, 1));
+    assert_eq!(
+        asset_status_for_path(&state, &repo_id, "app/node_modules/d/logo.txt").as_deref(),
+        Some("deleted")
+    );
+    let tree = state.load_repository_tree(&repo_id).expect("tree");
+    let app = tree.tree.iter().find(|node| node.path == "app");
+    assert!(app.expect("app").children.is_empty());
+    assert_eq!(count_repository_directories(&repo_root), Ok(1));
+    assert!(repo_root.join("app/node_modules/d/logo.txt").is_file());
+
+    // 起这样的名字会从库里消失，不让起；把文件夹里的内容移到上一级时照样带上。
+    let renamed = state.rename_entry(FileRenameRequest {
+        repo_id: repo_id.clone(),
+        path: "app".into(),
+        new_name: "Node_Modules".into(),
+        expected: Vec::new(),
+    });
+    assert!(renamed.is_err_and(|error| error.contains("不收进资源库")));
+    let dissolve = || {
+        state.delete_entry(FileDeleteRequest {
+            repo_id: repo_id.clone(),
+            path: "app".into(),
+            mode: Some("moveToParent".into()),
+        })
+    };
+    fs::create_dir(repo_root.join("node_modules")).expect("folder should be created");
+    assert!(dissolve().is_err_and(|error| error.contains("上一级已经有「node_modules」")));
+    fs::remove_dir(repo_root.join("node_modules")).expect("folder should be removed");
+    dissolve().expect("contents should move up");
+    assert!(repo_root.join("node_modules/d/logo.txt").is_file());
+    assert!(repo_root.join(".git/HEAD").is_file());
+
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
 #[test]
 fn backend_discovered_file_falls_back_to_repository_path_when_absolute_path_is_missing() {
     let workspace = TestWorkspace::new("backend-discovered-file-compat");
@@ -229,7 +304,7 @@ fn sync_repository_indexes_assets_without_generating_thumbnails() {
 }
 
 #[test]
-fn supplement_discovered_files_with_hint_paths_adds_missing_watched_file() {
+fn supplement_hint_path_files_adds_missing_watched_file() {
     let _lock = playback_test_lock();
     fn stat_hook(
         _repo: &RepositoryRecord,
@@ -272,17 +347,17 @@ fn supplement_discovered_files_with_hint_paths_adds_missing_watched_file() {
     let repo = state
         .load_repository_record(&repo_id)
         .expect("repository record should load");
-    let hint_paths = ["fresh.txt".to_string()]
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>();
 
     set_test_backend_stat_entry_hook(Some(stat_hook));
-    let files = supplement_discovered_files_with_hint_paths(
+    let mut files = Vec::new();
+    supplement_hint_path_files(
         &state.root,
         &repo,
         &repo_root,
-        Vec::new(),
-        &hint_paths,
+        "fresh.txt",
+        &mut Default::default(),
+        &mut Default::default(),
+        &mut files,
     )
     .expect("hint paths should be supplemented from backend stat");
     set_test_backend_stat_entry_hook(None);
@@ -295,7 +370,7 @@ fn supplement_discovered_files_with_hint_paths_adds_missing_watched_file() {
 }
 
 #[test]
-fn supplement_discovered_files_with_hint_paths_recurses_directory_hints() {
+fn supplement_hint_path_files_recurses_directory_hints() {
     let (state, root, repo_root, _thumbnail_root) = create_test_state("sync-hint-directory");
     let repo_id = create_repository_without_initial_sync(&state, &repo_root);
     fs::create_dir_all(repo_root.join("incoming/nested"))
@@ -307,29 +382,28 @@ fn supplement_discovered_files_with_hint_paths_recurses_directory_hints() {
     let repo = state
         .load_repository_record(&repo_id)
         .expect("repository record should load");
-    let hint_paths = ["incoming".to_string()]
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>();
-
-    let files = supplement_discovered_files_with_hint_paths(
+    let mut files = Vec::new();
+    supplement_hint_path_files(
         &state.root,
         &repo,
         &repo_root,
-        Vec::new(),
-        &hint_paths,
+        "incoming",
+        &mut Default::default(),
+        &mut Default::default(),
+        &mut files,
     )
     .expect("directory hint paths should be expanded recursively");
 
     let discovered_paths = files
         .into_iter()
         .map(|file| file.relative_path)
-        .collect::<Vec<_>>();
+        .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
         discovered_paths,
-        vec![
+        std::collections::BTreeSet::from([
             "incoming/fresh.txt".to_string(),
             "incoming/nested/deep.txt".to_string()
-        ]
+        ])
     );
 
     fs::remove_dir_all(root).expect("test temp root should be removed");
@@ -389,14 +463,13 @@ fn sync_mirrored_source_metadata_uses_plugin_manifest_rules_without_touching_use
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let mut connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let tx = connection.transaction().expect("transaction should start");
-    let asset_id = asset_id_for_path(&repo_id, "创建的歌单/分页歌单/歌手 A - 第一页.mp3");
+    let asset_id = asset_id_for_path(
+        &library_of(&state, &repo_id),
+        "创建的歌单/分页歌单/歌手 A - 第一页.mp3",
+    );
     tx.execute(
         r#"
         INSERT INTO assets (
@@ -408,7 +481,7 @@ fn sync_mirrored_source_metadata_uses_plugin_manifest_rules_without_touching_use
         "#,
         params![
             &asset_id,
-            &repo_id,
+            library_of(&state, &repo_id),
             "创建的歌单/分页歌单/歌手 A - 第一页.mp3",
             "歌手 A - 第一页.mp3",
             now_rfc3339(),
@@ -444,12 +517,13 @@ fn sync_mirrored_source_metadata_uses_plugin_manifest_rules_without_touching_use
         false,
     )
     .expect("default metadata should seed");
-    upsert_metadata_value(&tx, &asset_id, "rating", &serde_json::json!(4))
+    put_test_metadata(&tx, &asset_id, "rating", &serde_json::json!(4))
         .expect("user rating should update");
     let metadata_keys = source_metadata_mirror_keys(&state.root, &repo.backend_record.plugin_id);
     sync_mirrored_source_metadata(
         &tx,
         &asset_id,
+        &repo.backend_record.plugin_id,
         Some(&serde_json::json!({
             "provider": "netease-cloud-music",
             "accountId": "123456",
@@ -524,11 +598,7 @@ fn netease_page_asset_hydration_applies_parser_defaults_without_overwriting_user
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let mut connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let path = "创建的歌单/分页歌单/歌手 A - 第一页.mp3";
     let entry = FileSystemEntry {
@@ -553,17 +623,20 @@ fn netease_page_asset_hydration_applies_parser_defaults_without_overwriting_user
     };
     let parser_defaults = BTreeMap::from([(
         path.to_string(),
-        BTreeMap::from([
-            ("title".to_string(), serde_json::json!("第一页")),
-            ("artist".to_string(), serde_json::json!("歌手 A")),
-        ]),
+        defaults_by(
+            "momobako.parser.netease",
+            BTreeMap::from([
+                ("title".to_string(), serde_json::json!("第一页")),
+                ("artist".to_string(), serde_json::json!("歌手 A")),
+            ]),
+        ),
     )]);
     let source_keys = vec!["songId".to_string(), "songName".to_string()];
 
     let tx = connection.transaction().expect("transaction should start");
     mirror_netease_entries_to_assets(
         &tx,
-        &repo_id,
+        &library_of(&state, &repo_id),
         std::slice::from_ref(&entry),
         &now_rfc3339(),
         &source_keys,
@@ -578,12 +651,12 @@ fn netease_page_asset_hydration_applies_parser_defaults_without_overwriting_user
     let tx = connection
         .transaction()
         .expect("second transaction should start");
-    let asset_id = asset_id_for_path(&repo_id, path);
-    upsert_metadata_value(&tx, &asset_id, "title", &serde_json::json!("用户标题"))
+    let asset_id = asset_id_for_path(&library_of(&state, &repo_id), path);
+    put_test_metadata(&tx, &asset_id, "title", &serde_json::json!("用户标题"))
         .expect("user title should update");
     mirror_netease_entries_to_assets(
         &tx,
-        &repo_id,
+        &library_of(&state, &repo_id),
         &[entry],
         &now_rfc3339(),
         &source_keys,
@@ -614,11 +687,7 @@ fn load_file_browser_uses_netease_cached_page_without_backend_roundtrip() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let refreshed_at = now_rfc3339();
     let entries = vec![
@@ -683,7 +752,7 @@ fn load_file_browser_uses_netease_cached_page_without_backend_roundtrip() {
     ];
     replace_netease_directory_cache_page(
         &connection,
-        &repo_id,
+        &library_of(&state, &repo_id),
         "创建的歌单/分页歌单",
         0,
         &entries,

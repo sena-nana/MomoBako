@@ -463,6 +463,7 @@ fn acceptance_pages_use_the_player_surface() {
 
     let mut model = ShellViewModel::default();
     let repository = RepositorySummary {
+        synced: false,
         repo_id: "repo".into(),
         name: "库".into(),
         path: "C:/repo".into(),
@@ -476,6 +477,7 @@ fn acceptance_pages_use_the_player_surface() {
         asset_count: 1,
         updated_at: String::new(),
         local_cache: None,
+        library: None,
         authentication: None,
     };
     model.reduce(ShellMessage::WorkspaceListLoaded {

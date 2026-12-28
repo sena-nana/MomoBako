@@ -1,6 +1,6 @@
 //! 预览扩展名分派、文本字节上限和可解码音频的预览会话。搜索条件解析在 `shell/inspect/search/request.rs`。
 //!
-//! Markdown 先于普通文本。压缩包、PDF、文档和模型走内置绘制（`shell/inspect/native_preview.rs`）。插件清单声明的预览
+//! Markdown 先于普通文本。PDF、文档和模型走内置绘制（`shell/inspect/native_preview.rs`）。插件清单声明的预览
 //! 贡献要运行插件的前端组件，Nana 不运行；随附插件声明的扩展名都已经在这几张表里。
 //! 认不出的扩展名不预览：显示缩略图或类型图标，不写字。
 //! 能解出的 WAV、mp3、flac、ogg 同时带上 PCM，供预览和播放条共用同一出声游标。
@@ -8,10 +8,6 @@
 mod video_preview;
 pub(crate) use video_preview::VideoFrame;
 
-/// 包内预览：只接受纯 Rust 能解的未压缩 AVI，返回画面。不是这类返回 `Ok(None)`。不返回 PCM。
-pub(super) fn uncompressed_avi_frames(bytes: &[u8]) -> Result<Option<Vec<VideoFrame>>, String> {
-    video_preview::uncompressed_avi_frames(bytes)
-}
 #[cfg(test)]
 pub(super) fn sample_uncompressed() -> Vec<u8> {
     video_preview::sample_uncompressed()
@@ -26,13 +22,15 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use crate::backend::services::image_codec::is_image_extension;
+use crate::backend::services::mutsuki_host::plugin_decodes;
 use crate::backend::services::repository::{MetadataEntry, PlaybackSessionState};
 
 use super::PreviewKind;
+use crate::shell::media_formats;
 
 const TEXT_BYTE_LIMIT: usize = 768 * 1024;
 
-const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "svg"];
 const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "mdown", "mkd", "mkdn", "mdx"];
 const TEXT_EXTENSIONS: &[&str] = &[
     "txt",
@@ -80,13 +78,20 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "gitignore",
     "gitattributes",
 ];
-const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v"];
-const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus"];
-/// 扩展名分派：图片、Markdown（先于普通文本）、文本、音视频，再是内置的压缩包、PDF、文档和模型；
-/// 都不是时认不出。
+/// 扩展名分派：先看宿主自己会的（[`classify_builtin`]），都不会时有解码插件认它就是图片，否则认不出。
 pub fn classify(extension: &str) -> PreviewKind {
+    match classify_builtin(extension) {
+        PreviewKind::Unsupported if plugin_decodes(&normalize_extension(extension)) => {
+            PreviewKind::Image
+        }
+        kind => kind,
+    }
+}
+
+/// 宿主自己会预览的扩展名：图片、Markdown（先于普通文本）、文本、音视频，再是内置的 PDF、文档和模型。
+pub fn classify_builtin(extension: &str) -> PreviewKind {
     let extension = normalize_extension(extension);
-    if IMAGE_EXTENSIONS.contains(&extension.as_str()) {
+    if is_image_extension(&extension) {
         return PreviewKind::Image;
     }
     if MARKDOWN_EXTENSIONS.contains(&extension.as_str()) {
@@ -95,9 +100,7 @@ pub fn classify(extension: &str) -> PreviewKind {
     if TEXT_EXTENSIONS.contains(&extension.as_str()) {
         return PreviewKind::Text;
     }
-    if VIDEO_EXTENSIONS.contains(&extension.as_str())
-        || AUDIO_EXTENSIONS.contains(&extension.as_str())
-    {
+    if media_formats::is_video(&extension) || media_formats::is_audio(&extension) {
         return PreviewKind::Media;
     }
     if let Some((view_id, label)) = super::native_preview::builtin_view(&extension) {
@@ -190,7 +193,6 @@ pub(super) fn begin_media(state: &mut super::InspectState, repo_id: &str, path: 
     state.error.clear();
     state.media_retry = false;
     state.lyrics.clear();
-    state.lyrics_pending = false;
     state.effects.push(super::InspectEffect::LoadMedia {
         repo_id: repo_id.to_string(),
         path: path.to_string(),
@@ -219,10 +221,9 @@ pub(super) fn note_media(
             state.error.clear();
             state.media_retry = false;
             super::bridge::install_video(state, frames);
-            // 播放源就绪、舞台已经画出来以后才读歌词。读的时候先写「读取歌词...」。
+            // 播放源就绪、页面已经画出来以后才读歌词，读到了歌词列才出来。
             if prep.lyrics_pending {
                 state.lyrics.clear();
-                state.lyrics_pending = true;
                 let repo_id = state.repo_id.clone().unwrap_or_default();
                 state.effects.push(super::InspectEffect::LoadLyrics {
                     repo_id,
@@ -231,8 +232,7 @@ pub(super) fn note_media(
                     lyric_path: prep.lyric_path.clone(),
                 });
             } else {
-                state.lyrics_pending = false;
-                state.lyrics = super::super::inspect_lyrics::parse_lrc(&prep.lyric_text);
+                state.lyrics = super::super::inspect_lyrics::parse_lyrics(&prep.lyric_text);
             }
             state.body = super::PreviewBody::Media(session);
         }
@@ -240,7 +240,6 @@ pub(super) fn note_media(
             eprintln!("Nana 音视频预览失败：{error}");
             super::bridge::install_video(state, None);
             state.lyrics.clear();
-            state.lyrics_pending = false;
             let repo_id = state.repo_id.clone().unwrap_or_default();
             state.body = super::PreviewBody::Media(failed_session(&repo_id, error.clone()));
             state.error = error;
@@ -332,8 +331,7 @@ pub(super) fn note_lyrics(
         eprintln!("Nana 忽略过期的歌词：{path}");
         return;
     }
-    state.lyrics_pending = false;
-    state.lyrics = super::super::inspect_lyrics::parse_lrc(&text);
+    state.lyrics = super::super::inspect_lyrics::parse_lyrics(&text);
 }
 
 /// 预览框里的「重试」：在线条目的播放源准备失败以后，换一个代次重新准备，上一次晚到的结果丢掉。
@@ -343,8 +341,17 @@ pub(super) fn retry_media(state: &mut super::InspectState) {
         eprintln!("Nana 当前预览没有可以重试的播放源准备");
         return;
     }
+    replay_media(state);
+}
+
+/// 换一个代次把正在预览的音视频重新装一遍，装好以后自己开始放。播放器已经换去放别的时用它换回来。
+pub(super) fn replay_media(state: &mut super::InspectState) {
+    if state.kind != Some(PreviewKind::Media) {
+        eprintln!("Nana 正在预览的不是音视频，不能重新播放");
+        return;
+    }
     let (Some(repo_id), Some(path)) = (state.repo_id.clone(), state.target_path.clone()) else {
-        eprintln!("Nana 重试预览缺少资源库或文件");
+        eprintln!("Nana 重新装载预览缺少资源库或文件");
         return;
     };
     state.generation += 1;
@@ -445,11 +452,6 @@ fn normalize_extension(extension: &str) -> String {
         .trim()
         .trim_start_matches('.')
         .to_ascii_lowercase()
-}
-
-/// 扩展名是不是视频容器。音视频预览失败时按它选标题。
-pub(crate) fn is_video_extension(extension: &str) -> bool {
-    VIDEO_EXTENSIONS.contains(&normalize_extension(extension).as_str())
 }
 
 pub(super) fn metadata_string(metadata: &[MetadataEntry], key: &str) -> Option<String> {

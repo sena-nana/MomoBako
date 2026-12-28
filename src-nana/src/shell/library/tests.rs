@@ -204,6 +204,8 @@ fn opening_an_entry_records_an_access() {
 fn asset(path: &str, accessed_at: Option<&str>, modified_at: &str) -> AssetSummary {
     let filename = path.rsplit('/').next().unwrap_or(path).to_string();
     AssetSummary {
+        work_folder: None,
+        within_work: false,
         added_to_library_at: None,
         asset_id: path.replace('/', "-"),
         repo_id: REPO.into(),
@@ -233,6 +235,7 @@ fn library(assets: Vec<AssetSummary>) -> LibraryAssets {
         repo_id: Some(REPO.into()),
         assets,
         effects: Vec::new(),
+        revision: 0,
     }
 }
 

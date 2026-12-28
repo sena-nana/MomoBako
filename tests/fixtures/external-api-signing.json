@@ -1,0 +1,21 @@
+{
+  "key": "3f1c9a5e7b2d48069c4ef1a28d3b5760",
+  "code": "momo-7WE9-MQKV-5N40-D72E-Y6H8-TETQ-C0",
+  "keyId": "9228d5644df16460",
+  "port": 47630,
+  "request": {
+    "method": "POST",
+    "target": "/external/v1/pair",
+    "time": "1790000000000",
+    "nonce": "00112233445566778899aabbccddeeff",
+    "body": "{\"app\":\"Chrome\",\"名字\":\"海\"}",
+    "signature": "496fada3c8ec286a135185a30e6f8c08cef8b9030db64dea1e5ed304df8a3c30"
+  },
+  "response": {
+    "status": 200,
+    "body": "{\"ok\":true}",
+    "signature": "fcba9655a5b8919288654dbc42c9bd2383a02a2c0b68a19eaabbdfd575bf1eaa"
+  },
+  "salt": "ffeeddccbbaa99887766554433221100",
+  "lastingKey": "3ccbc2efb857ff7b667dced7ab199411ef312c30c0ba1c47f1731518943dd14c"
+}

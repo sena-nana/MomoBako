@@ -20,6 +20,7 @@ use super::super::InspectEffect;
 use super::super::inspect::InspectMessage;
 use super::super::player::{PlayerEffect, PlayerMessage};
 use super::super::{ShellMessage, ShellPage, ShellViewModel, SidebarMessage, SourcePrep};
+use super::Scene;
 use super::base_scene::{Base, NOW, REPO_ID, playlist_players, tagged_file};
 
 const PLAYLIST_ID: &str = "playlist-demo";
@@ -27,7 +28,7 @@ const PLAYLIST_ID: &str = "playlist-demo";
 const TEXT_FIXTURE: &str =
     "{\n  \"name\": \"MomoBako\",\n  \"theme\": \"light\",\n  \"corners\": \"smooth\"\n}\n";
 /// 图片预览的字节。
-const COVER_PNG: &[u8] = include_bytes!(concat!(
+pub(super) const COVER_PNG: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/cover.png"
 ));
@@ -45,20 +46,18 @@ const CLIP_AVI: &[u8] = include_bytes!(concat!(
 const COVER_SIZE: i64 = 2_400_000;
 
 /// 本面板的离屏对照场景。和 15 页同名的「playlists」「playback-running」不在这里登记。
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("playlist-open", playlist_open_scene()),
-        ("playback-queue", playback_queue_scene()),
-        ("still-playback", still_playback_scene()),
-        ("outside-playback", outside_playback_scene()),
-        ("live-preview", live_preview_scene()),
-        ("preview-text", preview_text_scene()),
-        ("preview-image", preview_image_scene()),
-        ("preview-audio", preview_audio_scene()),
-        ("preview-audio-failed", preview_audio_failed_scene()),
-        ("preview-no-player", preview_no_player_scene()),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("playlist-open", playlist_open_scene),
+    ("playback-queue", playback_queue_scene),
+    ("still-playback", still_playback_scene),
+    ("outside-playback", outside_playback_scene),
+    ("live-preview", live_preview_scene),
+    ("preview-text", preview_text_scene),
+    ("preview-image", preview_image_scene),
+    ("preview-audio", preview_audio_scene),
+    ("preview-audio-failed", preview_audio_failed_scene),
+    ("preview-no-player", preview_no_player_scene),
+];
 
 /// 15 页的播放集：点开了演示播放列表，详情还在读取，主区停在「选择一个播放集」。
 pub(super) fn seed_playlists(model: &mut ShellViewModel) {
@@ -290,6 +289,11 @@ fn item(index: usize, path: &str) -> PlaylistItem {
 /// 页位图从解码结果编成内容图画进预览框，不经宿主纹理槽，离屏会话也画得出来。
 fn live_preview_scene() -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::SelectedFile);
+    // PDF 平时由电子书插件打开；这里看的是没装它时宿主自己的预览。
+    model
+        .admin
+        .plugins
+        .retain(|plugin| plugin.plugin_id != "momobako.parser.ebook");
     model.files.display_mode = super::super::files::DisplayMode::List;
     let path = "notes/page.pdf";
     model.inspect.begin_selection(path);
@@ -329,10 +333,20 @@ fn preview_scene(path: &str, size_bytes: i64) -> ShellViewModel {
 }
 
 /// 同上，文件条目和素材详情都带上给定的元数据，`libraryKind` 是主类型。
-pub(super) fn preview_scene_with(
+pub(in crate::shell) fn preview_scene_with(
     path: &str,
     size_bytes: i64,
     metadata: &[(&str, Value)],
+) -> ShellViewModel {
+    preview_scene_among(path, size_bytes, metadata, Vec::new())
+}
+
+/// 同上，库里还有 `others` 这些文件。
+pub(super) fn preview_scene_among(
+    path: &str,
+    size_bytes: i64,
+    metadata: &[(&str, Value)],
+    others: Vec<crate::backend::services::repository::FileBrowserEntry>,
 ) -> ShellViewModel {
     let kind = metadata
         .iter()
@@ -349,6 +363,7 @@ pub(super) fn preview_scene_with(
         entry.asset_kind = kind.clone();
         base.entries.push(entry);
     }
+    base.entries.extend(others);
     let mut model = base.model();
     let asset_id = path.replace('/', "-");
     let mut detail = preview_detail(path, size_bytes);
@@ -372,7 +387,7 @@ pub(super) fn preview_scene_with(
 }
 
 /// 素材详情和夹具的文件条目、素材同一组字段：大小写成「N B」，修改时间是 NOW。
-fn preview_detail(path: &str, size_bytes: i64) -> AssetDetail {
+pub(super) fn preview_detail(path: &str, size_bytes: i64) -> AssetDetail {
     let filename = path.rsplit('/').next().unwrap_or(path).to_string();
     let extension = filename
         .rsplit_once('.')
@@ -381,6 +396,8 @@ fn preview_detail(path: &str, size_bytes: i64) -> AssetDetail {
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: path.replace('/', "-"),
             repo_id: REPO_ID.into(),
@@ -412,7 +429,7 @@ fn preview_detail(path: &str, size_bytes: i64) -> AssetDetail {
 }
 
 /// 取走预览排下的读取请求，找出要回答的那一个。
-fn take_effect<T>(
+pub(super) fn take_effect<T>(
     model: &mut ShellViewModel,
     pick: impl Fn(InspectEffect) -> Option<T>,
 ) -> Option<T> {
@@ -501,7 +518,13 @@ fn preview_no_player_scene() -> ShellViewModel {
     model.reduce(ShellMessage::AssetDetailLoaded(Ok(preview_detail(
         path, size,
     ))));
-    let request = take_effect(&mut model, |effect| match effect {
+    answer_video(&mut model);
+    model
+}
+
+/// 答复视频的读取请求，画面用夹具的两帧。离屏没有宿主纹理，按播放头画解出的那一帧。
+pub(super) fn answer_video(model: &mut ShellViewModel) {
+    let request = take_effect(model, |effect| match effect {
         InspectEffect::LoadMedia {
             path, generation, ..
         } => Some((path, generation)),
@@ -524,12 +547,11 @@ fn preview_no_player_scene() -> ShellViewModel {
                 // 挂 file-preview 纹理槽会引用离屏没有注册的宿主纹理。先清记号，再拨播放头：
                 // 记号还在时换帧会把记号改回去，离屏就不再画解码像素。
                 model.inspect.preview_token = None;
-                park_on_later_frame(&mut model);
+                park_on_later_frame(model);
             }
             Err(error) => eprintln!("Nana 验收视频夹具解不开：{error}"),
         }
     }
-    model
 }
 
 /// 播放头放到时长的后半段，让预览画已经解出的对应帧。
@@ -549,7 +571,7 @@ fn park_on_later_frame(model: &mut ShellViewModel) {
     super::super::inspect::sync_preview_frame(model);
 }
 
-/// 音频预览解不开：`voice.opus` 的字节认不出容器，Nana 没有原生解码器。预览框里是失败浮层，写
+/// 音频预览解不开：`voice.opus` 的字节认不出容器，每个解码器都放不了。预览框里是失败浮层，写
 /// 「无法预览该音频」和原因。
 fn preview_audio_failed_scene() -> ShellViewModel {
     const BROKEN_AUDIO: &[u8] = b"not an audio container";

@@ -10,22 +10,21 @@ use super::super::files::local_time::parse_epoch_seconds;
 use super::super::playback_progress::IN_PROGRESS;
 use super::super::sidebar::SidebarMessage;
 use super::super::{ShellMessage, ShellViewModel, ShortcutId};
+use super::Scene;
 use super::base_scene::{Base, dir, file};
 
 /// 场景里的「现在」。
 const NOW: &str = "2026-12-23T22:00:00Z";
 
 /// 本面板的离屏对照场景。
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("continue-list", list_scene()),
-        ("continue-books-empty", empty_filter_scene()),
-        ("continue-empty", page(Vec::new())),
-        ("continue-loading", loading_scene()),
-        ("continue-failed", failed_scene()),
-        ("continue-menu", menu_scene()),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("continue-list", list_scene),
+    ("continue-books-empty", empty_filter_scene),
+    ("continue-empty", || page(Vec::new())),
+    ("continue-loading", loading_scene),
+    ("continue-failed", failed_scene),
+    ("continue-menu", menu_scene),
+];
 
 /// 全部分段：一集剧、一轨音频、一本书和一部电影。
 fn list_scene() -> ShellViewModel {

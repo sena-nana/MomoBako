@@ -1,376 +1,401 @@
-//! Loopback external API server and connection-file helpers.
+//! 外部程序接口：本机回环上的一个小 HTTP 服务，浏览器扩展等配过对的程序从这里往库里收东西。
+//!
+//! 配对一次以后不用再管：端口固定在一小段里，钥匙存在服务目录（`clients.rs`），每个请求和回答都带签名
+//! （`signing.rs`），能调什么由一张路由表说了算（`routes.rs`），下载和入库另起线程做
+//! （`collecting.rs`）。抢端口和接连接在 `listen.rs`，HTTP 的收发和各种上限在 `http.rs`，核对来源、钥匙和签名在 `server.rs`。
+//! 合同见 `docs/api-design.md` 的 External Asset API。
 
-const LOOPBACK_HOST: &str = "127.0.0.1";
-use crate::services::repository::{
-    backend_summary_supports_local_write_access, ExternalAddAssetRequest, RepositoryState,
-    RepositorySummary,
-};
+mod clients;
+mod collecting;
+mod http;
+mod listen;
+mod protect;
+mod quiet;
+pub(crate) mod routes;
+mod server;
+mod signing;
+#[cfg(test)]
+mod tests;
+
+use self::clients::{ClientBook, StoredClient};
+use self::collecting::Collections;
+use self::quiet::{excerpt, Quiet};
+use self::signing::{Key, SignedParts};
+use crate::services::host_events::HostEvent;
+use crate::services::repository::RepositoryState;
 use serde::Serialize;
-use std::{
-    fs,
-    path::Path,
-    sync::{Arc, Mutex},
-    thread,
-    time::SystemTime,
+use std::fs::File;
+use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Instant, SystemTime};
+use tokio::sync::{watch, Semaphore};
+
+pub use self::clients::{
+    ExternalClient, ExternalClientsSnapshot, ExternalCollection, ExternalService, PairingCode,
+    Scope,
 };
-use tiny_http::{Method, Request, Response, Server, StatusCode};
 
-const EXTERNAL_PATH_PREFIX: &str = "/external/v1/";
-const EXTERNAL_CONNECTION_FILE_NAME: &str = "external-api.json";
+pub(crate) const LOOPBACK_HOST: &str = "127.0.0.1";
+/// 依次试的端口。被别的程序占了就顺延，扩展按同样的顺序找。
+pub(crate) const EXTERNAL_PORTS: RangeInclusive<u16> = 47630..=47639;
+const API_VERSION: &str = "1";
+const BASE_PATH: &str = "/external/v1";
+/// 入库和断开互相等的锁。共用一个服务目录的 MomoBako 可以在别的窗口里断开，所以要跨进程。
+const IMPORT_LOCK_FILE: &str = "external-import.lock";
+/// 同时最多有几个请求在收东西。连接名额比它多，配对和别的请求总还接得进来。
+const MAX_COLLECTING: usize = 16;
+/// 以前每次启动写的连接文件，里面有令牌。现在不用了，见到就删。
+const LEGACY_CONNECTION_FILE: &str = "external-api.json";
 
-fn log_external_api(action: &str, message: &str, context: serde_json::Value) {
-    crate::app_log!("warn", "runtime.externalApi", action, message, context);
-}
-
-fn repository_supports_external_add_assets(summary: &RepositorySummary) -> bool {
-    summary.status == "ready"
-        && backend_summary_supports_local_write_access(&summary.backend)
-        && Path::new(&summary.path).is_absolute()
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExternalConnectionFile {
-    base_url: String,
-    token: String,
-    version: String,
-    started_at: String,
-}
-
-/// Public external API connection payload exposed to the desktop shell and local clients.
+/// 给设置页看的服务状态。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalApiConnectionStatus {
+    /// 这个进程没有在提供服务时是空的：端口全被占了，或者另一个 MomoBako 在管。
     pub base_url: String,
-    pub token: String,
     pub version: String,
-    pub started_at: String,
     pub ready: bool,
-    pub connection_file_path: String,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExternalHealthResponse {
-    version: String,
-    ready: bool,
-    capabilities: Vec<&'static str>,
+/// 接口的门面：配对、断开、状态，和内置调试页用的签名。最后一份放掉时服务停止，端口和锁让给别的进程。
+pub(crate) struct ExternalApi {
+    shared: Arc<Shared>,
+    /// 放掉它，服务线程就停下。
+    _alive: watch::Sender<()>,
+    /// 服务线程没起来时，上次试的时刻和要用的端口。
+    not_started: Mutex<Option<(Instant, RangeInclusive<u16>)>>,
+    /// 界面已经知道名单读不出来了。知道以后再出码，才从空名单开始。
+    told_unreadable: AtomicBool,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExternalErrorResponse {
-    code: String,
-    message: String,
-    retryable: bool,
+/// 这个进程在不在听端口。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Serving {
+    On {
+        port: u16,
+        since: Instant,
+    },
+    /// 同一个服务目录由另一个进程在管。
+    OtherInstance,
+    /// 端口都用不了，或者服务刚出了错，过几秒会再试。
+    Unavailable,
 }
 
-/// Starts the loopback external API server.
-pub(crate) fn start_external_api_server(
+/// 服务线程和门面共用的东西。
+struct Shared {
+    root: PathBuf,
     repository_state: Arc<RepositoryState>,
     write_lock: Arc<Mutex<()>>,
-    token: String,
-) -> Result<String, String> {
-    let server = Server::http(format!("{LOOPBACK_HOST}:0")).map_err(|error| error.to_string())?;
-    let addr = server
-        .server_addr()
-        .to_ip()
-        .ok_or_else(|| "external API server did not bind to a TCP address".to_string())?;
-    let external_addr = format!("{LOOPBACK_HOST}:{}", addr.port());
+    book: ClientBook,
+    serving: Mutex<Serving>,
+    collecting: Arc<Semaphore>,
+    collections: Collections,
+    quiet: Quiet,
+    /// 门面放掉以后收得到。
+    gone: watch::Receiver<()>,
+    /// 这个进程出的码还开着。
+    code_open: AtomicBool,
+    /// 内置调试页的钥匙，只在这个进程的内存里。
+    playground: Key,
+    nonces: Mutex<signing::NonceLog>,
+    /// 测试里让接下来这么多次起线程出错。
+    #[cfg(test)]
+    thread_faults: std::sync::atomic::AtomicUsize,
+    /// 测试里让接下来这么多次接连接出错。
+    #[cfg(test)]
+    accept_faults: std::sync::atomic::AtomicUsize,
+    /// 测试里把钟拨快或拨慢几毫秒。
+    #[cfg(test)]
+    clock_shift: std::sync::atomic::AtomicI64,
+}
 
-    thread::spawn(move || {
-        for request in server.incoming_requests() {
-            let repository_state = repository_state.clone();
-            let write_lock = write_lock.clone();
-            let token = token.clone();
-            thread::spawn(move || {
-                handle_external_api_request(request, &repository_state, &write_lock, &token);
-            });
+impl Shared {
+    fn new(
+        root: &Path,
+        repository_state: Arc<RepositoryState>,
+        write_lock: Arc<Mutex<()>>,
+        gone: watch::Receiver<()>,
+    ) -> Result<Arc<Self>, String> {
+        Ok(Arc::new(Self {
+            root: root.to_path_buf(),
+            repository_state,
+            write_lock,
+            book: ClientBook::new(root),
+            serving: Mutex::new(Serving::Unavailable),
+            collecting: Arc::new(Semaphore::new(MAX_COLLECTING)),
+            collections: Collections::default(),
+            quiet: Quiet::default(),
+            gone,
+            code_open: AtomicBool::default(),
+            playground: Key::random()?,
+            nonces: Mutex::default(),
+            #[cfg(test)]
+            thread_faults: Default::default(),
+            #[cfg(test)]
+            accept_faults: Default::default(),
+            #[cfg(test)]
+            clock_shift: Default::default(),
+        }))
+    }
+
+    fn now(&self) -> i64 {
+        #[cfg(test)]
+        return now_unix_millis() + self.clock_shift.load(Ordering::Acquire);
+        #[cfg(not(test))]
+        now_unix_millis()
+    }
+
+    /// 门面放掉了，服务正在停下。
+    fn stopped(&self) -> bool {
+        self.gone.has_changed().is_err()
+    }
+
+    /// 入库期间占着，句柄放掉时松开。断开也要拿它，所以断开返回以后，那个程序的东西不会再进库。
+    fn importing(&self) -> Result<File, String> {
+        File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.root.join(IMPORT_LOCK_FILE))
+            .and_then(|file| file.lock().map(|()| file))
+            .map_err(|error| format!("入库的锁拿不到：{error}"))
+    }
+
+    fn serving(&self) -> Serving {
+        *self.serving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 换状态，和原来不同就告诉界面。
+    fn set_serving(&self, next: Serving) {
+        let mut serving = self.serving.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = std::mem::replace(&mut *serving, next);
+        drop(serving);
+        if before != next {
+            self.announce();
         }
-    });
+    }
 
-    Ok(external_addr)
-}
+    /// 记下一个程序用过一次、收进来几件，有新内容就告诉界面。
+    fn note_use(&self, client: &StoredClient, collected: usize) {
+        match self.book.note_use(client, collected) {
+            Ok(true) => self.announce(),
+            Ok(false) => {}
+            Err(error) => log(
+                "useNotRecorded",
+                "外部程序的使用时间没有记下来。",
+                serde_json::json!({ "clientId": client.client_id, "error": error }),
+            ),
+        }
+    }
 
-/// Builds the persisted connection payload written during runtime startup.
-pub(crate) fn build_external_connection_status(
-    root: &Path,
-    addr: &str,
-    token: &str,
-    started_at: &str,
-) -> ExternalApiConnectionStatus {
-    ExternalApiConnectionStatus {
-        base_url: format!("http://{addr}/external/v1"),
-        token: token.to_string(),
-        version: "1".to_string(),
-        started_at: started_at.to_string(),
-        ready: true,
-        connection_file_path: root
-            .join(EXTERNAL_CONNECTION_FILE_NAME)
-            .to_string_lossy()
-            .to_string(),
+    /// 告诉界面名单、配对码或服务状态变了。
+    fn announce(&self) {
+        if let Err(error) = self
+            .repository_state
+            .emit_host_event(HostEvent::ExternalClientsChanged)
+        {
+            log(
+                "clientsEventEmitFailed",
+                "外部程序有变化，没有通知到界面。",
+                serde_json::json!({ "error": error }),
+            );
+        }
     }
 }
 
-/// Writes the external API connection file under the runtime service root.
-pub(crate) fn write_external_connection_file(
-    connection: &ExternalApiConnectionStatus,
-) -> Result<(), String> {
-    let connection_file_path = Path::new(&connection.connection_file_path);
-    if let Some(parent) = connection_file_path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+impl ExternalApi {
+    /// 启动服务。端口拿不到、线程起不来都不拦着程序启动，状态里看得到，以后会再试。
+    pub(crate) fn start(
+        root: &Path,
+        repository_state: Arc<RepositoryState>,
+        write_lock: Arc<Mutex<()>>,
+        ports: RangeInclusive<u16>,
+    ) -> Result<Self, String> {
+        let api = Self::idle(root, repository_state, write_lock)?;
+        api.retire_legacy_file();
+        api.launch(ports);
+        Ok(api)
     }
-    let payload = ExternalConnectionFile {
-        base_url: connection.base_url.clone(),
-        token: connection.token.clone(),
-        version: connection.version.clone(),
-        started_at: connection.started_at.clone(),
-    };
-    let json = serde_json::to_string_pretty(&payload).map_err(|error| error.to_string())?;
-    fs::write(connection_file_path, json).map_err(|error| error.to_string())
+
+    /// 起服务线程。起不来就记下，由 [`Self::tend`] 再试。
+    fn launch(&self, ports: RangeInclusive<u16>) {
+        if !listen::spawn(self.shared.clone(), ports.clone()) {
+            *self
+                .not_started
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), ports));
+        }
+    }
+
+    /// 服务线程没起来、离上次又有一会儿了，就再起一次。由一直在的监听线程隔一会儿叫一次，不靠界面来看。
+    pub(crate) fn tend(&self) {
+        let due = self
+            .not_started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_if(|(tried, _)| tried.elapsed() >= listen::RETRY);
+        if let Some((_, ports)) = due {
+            self.launch(ports);
+        }
+    }
+
+    fn serving(&self) -> Serving {
+        self.shared.serving()
+    }
+
+    /// 只有名单、不听端口的一份。
+    pub(crate) fn idle(
+        root: &Path,
+        repository_state: Arc<RepositoryState>,
+        write_lock: Arc<Mutex<()>>,
+    ) -> Result<Self, String> {
+        let (alive, gone) = watch::channel(());
+        Ok(Self {
+            shared: Shared::new(root, repository_state, write_lock, gone)?,
+            _alive: alive,
+            not_started: Mutex::default(),
+            told_unreadable: AtomicBool::default(),
+        })
+    }
+
+    /// 旧连接文件里有令牌，删掉；同时记下以前的扩展要更新，连上新的以后不再提。
+    fn retire_legacy_file(&self) {
+        let path = self.shared.root.join(LEGACY_CONNECTION_FILE);
+        if !path.exists() {
+            return;
+        }
+        let retired = std::fs::remove_file(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|()| {
+                self.shared
+                    .book
+                    .update(|book| book.extension_outdated = book.clients.is_empty())
+            });
+        match retired {
+            Ok(()) => crate::app_log!(
+                "warn",
+                "runtime.externalApi",
+                "legacyConnectionRetired",
+                "外部程序的连接方式换了：浏览器扩展要更新，再配对一次。"
+            ),
+            Err(error) => log(
+                "legacyConnectionRetireFailed",
+                "旧的外部连接文件没有清理掉。",
+                serde_json::json!({ "path": path.to_string_lossy(), "error": error }),
+            ),
+        }
+    }
+
+    pub(crate) fn port(&self) -> Option<u16> {
+        match self.serving() {
+            Serving::On { port, .. } => Some(port),
+            Serving::OtherInstance | Serving::Unavailable => None,
+        }
+    }
+
+    pub(crate) fn status(&self) -> ExternalApiConnectionStatus {
+        let port = self.port();
+        ExternalApiConnectionStatus {
+            base_url: port
+                .map(|port| format!("http://{LOOPBACK_HOST}:{port}{BASE_PATH}"))
+                .unwrap_or_default(),
+            version: API_VERSION.to_string(),
+            ready: port.is_some() && self.shared.repository_state.ensure_initialized().is_ok(),
+        }
+    }
+
+    /// 谁配过、正开着的码、服务在不在。这个进程没在听时不给码。
+    pub(crate) fn clients(&self) -> Result<ExternalClientsSnapshot, String> {
+        let service = match self.serving() {
+            Serving::On { .. } => ExternalService::Listening,
+            Serving::OtherInstance => ExternalService::OtherInstance,
+            Serving::Unavailable => ExternalService::Unavailable,
+        };
+        let mut snapshot = self.shared.book.snapshot()?;
+        self.told_unreadable
+            .store(snapshot.unreadable, Ordering::Release);
+        snapshot.service = service;
+        if service != ExternalService::Listening {
+            snapshot.code = None;
+        }
+        Ok(snapshot)
+    }
+
+    /// 出一串新码，原来没用掉的那串作废。
+    ///
+    /// 名单读不出来时要从空名单开始，以前连着的都得重连。界面还没说过这件事的，这一次只把它说出来，不出码。
+    pub(crate) fn begin_pairing(&self) -> Result<ExternalClientsSnapshot, String> {
+        match self.serving() {
+            Serving::On { .. } => {}
+            Serving::OtherInstance => return Err("另一个 MomoBako 在管，到那个窗口里连".into()),
+            Serving::Unavailable => return Err("端口都用不了，现在连不上新的".into()),
+        }
+        if self.told_unreadable.load(Ordering::Acquire) {
+            self.shared.book.start_over()?;
+        } else {
+            let now = self.clients()?;
+            if now.unreadable {
+                return Ok(now);
+            }
+        }
+        self.shared.book.open_code()?;
+        self.shared.code_open.store(true, Ordering::Release);
+        self.clients()
+    }
+
+    /// 断开一个程序：它的钥匙从此不认。
+    pub(crate) fn disconnect(&self, client_id: &str) -> Result<ExternalClientsSnapshot, String> {
+        {
+            let _importing = self.shared.importing()?;
+            self.shared.book.disconnect(client_id)?;
+        }
+        self.clients()
+    }
+
+    /// 给内置调试页的一次请求签名。只签发给这个服务自己的地址。
+    pub(crate) fn sign(
+        &self,
+        method: &str,
+        url: &str,
+        body: &[u8],
+    ) -> Result<Vec<(String, String)>, String> {
+        let port = self.port().ok_or("外部接口没有在运行")?;
+        let target = url
+            .strip_prefix(&format!("http://{LOOPBACK_HOST}:{port}"))
+            .filter(|target| target.starts_with('/'))
+            .ok_or("只能给本机的外部接口签名")?;
+        let key = &self.shared.playground;
+        let time = now_unix_millis().to_string();
+        let nonce = signing::nonce()?;
+        let signature = key.sign_request(&SignedParts {
+            method,
+            target,
+            port,
+            time: &time,
+            nonce: &nonce,
+            body,
+        });
+        Ok([
+            (signing::KEY_HEADER, key.id()),
+            (signing::TIME_HEADER, time),
+            (signing::NONCE_HEADER, nonce),
+            (signing::SIGNATURE_HEADER, signature),
+        ]
+        .map(|(name, value)| (name.to_string(), value))
+        .into())
+    }
 }
 
-/// Generates a runtime-local bearer token for the external API server.
-pub(crate) fn generate_external_api_token() -> Result<String, String> {
-    let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| format!("failed to generate external API token: {error}"))?;
-    Ok(hex::encode(bytes))
-}
-
-pub(crate) fn now_unix_millis() -> u128 {
+fn now_unix_millis() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|value| value.as_millis())
+        .ok()
+        .and_then(|value| i64::try_from(value.as_millis()).ok())
         .unwrap_or_default()
 }
 
-fn generate_external_request_id() -> Result<String, String> {
-    let mut bytes = [0_u8; 8];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| format!("failed to generate external request id: {error}"))?;
-    Ok(format!(
-        "external-{}-{}",
-        now_unix_millis(),
-        hex::encode(bytes)
-    ))
-}
-
-fn handle_external_api_request(
-    mut request: Request,
-    repository_state: &Arc<RepositoryState>,
-    write_lock: &Arc<Mutex<()>>,
-    token: &str,
-) {
-    let path = request
-        .url()
-        .split(['?', '#'])
-        .next()
-        .unwrap_or_default()
-        .to_string();
-    if request.method() == &Method::Options {
-        respond_json(request, StatusCode(204), &serde_json::json!({}));
-        return;
-    }
-    if !path.starts_with(EXTERNAL_PATH_PREFIX) {
-        respond_external_error(request, StatusCode(404), "notFound", "not found", false);
-        return;
-    }
-
-    match (request.method(), path.as_str()) {
-        (&Method::Get, "/external/v1/health") => {
-            respond_json(
-                request,
-                StatusCode(200),
-                &ExternalHealthResponse {
-                    version: "1".to_string(),
-                    ready: repository_state.ensure_initialized().is_ok(),
-                    capabilities: vec!["assets.add.remoteUrl"],
-                },
-            );
-        }
-        (&Method::Get, "/external/v1/repositories") => {
-            if !external_authorized(&request, token) {
-                respond_external_error(
-                    request,
-                    StatusCode(401),
-                    "unauthorized",
-                    "unauthorized",
-                    false,
-                );
-                return;
-            }
-            match repository_state.list_repositories() {
-                Ok(repositories) => {
-                    let repositories = repositories
-                        .into_iter()
-                        .filter(repository_supports_external_add_assets)
-                        .collect::<Vec<_>>();
-                    respond_json(request, StatusCode(200), &repositories);
-                }
-                Err(error) => {
-                    respond_external_error(request, StatusCode(503), "notReady", &error, true);
-                }
-            }
-        }
-        (&Method::Post, "/external/v1/assets:add") => {
-            if !external_authorized(&request, token) {
-                respond_external_error(
-                    request,
-                    StatusCode(401),
-                    "unauthorized",
-                    "unauthorized",
-                    false,
-                );
-                return;
-            }
-            let mut body = String::new();
-            if let Err(error) = request.as_reader().read_to_string(&mut body) {
-                respond_external_error(
-                    request,
-                    StatusCode(400),
-                    "invalidInput",
-                    &format!("invalid request body: {error}"),
-                    false,
-                );
-                return;
-            }
-            let payload = match serde_json::from_str::<ExternalAddAssetRequest>(&body) {
-                Ok(payload) => payload,
-                Err(error) => {
-                    respond_external_error(
-                        request,
-                        StatusCode(400),
-                        "invalidInput",
-                        &format!("invalid JSON: {error}"),
-                        false,
-                    );
-                    return;
-                }
-            };
-            let request_id = match generate_external_request_id() {
-                Ok(value) => value,
-                Err(error) => {
-                    respond_external_error(request, StatusCode(503), "notReady", &error, true);
-                    return;
-                }
-            };
-            let Ok(_guard) = write_lock.lock() else {
-                respond_external_error(
-                    request,
-                    StatusCode(503),
-                    "notReady",
-                    "repository write lock poisoned",
-                    true,
-                );
-                return;
-            };
-            let response = repository_state.add_external_assets(request_id, payload);
-            let status = if response.status == "failed" {
-                StatusCode(422)
-            } else {
-                StatusCode(200)
-            };
-            if response.status == "failed" || !response.failed.is_empty() {
-                log_external_api(
-                    "assetsAddFailed",
-                    "外部 API 添加资源存在失败项。",
-                    serde_json::json!({
-                        "requestId": response.request_id.as_str(),
-                        "status": response.status.as_str(),
-                        "total": response.summary.total,
-                        "imported": response.imported.len(),
-                        "failed": response.failed.len(),
-                    }),
-                );
-            }
-            respond_json(request, status, &response);
-        }
-        _ => respond_external_error(
-            request,
-            StatusCode(404),
-            "notFound",
-            "external API route not found",
-            false,
-        ),
-    }
-}
-
-fn external_authorized(request: &Request, token: &str) -> bool {
-    request.headers().iter().any(|header| {
-        header.field.equiv("Authorization") && header.value.as_str() == format!("Bearer {token}")
-    })
-}
-
-fn respond_external_error(
-    request: Request,
-    status: StatusCode,
-    code: &str,
-    message: &str,
-    retryable: bool,
-) {
-    if status.0 >= 500 {
-        log_external_api(
-            "requestFailed",
-            "外部 API 请求处理失败。",
-            serde_json::json!({
-                "status": status.0,
-                "code": code,
-                "message": message,
-                "retryable": retryable,
-            }),
-        );
-    }
-    respond_json(
-        request,
-        status,
-        &ExternalErrorResponse {
-            code: code.to_string(),
-            message: message.to_string(),
-            retryable,
-        },
-    );
-}
-
-fn respond_json<T: Serialize>(request: Request, status: StatusCode, payload: &T) {
-    let body = match serde_json::to_string(payload) {
-        Ok(body) => body,
-        Err(error) => {
-            log_external_api(
-                "responseSerializeFailed",
-                "外部 API 响应序列化失败。",
-                serde_json::json!({
-                    "status": status.0,
-                    "error": error.to_string(),
-                }),
-            );
-            "{}".to_string()
-        }
-    };
-    if let Err(error) = request.respond(
-        Response::from_string(body)
-            .with_status_code(status)
-            .with_header(header("Content-Type", "application/json"))
-            .with_header(header("Cache-Control", "no-store"))
-            .with_header(header("Access-Control-Allow-Origin", "*"))
-            .with_header(header(
-                "Access-Control-Allow-Headers",
-                "Authorization, Content-Type",
-            ))
-            .with_header(header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")),
-    ) {
-        log_external_api(
-            "responseSendFailed",
-            "外部 API 响应发送失败。",
-            serde_json::json!({
-                "status": status.0,
-                "error": error.to_string(),
-            }),
-        );
-    }
-}
-
-fn header(name: &str, value: &str) -> tiny_http::Header {
-    tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes())
-        .expect("external API header should be valid")
+fn log(action: &str, message: &str, context: serde_json::Value) {
+    crate::app_log!("warn", "runtime.externalApi", action, message, context);
 }

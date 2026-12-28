@@ -217,10 +217,8 @@ fn preview(model: &mut ShellViewModel, path: &str, stream: &StreamHandle) {
     }));
 }
 
-/// 预览视频：装好就有第一帧；暂停着跳转时旧画面留到新画面解出来，期间一直要帧；离开预览页时没有声音的视频停下。
-#[test]
-fn a_previewed_video_shows_frames_from_the_stream() {
-    let stream = start(&Arc::new(Script::new(60_000, false, true)), None);
+/// 正要预览 `clip.mp4`，有能播它的插件。
+fn video_model() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.player.candidates = vec![crate::shell::player::PlayerCandidate {
         plugin_id: "test.video".into(),
@@ -235,6 +233,14 @@ fn a_previewed_video_shows_frames_from_the_stream() {
     model.workspace.active_repo_id = Some("repo".into());
     model.inspect.target_path = Some("clip.mp4".into());
     model.inspect.facts.extension = "mp4".into();
+    model
+}
+
+/// 预览视频：装好就有第一帧；暂停着跳转时旧画面留到新画面解出来，期间一直要帧；离开预览页时没有声音的视频停下。
+#[test]
+fn a_previewed_video_shows_frames_from_the_stream() {
+    let stream = start(&Arc::new(Script::new(60_000, false, true)), None);
+    let mut model = video_model();
     preview(&mut model, "clip.mp4", &stream);
     assert!(
         model
@@ -341,6 +347,7 @@ fn renaming_the_playing_file_lets_go_of_it_first() {
         repo_id: "repo".into(),
         paths: vec![path.into()],
         mode: None,
+        expected: Vec::new(),
     };
     model.files.enqueue(delete("歌/a.wav2"));
     tick_reduce(&mut model);
@@ -351,6 +358,7 @@ fn renaming_the_playing_file_lets_go_of_it_first() {
         repo_id: "repo".into(),
         path: "歌".into(),
         new_name: "音乐".into(),
+        expected: Vec::new(),
     });
     tick_reduce(&mut model);
     assert_eq!(model.player.session.status, "paused");
@@ -379,4 +387,105 @@ fn renaming_the_playing_file_lets_go_of_it_first() {
 /// 走一遍归约收尾。
 fn tick_reduce(model: &mut ShellViewModel) {
     send(model, PlayerMessage::SetVolume(0.5));
+}
+
+/// 选过的字幕和音轨在同一个文件夹里接着用，没有一样的就用默认的；别的文件夹不受影响。
+#[test]
+fn picked_tracks_carry_to_the_next_episode() {
+    let stream = |subtitles: &[&str]| {
+        let named = |name: &&str| TrackName {
+            name: name.to_string(),
+            note: String::new(),
+        };
+        let tracks = Tracks {
+            subtitles: subtitles.iter().map(named).collect(),
+            sounds: ["日语", "国语"].iter().map(named).collect(),
+            subtitle: Some(0),
+            sound: 0,
+        };
+        let script = Script {
+            tracks,
+            ..Script::new(60_000, true, true)
+        };
+        start(&Arc::new(script), None)
+    };
+    let item = |id: &str, folder: &str| QueueItem {
+        path: format!("{folder}/{id}.mkv"),
+        ..queue_item(id, "mkv")
+    };
+    let mut model = model_with(vec![
+        item("a", "季一"),
+        item("b", "季一"),
+        item("c", "季一"),
+        item("d", "季二"),
+    ]);
+    let chosen = |model: &ShellViewModel| {
+        let tracks = model.player.tracks();
+        (tracks.subtitle, tracks.sound)
+    };
+
+    load(&mut model, "a", &stream(&["简体中文", "繁体中文"]));
+    assert_eq!(chosen(&model), (Some(0), 0));
+    let picks = [TrackPick::Subtitle(Some(1)), TrackPick::Sound(1)];
+    for pick in picks {
+        send(&mut model, PlayerMessage::PickTrack(pick));
+    }
+    assert_eq!(chosen(&model), (Some(1), 1));
+
+    // 次序不同也认得出；会话真的换了，不只是界面上。
+    let next = stream(&["繁体中文", "简体中文", "英语"]);
+    load(&mut model, "b", &next);
+    assert_eq!(chosen(&model), (Some(0), 1));
+    assert_eq!(next.tracks().sound, 1);
+    load(&mut model, "c", &stream(&["英语"]));
+    assert_eq!(chosen(&model), (Some(0), 1));
+    load(&mut model, "d", &stream(&["简体中文", "繁体中文"]));
+    assert_eq!(chosen(&model), (Some(0), 0));
+
+    send(
+        &mut model,
+        PlayerMessage::PickTrack(TrackPick::Subtitle(None)),
+    );
+    load(&mut model, "a", &stream(&["简体中文"]));
+    assert_eq!(chosen(&model), (Some(0), 0), "只记最近这个文件夹");
+}
+
+/// 停着换字幕：时刻没变，预览上的画面也要跟着换，连换几次都一样。
+#[test]
+fn a_paused_preview_repaints_for_every_subtitle() {
+    let named = |name: &str| TrackName {
+        name: name.into(),
+        note: String::new(),
+    };
+    let script = Arc::new(Script {
+        ready_at_once: true,
+        tracks: Tracks {
+            subtitles: vec![named("简体中文"), named("繁体中文")],
+            subtitle: Some(0),
+            ..Tracks::default()
+        },
+        ..Script::new(60_000, false, true)
+    });
+    let stream = start(&script, None);
+    let mut model = video_model();
+    preview(&mut model, "clip.mp4", &stream);
+    let shown = |model: &ShellViewModel| {
+        let pixels = model.inspect.preview_pixels.as_ref();
+        pixels.map(|pixels| pixels.rgba[1])
+    };
+    wait_until("第一帧", || {
+        tick(&mut model);
+        shown(&model).is_some()
+    });
+    send(&mut model, PlayerMessage::SetPlaying(false));
+    for (times, pick) in [(1, Some(1)), (2, None), (3, Some(0))] {
+        send(
+            &mut model,
+            PlayerMessage::PickTrack(TrackPick::Subtitle(pick)),
+        );
+        wait_until("画面换了", || {
+            tick(&mut model);
+            shown(&model) == Some(times)
+        });
+    }
 }

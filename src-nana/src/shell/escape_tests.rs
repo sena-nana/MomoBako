@@ -1,4 +1,4 @@
-//! 全局 Escape 的回归：对话框、弹层、右键菜单和筛选栏上按 Escape，关掉的层和改动前一致。
+//! 全局 Escape 的回归：对话框、弹层、右键菜单和更多条件上按 Escape，关掉的层和改动前一致。
 //!
 //! 改动前 Escape 只登记在按钮和输入框上，这里的用例都把焦点放在这样的控件上（对话框自己的输入框、
 //! 按钮，或标题栏搜索框），两种做法关掉的是同一层。控件自己处理掉的 Escape（下拉框收起选项）
@@ -10,11 +10,7 @@ use crate::shell::view_harness::ShellHarness;
 use crate::shell::{AdminMessage, GapMessage, ShellMessage, ShellViewModel, SidebarMessage};
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 焦点放在名为 `label` 的输入框上，按一下 Escape。
@@ -144,26 +140,23 @@ fn escape_closes_context_menus() {
     harness.assert_same_as_fresh_mount();
 }
 
-/// 筛选栏不归 Escape 管：焦点在筛选输入框里按 Escape，筛选栏和输入都还在。
+/// 焦点在更多条件的芯片上按 Escape：收起搜索框的面板，已经选的条件还在。
 #[test]
-fn escape_in_the_filter_bar_closes_nothing() {
-    let mut harness = ShellHarness::mount(scene("filter-bar"));
-    assert!(harness.model.inspect.filter_bar_open);
-    let field = harness.input_within("workspace-filter-bar");
+fn escape_in_the_filter_groups_closes_the_panel() {
+    let mut harness = ShellHarness::mount(scene("filter-bar-active"));
+    let conditions = harness.model.inspect.criteria.items.len();
+    let field = harness.node("横图");
     harness.focus(field);
     harness.press_escape();
-    assert!(
-        harness.model.inspect.filter_bar_open,
-        "Escape 不该关掉筛选栏"
-    );
-    assert!(harness.keyed("workspace-filter-bar").is_some());
-    harness.assert_same_as_fresh_mount();
+    assert!(!harness.model.inspect.filter_bar_open);
+    assert!(!harness.model.inspect.search_ui.finder.open);
+    assert_eq!(harness.model.inspect.criteria.items.len(), conditions);
 }
 
 /// 下拉框的选项开着时，Escape 只收起选项：运行时已经处理掉这次按键，开着的任务弹层不跟着关。
 #[test]
 fn escape_consumed_by_a_select_leaves_the_popover_open() {
-    let mut harness = ShellHarness::mount(scene("filter-bar"));
+    let mut harness = ShellHarness::mount(scene("logs-paused"));
     harness.apply(ShellMessage::Admin(AdminMessage::ToggleTaskPopover));
     harness.flush();
     let select = first_select(&harness);

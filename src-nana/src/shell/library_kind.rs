@@ -1,7 +1,7 @@
 //! 文件夹是哪一种资源库，以及这种资源库声明的视图和筛选字段。
 //!
 //! 资源库类型插件在 `contributes.libraryKind` 里写 `match`、`views` 和 `facets`
-//! （见 `docs/api-design.md`）。这里只读清单和统计结果，不碰状态，视图标签和筛选栏共用。
+//! （见 `docs/api-design.md`）。这里只读清单和统计结果，不碰状态，视图标签和更多条件共用。
 
 use serde_json::Value;
 
@@ -9,6 +9,9 @@ use crate::backend::services::repository::{Facet, PluginManifest, SearchSort};
 
 /// 目录排序请求里自带的字段，不加 `metadata.` 前缀。
 const BUILTIN_SORTS: &[&str] = &["name", "modifiedAt", "sizeBytes", "extension"];
+
+/// 清单没有声明时用的量词。
+pub(super) const DEFAULT_UNIT: &str = "个";
 
 /// 一个视图怎么排版。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,6 +31,10 @@ pub(super) struct LibraryView {
     pub id: String,
     pub label: String,
     pub group_by: Vec<String>,
+    /// 组名取哪个字段，空着时是第一个分组字段。
+    pub title: Option<String>,
+    /// 数组的时候数字后面写什么：`张专辑`。空着时写「个」和第一个分组字段的名字。
+    pub unit: Option<String>,
     pub subtitle: Vec<String>,
     /// 组的顺序；没有分组时是文件的顺序。
     pub sort: Option<SearchSort>,
@@ -42,10 +49,14 @@ pub(super) struct LibraryView {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct LibraryKind {
     pub id: String,
+    /// 数文件用的量词：`首`、`张`。
+    pub unit: String,
     /// 小写扩展名，没声明时为空。
     pub extensions: Vec<String>,
     pub views: Vec<LibraryView>,
     pub facets: Vec<String>,
+    /// 给同组的文件连续编号的字段：`episodeNumber`。没有声明 `group.unit` 的类型不编号。
+    pub number: Option<String>,
 }
 
 /// 启用的插件声明的全部资源库类型。清单写错的视图跳过并记日志。
@@ -109,9 +120,14 @@ fn parse_kind(kind: &Value) -> Option<LibraryKind> {
         })
         .collect();
     Some(LibraryKind {
+        unit: text(kind, "unit").unwrap_or_else(|| DEFAULT_UNIT.into()),
         extensions: match_extensions(kind),
         views,
         facets: texts(kind, "facets"),
+        number: kind
+            .get("group")
+            .filter(|group| text(group, "unit").is_some())
+            .and_then(|group| texts(group, "order").into_iter().next()),
         id,
     })
 }
@@ -154,6 +170,8 @@ fn parse_view(view: &Value) -> Option<LibraryView> {
         id: text(view, "id")?,
         label: text(view, "label")?,
         group_by,
+        title: text(view, "title"),
+        unit: text(view, "unit"),
         subtitle: texts(view, "subtitle"),
         sort,
         item_sort: texts(view, "itemSort")
@@ -242,6 +260,10 @@ mod tests {
         };
         assert_eq!(labels(&kinds[0]), ["专辑", "艺术家", "最近", "缺信息"]);
         assert_eq!(labels(&kinds[1]), ["时间线", "相机", "缺信息"]);
+        let units = |at: usize| (kinds[at].unit.as_str(), kinds[at].views[0].unit.as_deref());
+        assert_eq!(units(0), ("首", Some("张专辑")));
+        assert_eq!(units(1), ("张", None));
+        assert_eq!(units(2), (DEFAULT_UNIT, Some("部作品")));
         assert_eq!(kinds[1].views[0].layout, ViewLayout::Timeline);
         assert_eq!(
             kinds[0].views[0].item_sort[0].field, "metadata.discNumber",

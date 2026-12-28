@@ -40,6 +40,7 @@ fn apply_repositories(model: &mut ShellViewModel, result: Result<Vec<RepositoryS
         .map(WorkspaceRepository::from_summary)
         .collect();
     let active_id = model.workspace.active_repo_id.clone();
+    model.workspace.note_replaced(&items);
     model.workspace.repositories = items;
     let Some(active_id) = active_id else {
         eprintln!("Nana 静默列表没有活动仓库，只替换列表");
@@ -113,6 +114,7 @@ mod tests {
 
     fn summary(repo_id: &str, name: &str, status: &str) -> RepositorySummary {
         RepositorySummary {
+            synced: false,
             repo_id: repo_id.into(),
             name: name.into(),
             path: "C:/lib".into(),
@@ -126,6 +128,7 @@ mod tests {
             asset_count: 1,
             updated_at: String::new(),
             local_cache: None,
+            library: None,
             authentication: None,
         }
     }
@@ -136,6 +139,8 @@ mod tests {
 
     fn asset() -> AssetSummary {
         AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: "a".into(),
             repo_id: "repo".into(),
@@ -268,7 +273,11 @@ mod tests {
         assert!(missing.workspace.effects.is_empty());
 
         let mut absent = ready_shell();
-        send_list(&mut absent, Ok(vec![summary("other", "别处", "ready")]));
+        let elsewhere = RepositorySummary {
+            path: "C:/elsewhere".into(),
+            ..summary("other", "别处", "ready")
+        };
+        send_list(&mut absent, Ok(vec![elsewhere]));
         assert_eq!(absent.workspace.repositories[0].repo_id, "other");
         assert_eq!(absent.workspace.active_repo_id.as_deref(), Some("repo"));
         assert_eq!(absent.repository_name, "库");

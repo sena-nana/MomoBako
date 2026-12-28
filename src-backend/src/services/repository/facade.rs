@@ -5,33 +5,64 @@ use crate::services::mutsuki_host::PluginUiCancellation;
 use crate::services::plugin_error::PluginCallError;
 
 mod files;
+mod ownership;
 mod registry;
 mod thumbnails;
+mod works;
+
+pub(super) use registry::read_records;
+
+pub(crate) use thumbnails::CoverFrom;
 
 impl RepositoryState {
     pub fn create_repository(
         &self,
         request: RepositoryMutationRequest,
     ) -> Result<RepositoryMutationResponse, String> {
-        management::create_repository(self, request)
+        management::create_repository(self, request, None)
     }
 
     pub fn import_repository(
         &self,
         request: RepositoryMutationRequest,
     ) -> Result<RepositoryMutationResponse, String> {
-        management::import_repository(self, request)
+        management::import_repository(self, request, None)
     }
 
     pub fn attach_repository_folder(
         &self,
         request: RepositoryFolderRequest,
     ) -> Result<RepositoryMutationResponse, String> {
-        management::attach_repository_folder(self, request)
+        management::attach_repository_folder(self, request, None)
+    }
+
+    /// 替插件新建：会用到的来源先给 `permit` 看，不让就什么也不写。下面两个一样。
+    pub(crate) fn create_repository_permitted(
+        &self,
+        request: RepositoryMutationRequest,
+        permit: Option<Permit<'_>>,
+    ) -> Result<RepositoryMutationResponse, String> {
+        management::create_repository(self, request, permit)
+    }
+
+    pub(crate) fn import_repository_permitted(
+        &self,
+        request: RepositoryMutationRequest,
+        permit: Option<Permit<'_>>,
+    ) -> Result<RepositoryMutationResponse, String> {
+        management::import_repository(self, request, permit)
+    }
+
+    pub(crate) fn attach_repository_folder_permitted(
+        &self,
+        request: RepositoryFolderRequest,
+        permit: Option<Permit<'_>>,
+    ) -> Result<RepositoryMutationResponse, String> {
+        management::attach_repository_folder(self, request, permit)
     }
 
     pub fn delete_repository(&self, request: RepositoryDeleteRequest) -> Result<(), String> {
-        management::delete_repository(self, request)
+        deletion::delete_repository(self, request)
     }
 
     pub fn relocate_repository(
@@ -53,13 +84,6 @@ impl RepositoryState {
         request: NeteaseRepositoryCacheConfigureRequest,
     ) -> Result<NeteaseRepositoryCacheConfigureResponse, String> {
         management::configure_netease_repository_cache(self, request)
-    }
-
-    pub fn export_repository(
-        &self,
-        request: RepositoryExportRequest,
-    ) -> Result<RepositoryExportResponse, String> {
-        management::export_repository(self, request)
     }
 
     pub fn load_snapshot(&self, repo_id: &str) -> Result<RepositorySnapshot, String> {
@@ -84,9 +108,19 @@ impl RepositoryState {
         grouping::load_facets(self, request)
     }
 
+    /// 一个字段有哪些取值、数值怎么分布。
+    pub fn load_field_profile(&self, request: FieldProfileRequest) -> Result<FieldProfile, String> {
+        grouping::load_field_profile(self, request)
+    }
+
     /// 按字段分组。
     pub fn load_groups(&self, request: GroupRequest) -> Result<GroupResponse, String> {
         grouping::load_groups(self, request)
+    }
+
+    /// 选中的几组一共有多少文件、多大。
+    pub fn summarize_groups(&self, request: GroupsSummaryRequest) -> Result<GroupsSummary, String> {
+        grouping::summarize(self, request)
     }
 
     /// 列出范围或某一组里的文件。
@@ -198,11 +232,29 @@ impl RepositoryState {
         query::read_file(self, request)
     }
 
+    /// 压缩包里文件的预览来源，访问记在最外面的包上。
+    pub(crate) fn prepare_archive_preview(
+        &self,
+        request: FileReadRequest,
+        file: &Path,
+    ) -> Result<FilePreviewSourceResponse, String> {
+        query::prepare_archive_preview(self, request, file)
+    }
+
     pub fn resolve_file_path(
         &self,
         request: FileReadRequest,
     ) -> Result<std::path::PathBuf, String> {
         query::resolve_file_path(self, request)
+    }
+
+    /// 这几个路径上各是哪个素材，没有同步进来的不在里面。
+    pub fn asset_ids_at(
+        &self,
+        repo_id: &str,
+        paths: &[String],
+    ) -> Result<BTreeMap<String, String>, String> {
+        query::asset_ids_at(self, repo_id, paths)
     }
 
     pub fn record_entry_access(
@@ -255,15 +307,6 @@ impl RepositoryState {
         actions: Vec<PluginUiAction>,
     ) -> Result<PluginUiActionsResult, String> {
         plugin::apply_ui_actions(self, repo_id, plugin_id, actions)
-    }
-
-    /// 撤销一批插件界面动作。
-    pub fn undo_plugin_ui_actions(
-        &self,
-        repo_id: &str,
-        done: Vec<PluginUiDone>,
-    ) -> Result<PluginUiActionsResult, String> {
-        plugin::undo_ui_actions(self, repo_id, done)
     }
 
     pub fn get_plugin_data_directory(
@@ -339,20 +382,30 @@ impl RepositoryState {
         smart_folder::delete_smart_folder(self, repo_id, smart_folder_id)
     }
 
-    pub fn query_smart_folder(
+    /// 智能文件夹的结果清单：编号、次序和排版要的几项，内容另用 [`Self::load_entries`] 取。
+    /// 重列时把上一次的 `seed` 传回来，随机排的次序不变。
+    pub fn list_smart_folder(
         &self,
         repo_id: &str,
         smart_folder_id: &str,
-    ) -> Result<SmartFolderResultSnapshot, String> {
-        smart_folder::query_smart_folder(self, repo_id, smart_folder_id)
+        seed: Option<u64>,
+    ) -> Result<SmartFolderListSnapshot, String> {
+        smart_folder::list_smart_folder(self, repo_id, smart_folder_id, seed)
     }
 
-    pub fn query_entries(
+    /// 没有保存的条件的结果清单。
+    pub fn list_entries(
         &self,
         repo_id: &str,
-        filter: SmartFolderFilter,
-    ) -> Result<FilteredEntriesSnapshot, String> {
-        smart_folder::query_entries(self, repo_id, filter)
+        query: EntryQuery,
+        seed: Option<u64>,
+    ) -> Result<FilteredListSnapshot, String> {
+        smart_folder::list_entries(self, repo_id, query, seed)
+    }
+
+    /// 按编号取条目内容。
+    pub fn load_entries(&self, request: EntryPageRequest) -> Result<EntryPage, String> {
+        entry_list::load_entries(self, request)
     }
 
     pub fn list_repository_actions(&self, repo_id: &str) -> Result<Vec<RepositoryAction>, String> {
@@ -391,12 +444,8 @@ impl RepositoryState {
     ) -> Result<HardlinkCandidateResponse, String> {
         self.ensure_initialized()?;
         let repo = self.load_repository_record(repo_id)?;
-        let connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
-        let candidates = load_hardlink_candidates(&connection, repo_id).map_err(db_error)?;
+        let connection = self.open_repository_connection(&repo)?;
+        let candidates = load_hardlink_candidates(&connection, &repo.library).map_err(db_error)?;
         Ok(HardlinkCandidateResponse {
             repo_id: repo_id.to_string(),
             candidates,
@@ -416,14 +465,10 @@ impl RepositoryState {
             );
         }
         let repo_root = PathBuf::from(&repo.summary.path);
-        let mut connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
+        let mut connection = self.open_repository_connection(&repo)?;
         let tx = connection.transaction().map_err(db_error)?;
         let candidate =
-            load_hardlink_candidate_from_transaction(&tx, &request.repo_id, &request.candidate_id)
+            load_hardlink_candidate_from_transaction(&tx, &repo.library, &request.candidate_id)
                 .map_err(db_error)?
                 .ok_or_else(|| format!("hardlink candidate not found: {}", request.candidate_id))?;
 
@@ -437,7 +482,7 @@ impl RepositoryState {
         let new_file_current =
             current_file_matches_content(&new_abs, &candidate.content_hash, candidate.size_bytes)?;
         if !existing_file_current || !new_file_current {
-            delete_hardlink_candidate(&tx, &request.repo_id, &request.candidate_id)
+            delete_hardlink_candidate(&tx, &repo.library, &request.candidate_id)
                 .map_err(db_error)?;
             tx.commit().map_err(db_error)?;
             return Err("hardlink candidate is no longer valid".to_string());
@@ -446,7 +491,7 @@ impl RepositoryState {
         replace_file_with_hardlink(&repo_root, &existing_abs, &new_abs)?;
         upsert_hardlink_member(
             &tx,
-            &request.repo_id,
+            &repo.library,
             &candidate.existing_asset_id,
             &candidate.existing_path,
             &candidate.content_hash,
@@ -456,7 +501,7 @@ impl RepositoryState {
         .map_err(db_error)?;
         upsert_hardlink_member(
             &tx,
-            &request.repo_id,
+            &repo.library,
             &candidate.new_asset_id,
             &candidate.new_path,
             &candidate.content_hash,
@@ -464,8 +509,7 @@ impl RepositoryState {
             "linked",
         )
         .map_err(db_error)?;
-        delete_hardlink_candidate(&tx, &request.repo_id, &request.candidate_id)
-            .map_err(db_error)?;
+        delete_hardlink_candidate(&tx, &repo.library, &request.candidate_id).map_err(db_error)?;
         tx.commit().map_err(db_error)?;
 
         Ok(HardlinkConfirmResponse {
@@ -483,34 +527,51 @@ impl RepositoryState {
     }
 
     pub fn sync_repository(&self, request: SyncRequest) -> Result<SyncResult, String> {
-        management::sync_repository_cancellable(self, request, &NeverCancelled)
+        management::sync_repository(self, request)
     }
 
-    pub(crate) fn sync_repository_cancellable(
+    /// 单独的一次同步：扫描不占写锁，写的每一段用 `locked` 占一次；已经在同步的并到一起。
+    pub(crate) fn sync_repository_in_steps(
         &self,
         request: SyncRequest,
+        locked: Locked<'_>,
         cancellation: &dyn CancellationCheck,
     ) -> Result<SyncResult, String> {
-        management::sync_repository_cancellable(self, request, cancellation)
+        management::sync_repository_in_steps(self, request, locked, cancellation)
     }
 
+    /// 监听报来的变化。碰着等着搬的文件夹的不写，交给整库同步：现在写了，那边就认不出是搬家了。
     pub(crate) fn sync_repository_changed_paths(
         &self,
         repo_id: &str,
         changed_paths: &std::collections::BTreeSet<String>,
     ) -> Result<SyncResult, String> {
-        management::sync_repository_changed_paths(self, repo_id, changed_paths)
+        let changed_paths = &self.sync_gate.leave_held(repo_id, changed_paths);
+        management::sync_repository_changed_paths(self, repo_id, changed_paths, &HashMap::new())
     }
 
-    pub(super) fn sync_repository_with_candidate_skips(
+    /// 有搬家留着没写的，到时候该再整库同步一次的资源库。
+    pub(crate) fn held_moves_due(&self) -> Vec<String> {
+        self.sync_gate.follow_ups_due()
+    }
+
+    /// 为留着没写的搬家再整库同步一次，没有留着的返回 `None`。要在处理监听报来的变化以前做。
+    pub(crate) fn sync_held_moves(
         &self,
         repo_id: &str,
-        skip_hardlink_candidate_paths: &HashSet<String>,
+        pass: &SyncPass<'_>,
+        locked: Locked<'_>,
+    ) -> Option<Result<SyncResult, String>> {
+        management::sync_held_moves(self, repo_id, pass, locked)
+    }
+
+    /// 刚收进来的这些，重复不重复已经问过了，见 [`gather`]。
+    pub(super) fn sync_gathered_paths(
+        &self,
+        repo_id: &str,
+        changed_paths: &std::collections::BTreeSet<String>,
+        settled: &HashMap<String, KnownContent>,
     ) -> Result<SyncResult, String> {
-        management::sync_repository_with_candidate_skips(
-            self,
-            repo_id,
-            skip_hardlink_candidate_paths,
-        )
+        management::sync_repository_changed_paths(self, repo_id, changed_paths, settled)
     }
 }

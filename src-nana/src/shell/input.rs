@@ -4,15 +4,20 @@
 //! 系统拖出、外部打开、目录揭示和托盘没有 Nana 窗口命令，只记录宿主请求。
 //! 保存、打开和重定向文件夹对话框都排队为 `OpenFileDialog`，完成事件再写回状态。
 
+use std::sync::Arc;
+
 use nana_ui::InputPayload;
 use nana_ui_platform::WindowId;
 use nana_ui_platform::host::WindowCommand;
 
+use super::gather::Offered;
 use crate::host_api::{ExternalOpenRequest, HostInputRequest, HostRequest};
 
 use super::{ShellMessage, ShellViewModel};
+use crate::backend::services::repository::ChosenGroups;
 
 mod gesture;
+mod groups;
 mod reduce;
 mod source_prompt;
 mod support;
@@ -33,30 +38,34 @@ pub(super) fn repository_absolute(root: &str, relative: &str) -> String {
 ///
 /// 有去掉空白后的本机路径就用它。否则虚拟条目，或当前仓库不是本地文件系统时，返回空串：
 /// 不把仓库根拼到虚拟路径上，打开和定位都不发出。列表、播放集、播放队列和已经读回的素材详情
-/// 按这个顺序认这条；都没有，而且仓库是本地文件系统时，才拼仓库根。
+/// 按这个顺序认这条，列表里内容还没读到的跳过；都没有，而且仓库是本地文件系统时，才拼仓库根。
 pub(crate) fn resolve_entry_absolute(model: &super::ShellViewModel, path: &str) -> String {
+    // 压缩包里的东西在磁盘上就是那个包。
+    let path = super::archive_page::outer(path);
     let facts = entry_host_facts(model, path);
-    if let Some(local) = facts
-        .local
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return local.to_string();
+    Filesystem::of(model).absolute(path, facts.virtual_entry, facts.local.as_deref())
+}
+
+/// 当前仓库是本地文件系统时它的根，把条目换成绝对路径用。一次要换很多条时只取一次。
+pub(super) struct Filesystem(Option<String>);
+
+impl Filesystem {
+    pub(super) fn of(model: &super::ShellViewModel) -> Self {
+        let repository = model.workspace.active_repository();
+        let local = repository.filter(|item| repository_is_filesystem(item));
+        Self(local.map(|item| item.path.clone()))
     }
-    let filesystem = model
-        .workspace
-        .active_repository()
-        .is_some_and(repository_is_filesystem);
-    if facts.virtual_entry || !filesystem {
-        return String::new();
+
+    /// 已经知道这条的本机路径和是不是虚拟条目时，照 [`resolve_entry_absolute`] 的规矩定。
+    pub(super) fn absolute(&self, path: &str, virtual_entry: bool, local: Option<&str>) -> String {
+        if let Some(local) = local.map(str::trim).filter(|local| !local.is_empty()) {
+            return local.to_string();
+        }
+        match &self.0 {
+            Some(root) if !virtual_entry => repository_absolute(root, path),
+            _ => String::new(),
+        }
     }
-    let root = model
-        .workspace
-        .active_repository()
-        .map(|item| item.path.clone())
-        .unwrap_or_default();
-    repository_absolute(&root, path)
 }
 
 struct EntryHostFacts {
@@ -67,10 +76,13 @@ struct EntryHostFacts {
 /// 列表优先，然后是点开的播放集、播放队列，最后是已经读回的素材详情。
 fn entry_host_facts(model: &super::ShellViewModel, path: &str) -> EntryHostFacts {
     let ctx = super::files::FileContext::from_model(model);
-    if let Some((virtual_entry, local)) = model.files.host_facts(&ctx, path) {
+    let listed = model.files.host_facts(&ctx, path);
+    if let Some(row) = &listed
+        && !row.unread
+    {
         return EntryHostFacts {
-            virtual_entry,
-            local,
+            virtual_entry: row.is_virtual,
+            local: row.local.clone(),
         };
     }
     if let Some(item) = model
@@ -97,7 +109,7 @@ fn entry_host_facts(model: &super::ShellViewModel, path: &str) -> EntryHostFacts
         };
     }
     EntryHostFacts {
-        virtual_entry: false,
+        virtual_entry: listed.is_some_and(|row| row.is_virtual),
         local: None,
     }
 }
@@ -113,7 +125,10 @@ pub(in crate::shell) fn repository_is_filesystem(repository: &super::WorkspaceRe
             .iter()
             .any(|item| item == "localRootPath")
 }
-pub(crate) use view::{FileDropFlags, accept_file_drops, file_drop_flags, file_drop_message};
+pub(crate) use view::{
+    FileDropFlags, accept_drops, data_drop_message, file_drop_flags, file_drop_message,
+    outside_drops,
+};
 
 #[cfg(test)]
 mod leave_tests;
@@ -131,11 +146,21 @@ pub enum HostDragPhase {
     Drop,
 }
 
+/// 取用要问的：导出到哪，用哪个软件打开。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TakeDialog {
+    Folder,
+    /// 写成一个压缩包，`name` 是默认的文件名。
+    Archive {
+        name: String,
+    },
+    Program,
+}
+
 /// 归约后要交给平台窗口的命令。窗口编号在 `update` 里补上。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PendingHostCommand {
     Close,
-    OpenSaveDialog,
     OpenPluginDialog,
     OpenFolderDialog,
     OpenAttachDialog {
@@ -147,12 +172,13 @@ pub enum PendingHostCommand {
         plugin_name: String,
     },
     OpenEagleLibraryDialog,
-    OpenRepositoryExportDialog {
-        file_name: Option<String>,
-        extension: String,
-    },
+    OpenTakeDialog(TakeDialog),
+    OpenImportFilesDialog,
+    OpenWatchDialog,
     OpenImportFolderDialog,
     OpenImportArchiveDialog,
+    /// 主窗口进入或退出全屏。
+    Fullscreen(bool),
 }
 
 /// 工作区拖放、外部打开和关闭确认消息。
@@ -167,7 +193,6 @@ pub enum InputMessage {
         trash: bool,
         smart_folder: bool,
         backend_kind: String,
-        repo_root: String,
         hover_folder: Option<String>,
         over_browser: bool,
     },
@@ -214,6 +239,11 @@ pub enum InputMessage {
         path: String,
         internal_transfer: bool,
         paths: Vec<String>,
+    },
+    /// 从网页或别的软件拖来的图片、链接和文字，落在文件列、文件夹卡片或侧栏文件夹上。
+    DataDrag {
+        phase: HostDragPhase,
+        offered: Offered,
     },
     /// 侧栏目录树收到的系统文件拖放。放下只在悬停正是树上的文件夹时导入。
     SidebarFileDrag {
@@ -262,12 +292,6 @@ pub enum InputMessage {
     OpenExternalUrl {
         url: String,
     },
-    StartExternalDrag {
-        paths: Vec<String>,
-        trash: bool,
-        backend_kind: String,
-        repo_root: String,
-    },
     ConfirmCloseAnswer(bool),
     FileDialogCompleted {
         request_id: u64,
@@ -307,8 +331,10 @@ struct InternalSession {
     last_y: f32,
     paths: Vec<String>,
     delegated: bool,
-    repo_root: String,
-    backend_kind: String,
+    /// 能移到资源库里别的文件夹。不能的只能拖出去。
+    movable: bool,
+    /// 拖的是封面视图里的整组时是哪几组，`paths` 里是组的标识。
+    groups: Option<Arc<ChosenGroups>>,
 }
 
 /// 最近一次指针或按键事件按着的修饰键。运行时路由完输入以后由宿主记下（文档不保留修饰键），
@@ -382,6 +408,8 @@ pub struct InputState {
     pub dragging_files: bool,
     pub dragging_repository_folder: bool,
     pub hover_folder: Option<String>,
+    /// 从外面拖东西进来时指针旁边那句话。
+    pub(crate) drop_tip: super::files_view::DropTip,
     /// 这次悬停落在侧栏目录树上，不是文件列表里的同名目录。文件列离开时靠它留住目标。
     pub hover_on_sidebar: bool,
     pub dragged_paths: Vec<String>,
@@ -392,7 +420,6 @@ pub struct InputState {
     pub pending_attach: bool,
     pub pending_close: bool,
     pub host_requests: Vec<HostRequest>,
-    pub external_drag_result: Option<bool>,
     pub sidebar_dragging: bool,
     pub sidebar_resize_dirty: bool,
     pub live_gesture: Option<LiveGesture>,
@@ -458,10 +485,6 @@ impl InputState {
         }
     }
 
-    pub(crate) fn queue_save_dialog(&mut self) {
-        self.host_commands.push(PendingHostCommand::OpenSaveDialog);
-    }
-
     pub(crate) fn queue_plugin_dialog(&mut self) {
         self.host_commands
             .push(PendingHostCommand::OpenPluginDialog);
@@ -524,6 +547,17 @@ impl InputState {
         }
     }
 
+    /// 排队「添加文件」的系统选文件。取消不收。
+    pub(crate) fn queue_import_files_dialog(&mut self) {
+        self.host_commands
+            .push(PendingHostCommand::OpenImportFilesDialog);
+    }
+
+    /// 排队选要盯着的文件夹。
+    pub(crate) fn queue_watch_dialog(&mut self) {
+        self.host_commands.push(PendingHostCommand::OpenWatchDialog);
+    }
+
     /// 排队实况「从文件夹导入」的系统选目录。取消或空白不导入。
     pub(crate) fn queue_import_folder_dialog(&mut self) {
         self.host_commands
@@ -536,17 +570,10 @@ impl InputState {
             .push(PendingHostCommand::OpenImportArchiveDialog);
     }
 
-    /// 排队资源库压缩包的保存对话框。取消时不调用导出协议。
-    pub(crate) fn queue_repository_export_dialog(
-        &mut self,
-        file_name: Option<String>,
-        extension: String,
-    ) {
+    /// 排队取用的对话框，结果回到 `take`。
+    pub(crate) fn queue_take_dialog(&mut self, dialog: TakeDialog) {
         self.host_commands
-            .push(PendingHostCommand::OpenRepositoryExportDialog {
-                file_name,
-                extension,
-            });
+            .push(PendingHostCommand::OpenTakeDialog(dialog));
     }
 
     /// 把排队命令换成当前窗口的平台命令。
@@ -562,10 +589,6 @@ impl InputState {
                 PendingHostCommand::Close => {
                     Some(crate::host_api::WindowCommand::Close.to_platform_command(id, maximized))
                 }
-                PendingHostCommand::OpenSaveDialog => Some(WindowCommand::OpenFileDialog {
-                    id,
-                    request: support::save_export_request(),
-                }),
                 PendingHostCommand::OpenPluginDialog => Some(WindowCommand::OpenFileDialog {
                     id,
                     request: support::open_plugin_request(),
@@ -598,16 +621,25 @@ impl InputState {
                     id,
                     request: support::eagle_library_folder_request(),
                 }),
-                PendingHostCommand::OpenRepositoryExportDialog {
-                    file_name,
-                    extension,
-                } => Some(WindowCommand::OpenFileDialog {
+                PendingHostCommand::OpenTakeDialog(dialog) => Some(WindowCommand::OpenFileDialog {
                     id,
-                    request: support::repository_export_save_request(file_name, &extension),
+                    request: support::take_request(dialog),
+                }),
+                PendingHostCommand::OpenImportFilesDialog => Some(WindowCommand::OpenFileDialog {
+                    id,
+                    request: support::import_files_request(),
+                }),
+                PendingHostCommand::OpenWatchDialog => Some(WindowCommand::OpenFileDialog {
+                    id,
+                    request: support::watch_folder_request(),
                 }),
                 PendingHostCommand::OpenImportFolderDialog => Some(WindowCommand::OpenFileDialog {
                     id,
                     request: support::import_folder_request(),
+                }),
+                PendingHostCommand::Fullscreen(on) => Some(WindowCommand::SetFullscreen {
+                    id,
+                    fullscreen: on.then(Default::default),
                 }),
                 PendingHostCommand::OpenImportArchiveDialog => {
                     Some(WindowCommand::OpenFileDialog {
@@ -617,6 +649,11 @@ impl InputState {
                 }
             })
             .collect()
+    }
+
+    /// 主窗口进入或退出全屏。
+    pub(crate) fn queue_fullscreen(&mut self, on: bool) {
+        self.host_commands.push(PendingHostCommand::Fullscreen(on));
     }
 
     fn finish_internal(&mut self) {
@@ -635,7 +672,13 @@ impl InputState {
         self.drop_effect.clear();
     }
 
-    fn remember_external(&mut self, target: &str, reveal: bool) {
+    /// 把本机上的这些文件拖给别的程序。
+    pub(crate) fn drag_out(&mut self, paths: Vec<String>) {
+        self.host_requests
+            .push(HostRequest::Input(HostInputRequest::DragOut { paths }));
+    }
+
+    pub(super) fn remember_external(&mut self, target: &str, reveal: bool) {
         self.host_requests
             .push(HostRequest::OpenExternal(ExternalOpenRequest {
                 target: target.to_string(),

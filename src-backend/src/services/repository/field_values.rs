@@ -10,7 +10,7 @@ pub(super) struct FieldValue {
 }
 
 impl FieldValue {
-    fn of(label: &str) -> Option<Self> {
+    pub(super) fn of(label: &str) -> Option<Self> {
         let label = label.trim();
         (!label.is_empty()).then(|| Self {
             key: label.to_lowercase(),
@@ -27,6 +27,14 @@ pub(super) fn split_field(field: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// 清单里写的 `extension` 就是条件里的 `asset.extension`。
+pub(super) fn canonical_field(field: &str) -> &str {
+    match field {
+        "extension" => "asset.extension",
+        field => field,
+    }
+}
+
 /// 一个文件这个字段的全部取值，去掉重复。列表字段每一项算一个值；没有值时是空的。
 pub(super) fn field_values(
     asset: &AssetSummary,
@@ -35,8 +43,8 @@ pub(super) fn field_values(
 ) -> Vec<FieldValue> {
     let (key, bucket) = split_field(field.trim());
     let mut texts = Vec::new();
-    match (key, metadata.get(key)) {
-        ("extension", _) => texts.push(asset.extension.clone()),
+    match (canonical_field(key), metadata.get(key)) {
+        ("asset.extension", _) => texts.push(asset.extension.clone()),
         ("tags", _) => texts.extend(asset.tags.iter().cloned()),
         (_, Some(value)) => push_texts(value, &mut texts),
         (_, None) => {}
@@ -95,67 +103,6 @@ pub fn date_bucket(text: &str, bucket: &str) -> Option<String> {
     (1..=12)
         .contains(&month)
         .then(|| format!("{year}-{month:02}"))
-}
-
-/// 一个条件是否满足。没有写值的条件不起作用。
-pub(super) fn facet_filter_matches(
-    asset: &AssetSummary,
-    metadata: &BTreeMap<String, serde_json::Value>,
-    filter: &FacetFilter,
-) -> bool {
-    let mut wanted = filter
-        .values
-        .iter()
-        .filter_map(|value| FieldValue::of(value))
-        .peekable();
-    if filter.key.trim().is_empty() || wanted.peek().is_none() {
-        return true;
-    }
-    let actual = field_values(asset, metadata, &filter.key);
-    wanted.any(|wanted| actual.iter().any(|value| value.key == wanted.key))
-}
-
-/// 全部条件都满足。
-pub(super) fn facet_filters_match(
-    asset: &AssetSummary,
-    metadata: &BTreeMap<String, serde_json::Value>,
-    filters: Option<&Vec<FacetFilter>>,
-) -> bool {
-    filters.is_none_or(|filters| {
-        filters
-            .iter()
-            .all(|filter| facet_filter_matches(asset, metadata, filter))
-    })
-}
-
-/// 去掉空的键和值，同一个键合成一条。
-pub(super) fn normalize_facet_filters(
-    filters: Option<Vec<FacetFilter>>,
-) -> Option<Vec<FacetFilter>> {
-    let mut merged = Vec::<FacetFilter>::new();
-    for filter in filters.unwrap_or_default() {
-        let key = filter.key.trim().to_string();
-        let values = filter
-            .values
-            .iter()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .collect::<Vec<_>>();
-        if key.is_empty() || values.is_empty() {
-            continue;
-        }
-        match merged.iter_mut().find(|item| item.key == key) {
-            Some(existing) => {
-                for value in values {
-                    if !existing.values.contains(&value) {
-                        existing.values.push(value);
-                    }
-                }
-            }
-            None => merged.push(FacetFilter { key, values }),
-        }
-    }
-    (!merged.is_empty()).then_some(merged)
 }
 
 #[cfg(test)]

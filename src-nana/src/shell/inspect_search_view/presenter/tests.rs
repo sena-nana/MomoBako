@@ -6,15 +6,18 @@ use serde_json::Value;
 
 use super::super::super::ShellViewModel;
 use super::super::super::files::FileRow;
-use super::super::super::inspect::{AssetFacet, SearchRow, SortDirection};
+use super::super::super::inspect::SearchRow;
 use super::super::super::inspect_shortcuts::SearchShortcut;
 use super::super::super::library_kind::LibraryKind;
 use super::super::super::workspace::WorkspaceRepository;
 use super::*;
+use crate::backend::services::repository::parse_query;
+use crate::shell::conditions::items_of;
 
 fn shell() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.present_repository(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "默认资源库".into(),
         path: "C:/repo".into(),
@@ -25,6 +28,7 @@ fn shell() -> ShellViewModel {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model
@@ -46,15 +50,18 @@ fn hit(filename: &str, tags: &[&str], metadata: BTreeMap<String, Value>) -> Sear
         repo_name: "默认资源库".into(),
         tags: tags.iter().map(|tag| tag.to_string()).collect(),
         metadata,
+        asset_kind: None,
         thumbnail_path: None,
     }
 }
 
 fn file(path: &str, metadata: BTreeMap<String, Value>) -> FileRow {
     FileRow {
+        work_folder: None,
         asset_kind: None,
         asset_group: None,
         protected_tip: String::new(),
+        content: Default::default(),
         path: path.into(),
         name: path.into(),
         kind: "file".into(),
@@ -82,69 +89,6 @@ fn file(path: &str, metadata: BTreeMap<String, Value>) -> FileRow {
 }
 
 #[test]
-fn options_merge_snapshot_results_and_folder_metadata() {
-    let mut model = shell();
-    model.inspect.search_ui.facets_repo = Some("repo".into());
-    model.inspect.search_ui.facets = vec![
-        AssetFacet {
-            tags: vec!["封面".into(), " 参考 ".into()],
-        },
-        AssetFacet {
-            tags: vec!["文档".into()],
-        },
-        AssetFacet { tags: Vec::new() },
-    ];
-    model.inspect.results = vec![hit(
-        "clip.MP4",
-        &["参考", "动画"],
-        meta(&[("color", Value::from("红色")), ("shape", Value::from(3))]),
-    )];
-    model.files.rows = vec![
-        file(
-            "cover.png",
-            meta(&[
-                ("color", Value::from("#3fa796")),
-                ("shape", Value::from("横版")),
-            ]),
-        ),
-        file("page.pdf", meta(&[("color", Value::from(true))])),
-    ];
-    let options = filter_options(&model);
-    // Windows 用系统 ICU 按拼音排；没有 ICU 的平台退回近似规则，汉字按码位。
-    let tags: &[&str] = if cfg!(windows) {
-        &["参考", "动画", "封面", "文档"]
-    } else {
-        &["动画", "参考", "封面", "文档"]
-    };
-    assert_eq!(options.tags, tags);
-    assert_eq!(
-        options.colors,
-        ["#3fa796", "红色", "true"],
-        "zh 排序：符号、汉字、拉丁字母"
-    );
-    assert_eq!(options.shapes, ["3", "横版"]);
-
-    model.inspect.search_ui.facets_repo = Some("other".into());
-    let options = filter_options(&model);
-    assert_eq!(
-        options.tags,
-        unique_sorted(vec!["参考".into(), "动画".into()]),
-        "别的仓库的摘要不参与候选"
-    );
-}
-
-#[test]
-fn selected_values_stay_in_the_options_so_they_can_be_removed() {
-    let mut model = shell();
-    model.inspect.filters.colors = vec!["青色".into()];
-    model.inspect.filters.tags = vec!["待整理".into()];
-    let options = filter_options(&model);
-    assert_eq!(options.colors, ["青色"], "手动添加的颜色有芯片");
-    assert_eq!(options.tags, ["待整理"], "已选标签即使数据里没有也显示");
-    assert!(options.shapes.is_empty());
-}
-
-#[test]
 fn kinds_follow_the_library_and_keep_a_selected_one() {
     let mut model = shell();
     let plugin = |id: &str, extension: &str, enabled: bool| {
@@ -168,9 +112,8 @@ fn kinds_follow_the_library_and_keep_a_selected_one() {
         hit("clip.PNG", &[], meta(&[])),
         hit("song.mp3", &[], meta(&[])),
     ];
-    model.inspect.filters.asset_kinds = vec!["d".into()];
-    let labels: Vec<_> = filter_options(&model)
-        .kinds
+    model.inspect.criteria.items = vec![Condition::field("asset.kind", "is", vec!["d"])];
+    let labels: Vec<_> = kind_options(&model)
         .into_iter()
         .map(|kind| kind.label)
         .collect();
@@ -179,7 +122,6 @@ fn kinds_follow_the_library_and_keep_a_selected_one() {
         ["类型b", "类型a", "d"],
         "没出现的类型不列，选中的留着"
     );
-    assert_eq!(model.inspect.active_filter_count(), 1);
 }
 
 #[test]
@@ -199,7 +141,8 @@ fn swatches_take_hex_then_known_names_then_the_accent() {
         SwatchColor::Accent,
         "三位色值不是 #RRGGBB"
     );
-    assert_eq!(swatch_color("青色"), SwatchColor::Accent);
+    assert_eq!(swatch_color("青色"), SwatchColor::Rgb([0x3f, 0xa3, 0xa3]));
+    assert_eq!(swatch_color("茶色"), SwatchColor::Accent);
 }
 
 #[test]
@@ -233,21 +176,13 @@ fn result_context_lists_format_tags_color_shape_and_rating() {
     assert_eq!(result_context(&zero), ["txt"]);
 }
 
-/// 只有查询时搜全部资源库；有筛选时只在当前文件夹里，筛选栏开着就不再写一遍范围。
+/// 命中列表只用在全部资源库里找的时候，写明在哪里找、找什么。
 #[test]
 fn summary_names_the_scope_and_the_query() {
     let mut model = shell();
     assert_eq!(summary(&model), "");
-    model.inspect.query = "封面".into();
-    assert_eq!(summary(&model), "全部资源库 · 查询「封面」");
-    model.inspect.filters.tags = vec!["参考".into()];
-    assert_eq!(summary(&model), "在「默认资源库」里筛选 · 查询「封面」");
-    model.inspect.search_ui.filter.scope.path = "图片/海报".into();
-    assert_eq!(summary(&model), "在「海报」里筛选 · 查询「封面」");
-    model.inspect.filter_bar_open = true;
-    assert_eq!(summary(&model), "查询「封面」");
-    model.inspect.query = "  ".into();
-    assert_eq!(summary(&model), "");
+    model.inspect.criteria.items = items_of(parse_query("封面"));
+    assert_eq!(summary(&model), "全部资源库 · 「封面」");
 }
 
 /// 音乐结果按「首」数，并带上有值的前两个字段和时长；混进别的文件就按「个文件」数。
@@ -256,6 +191,8 @@ fn audio_results_are_counted_and_described_as_songs() {
     let mut model = shell();
     model.inspect.search_ui.filter.kinds = vec![LibraryKind {
         id: "audio".into(),
+        unit: "首".into(),
+        number: None,
         extensions: vec!["flac".into()],
         views: Vec::new(),
         facets: ["artist", "album", "genre", "year"]
@@ -275,6 +212,9 @@ fn audio_results_are_counted_and_described_as_songs() {
         ),
         hit("b.flac", &[], meta(&[("genre", Value::from("民谣"))])),
     ];
+    for row in &mut model.inspect.results {
+        row.asset_kind = Some("audio".into());
+    }
     assert_eq!(result_title(&model), "2 首");
     let fields = result_fields(&model);
     assert_eq!(fields, ["artist", "genre", "durationMs"]);
@@ -294,25 +234,16 @@ fn empty_result_tells_waiting_from_no_match_and_names_the_scope() {
         empty_result(&model),
         Some((
             "等待搜索条件",
-            "输入关键词、标签或评分条件后，这里会展示结果。".to_string()
+            "在上面的搜索框里输入名字、标签或颜色，结果会出现在这里。".to_string()
         ))
     );
-    model.inspect.query = "封面".into();
+    model.inspect.criteria.items = items_of(parse_query("封面"));
     model.inspect.searched = true;
     assert_eq!(
         empty_result(&model),
         Some((
             "没有匹配的文件",
-            "全部资源库里没有符合当前条件的文件。调整关键词、标签或评分条件后再试。".to_string()
-        ))
-    );
-    model.inspect.filters.tags = vec!["参考".into()];
-    assert_eq!(
-        empty_result(&model),
-        Some((
-            "没有匹配的文件",
-            "「默认资源库」里没有符合当前条件的文件。调整关键词、标签或评分条件后再试。"
-                .to_string()
+            "全部资源库里没有符合当前条件的文件。换几个字再试。".to_string()
         ))
     );
     model.inspect.search_error = "搜索失败：索引损坏".into();
@@ -325,24 +256,18 @@ fn shortcuts_show_only_when_entries_or_results_belong_to_the_library() {
     model.inspect.shortcuts = vec![SearchShortcut {
         id: "works".into(),
         label: "ASMR 作品".into(),
-        metadata: "libraryKind=asmr".into(),
-        sort_field: "metadata.workId".into(),
-        sort_direction: SortDirection::Asc,
+        conditions: vec![Condition::field("asset.kind", "is", vec!["asmr"])],
+        sort: Vec::new(),
         library_kind: "asmr".into(),
         plugin_id: "momobako.library.asmr".into(),
     }];
-    model.files.rows = vec![file("cover.png", BTreeMap::new())];
+    model.files.rows = vec![file("cover.png", BTreeMap::new())].into();
     assert!(active_shortcuts(&model).is_empty());
-    model.inspect.results = vec![hit(
-        "voice.mp3",
-        &[],
-        meta(&[("workId", Value::from("RJ01"))]),
-    )];
+    model.inspect.results = vec![hit("voice.mp3", &[], BTreeMap::new())];
+    model.inspect.results[0].asset_kind = Some("asmr".into());
     assert_eq!(active_shortcuts(&model).len(), 1);
     model.inspect.results.clear();
-    model.files.rows = vec![file(
-        "voice.mp3",
-        meta(&[("libraryKind", Value::from("asmr"))]),
-    )];
+    model.files.rows = vec![file("voice.mp3", BTreeMap::new())].into();
+    model.files.rows[0].asset_kind = Some("asmr".into());
     assert_eq!(active_shortcuts(&model).len(), 1);
 }

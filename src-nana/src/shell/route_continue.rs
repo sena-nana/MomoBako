@@ -24,7 +24,6 @@ use super::continue_list::{
 };
 use super::field_bind::StyleField;
 use super::files_view::style::{self, ButtonLook, Height, Inset};
-use super::inspect_search_view::{FilterBarSignals, resident_filter_bar};
 use super::player_view::cover::{cover_image, local_cover_url};
 use super::player_view::key_part;
 use super::route_home::home_page;
@@ -126,6 +125,8 @@ fn position_label(progress: &AssetProgress) -> String {
         .as_deref()
         .map(str::trim)
         .filter(|label| !label.is_empty())
+        // 「第 3 节第 12 段第 40 字」是给机器接着读用的，人看百分比。
+        .filter(|label| crate::book_text::Place::parse(label).is_none())
     {
         return label.to_string();
     }
@@ -232,8 +233,8 @@ impl ContinueSignals {
     }
 }
 
-/// 路由的分支：上面是常驻筛选栏，下面一张占满的面板，页头不动、列表自己滚。
-pub(super) fn view(filter: FilterBarSignals, signals: ContinueSignals) -> AnyView {
+/// 路由的分支：一张占满的面板，页头不动、列表自己滚。
+pub(super) fn view(signals: ContinueSignals) -> AnyView {
     let status = signals.status;
     let rows = signals
         .rows
@@ -276,7 +277,7 @@ pub(super) fn view(filter: FilterBarSignals, signals: ContinueSignals) -> AnyVie
     .children((header(status), error_line(status), body))
     .key("continue-panel")
     .into_any();
-    home_page(Some(resident_filter_bar(filter)), panel)
+    home_page(panel)
 }
 
 /// 页头：左边标题，右边按类型分段。

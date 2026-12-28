@@ -18,7 +18,7 @@ use nana_ui::runtime::{
 };
 
 use super::ShellViewModel;
-use super::input::{FileDropFlags, accept_file_drops, file_drop_flags, file_drop_message};
+use super::input::{FileDropFlags, accept_drops, file_drop_flags, file_drop_message};
 
 /// 空库页要显示的东西，以及拖放消息要带的仓库条件。
 #[derive(Clone, Debug, PartialEq)]
@@ -60,10 +60,10 @@ impl EmptySignals {
 
 /// 空库页：首页外框里纵向滚动的一节，内容在可见高度里居中。
 pub(super) fn view(signals: EmptySignals) -> AnyView {
-    super::route_home::home_page(
-        None,
-        super::route_home::home_scroll("workspace-empty-scroll", panel(signals.view)),
-    )
+    super::route_home::home_page(super::route_home::home_scroll(
+        "workspace-empty-scroll",
+        panel(signals.view),
+    ))
 }
 
 /// 拖入引导：NanaUI 的空状态（`empty_state`，文件夹图标、标题和说明）和附加失败的提示条（`callout`）。
@@ -95,7 +95,8 @@ fn panel(view: Signal<EmptyView>) -> AnyView {
         error,
     );
     let drop = node_ref();
-    accept_file_drops(drop);
+    let folder = nana_ui_core::DropAccepts::files();
+    accept_drops(drop, folder.effect(nana_ui_core::DropEffect::Copy));
     widget(super::startup_view::fill_section())
         .node_ref(drop)
         .on_cx(move |_, event: &FileDropEvent, cx| {

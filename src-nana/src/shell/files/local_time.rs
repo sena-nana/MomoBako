@@ -1,8 +1,9 @@
 //! 时间戳按本机时区显示：
 //! `2026/10/8 16:00:00`（年月日不补零，时分秒补零，24 小时制）。
 //!
-//! 只解析 RFC 3339 / ISO 8601 的 `YYYY-MM-DDTHH:MM:SS[.fff][Z|±HH:MM]`。Windows 上用
-//! `SystemTimeToTzSpecificLocalTime` 按当天的时区规则换算；其他平台读不到时区时按 UTC 显示并记日志。
+//! 只解析 RFC 3339 / ISO 8601 的 `YYYY-MM-DDTHH:MM:SS[.fff][Z|±HH:MM]`。
+
+use momobako_backend::services::local_zone::offset_seconds;
 
 /// 公历日期时间，字段都是本地或 UTC 的墙上时间。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,8 +18,7 @@ struct Civil {
 
 /// 把时间戳写成本机时间。空串或解析不了时返回 `None`。
 pub(crate) fn format(raw: &str) -> Option<String> {
-    let seconds = parse_epoch_seconds(raw.trim())?;
-    let local = to_local(seconds);
+    let local = wall_time(raw)?;
     Some(format!(
         "{}/{}/{} {:02}:{:02}:{:02}",
         local.year, local.month, local.day, local.hour, local.minute, local.second
@@ -37,9 +37,25 @@ pub(crate) fn format_or(raw: &str, fallback: &str) -> String {
     })
 }
 
+/// 时间戳在本机时区里是几点。
+///
+/// `T` 隔开又没写时区的本来就是当地时间（ZIP、RAR 里的文件只记当地时间），不再换算；空格隔开的是数据库写的 UTC。
+fn wall_time(raw: &str) -> Option<Civil> {
+    let raw = raw.trim();
+    let seconds = parse_epoch_seconds(raw)?;
+    let local = raw
+        .split_once('T')
+        .is_some_and(|(_, clock)| !clock.ends_with(['Z', 'z']) && !clock.contains(['+', '-']));
+    Some(if local {
+        civil_from_seconds(seconds)
+    } else {
+        to_local(seconds)
+    })
+}
+
 /// 时间戳在本机时区里的那一天，数成 1970-01-01 起的天数。空串或解析不了时返回 `None`。
 pub(crate) fn local_day(raw: &str) -> Option<i64> {
-    let local = to_local(parse_epoch_seconds(raw.trim())?);
+    let local = wall_time(raw)?;
     Some(days_from_civil(local.year, local.month, local.day))
 }
 
@@ -52,6 +68,15 @@ pub(crate) fn today() -> i64 {
     days_from_civil(local.year, local.month, local.day)
 }
 
+/// 本机时区现在几点几分，写成能当文件名的「14.02」。
+pub(crate) fn clock() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64);
+    let now = to_local(seconds);
+    format!("{:02}.{:02}", now.hour, now.minute)
+}
+
 /// 这一天是哪年哪月。
 pub(crate) fn year_month(day: i64) -> (i64, u32) {
     let civil = civil_from_seconds(day * 86_400);
@@ -61,7 +86,7 @@ pub(crate) fn year_month(day: i64) -> (i64, u32) {
 /// 离 `now`（Unix 秒）多近就写多细：当天写「今天 21:14」，前一天写「昨天 23:50」，同一年写「12 月 20 日」，
 /// 更早的带上年份。按本机日期比，不按过了几个小时比。解析不了时返回 `None`。
 pub(crate) fn format_recent(raw: &str, now: i64) -> Option<String> {
-    let then = to_local(parse_epoch_seconds(raw.trim())?);
+    let then = wall_time(raw)?;
     let today = to_local(now);
     let day = |civil: &Civil| days_from_civil(civil.year, civil.month, civil.day);
     Some(match day(&today) - day(&then) {
@@ -71,6 +96,25 @@ pub(crate) fn format_recent(raw: &str, now: i64) -> Option<String> {
         _ => format!("{} 年 {} 月 {} 日", then.year, then.month, then.day),
     })
 }
+
+/// 列表里窄窄一列的时间：几分钟里写「刚才」，当天写「14:02」，前一天写「昨天」，更早的写「12-20」。
+/// 按本机日期比。解析不了时返回 `None`。
+pub(crate) fn format_brief(raw: &str, now: i64) -> Option<String> {
+    let then = wall_time(raw)?;
+    let today = to_local(now);
+    let day = |civil: &Civil| days_from_civil(civil.year, civil.month, civil.day);
+    let just_now =
+        parse_epoch_seconds(raw).is_some_and(|then| (0..JUST_NOW).contains(&(now - then)));
+    Some(match day(&today) - day(&then) {
+        _ if just_now => "刚才".to_string(),
+        0 => format!("{:02}:{:02}", then.hour, then.minute),
+        1 => "昨天".to_string(),
+        _ => format!("{:02}-{:02}", then.month, then.day),
+    })
+}
+
+/// 多久以内算「刚才」，秒。
+const JUST_NOW: i64 = 300;
 
 /// 解析成 Unix 秒。没有时区后缀的按 UTC。
 pub(crate) fn parse_epoch_seconds(raw: &str) -> Option<i64> {
@@ -162,67 +206,8 @@ fn civil_from_seconds(seconds: i64) -> Civil {
     }
 }
 
-#[cfg(windows)]
 fn to_local(seconds: i64) -> Civil {
-    #[repr(C)]
-    #[derive(Default)]
-    struct SystemTime {
-        year: u16,
-        month: u16,
-        day_of_week: u16,
-        day: u16,
-        hour: u16,
-        minute: u16,
-        second: u16,
-        milliseconds: u16,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn SystemTimeToTzSpecificLocalTime(
-            zone: *const std::ffi::c_void,
-            universal: *const SystemTime,
-            local: *mut SystemTime,
-        ) -> i32;
-    }
-    let utc = civil_from_seconds(seconds);
-    let Ok(year) = u16::try_from(utc.year) else {
-        eprintln!("Nana 时间戳年份超出系统时间范围，按 UTC 显示：{}", utc.year);
-        return utc;
-    };
-    let universal = SystemTime {
-        year,
-        month: utc.month as u16,
-        day: utc.day as u16,
-        hour: utc.hour as u16,
-        minute: utc.minute as u16,
-        second: utc.second as u16,
-        ..SystemTime::default()
-    };
-    let mut local = SystemTime::default();
-    // SAFETY: 两个指针都指向本函数栈上的完整 SYSTEMTIME；时区参数为空表示当前时区。
-    let ok = unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &universal, &mut local) };
-    if ok == 0 {
-        eprintln!(
-            "Nana 换算本地时间失败，按 UTC 显示：{}",
-            std::io::Error::last_os_error()
-        );
-        return utc;
-    }
-    Civil {
-        year: i64::from(local.year),
-        month: u32::from(local.month),
-        day: u32::from(local.day),
-        hour: u32::from(local.hour),
-        minute: u32::from(local.minute),
-        second: u32::from(local.second),
-    }
-}
-
-#[cfg(not(windows))]
-fn to_local(seconds: i64) -> Civil {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| eprintln!("Nana 这个平台读不到本机时区，时间按 UTC 显示"));
-    civil_from_seconds(seconds)
+    civil_from_seconds(seconds + offset_seconds(seconds))
 }
 
 #[cfg(test)]
@@ -287,6 +272,14 @@ mod tests {
         assert_eq!(parse_epoch_seconds("2026-13-01T00:00:00Z"), None);
         assert_eq!(format_or("", "未记录"), "未记录");
         assert_eq!(format_or("昨天", "未记录"), "昨天");
+    }
+
+    #[test]
+    fn a_time_without_a_zone_is_already_local() {
+        assert_eq!(
+            format("2026-08-14T10:20:30").as_deref(),
+            Some("2026/8/14 10:20:30")
+        );
     }
 
     #[test]

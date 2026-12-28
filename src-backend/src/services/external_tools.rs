@@ -1,4 +1,4 @@
-//! 外部程序（ffmpeg、ffprobe）的位置。
+//! 外部程序（ffmpeg）的位置。
 //!
 //! 宿主启动时用 [`configure`] 交进两个目录：随包带的程序目录（Nana 包是 NanaUI 的 `runtime/tools`，只读）和下载
 //! 程序用的可写目录（Nana 是应用缓存目录下的 `tools`）。找程序的顺序是随包目录、下载目录、可执行文件旁边
@@ -21,7 +21,6 @@ pub struct ToolLocations {
 }
 
 const FFMPEG: &str = "ffmpeg";
-const FFPROBE: &str = "ffprobe";
 
 static LOCATIONS: OnceLock<ToolLocations> = OnceLock::new();
 static FFMPEG_READY: OnceLock<Result<(), String>> = OnceLock::new();
@@ -34,17 +33,23 @@ pub fn configure(locations: ToolLocations) -> Result<(), String> {
 }
 
 /// 调用 ffmpeg 用的路径。
-pub(crate) fn ffmpeg_path() -> PathBuf {
+pub fn ffmpeg_path() -> PathBuf {
     resolve_tool(FFMPEG, LOCATIONS.get(), sidecar_dir().as_deref())
 }
 
-/// 调用 ffprobe 用的路径。
-pub(crate) fn ffprobe_path() -> PathBuf {
-    resolve_tool(FFPROBE, LOCATIONS.get(), sidecar_dir().as_deref())
+/// 交给 ffmpeg 的路径：去掉 Windows 的 `\\?\` 前缀，它不都认。
+pub fn input_path(path: &Path) -> PathBuf {
+    let shown = path.to_string_lossy();
+    match shown.strip_prefix(r"\\?\UNC\") {
+        Some(share) => PathBuf::from(format!(r"\\{share}")),
+        None => shown
+            .strip_prefix(r"\\?\")
+            .map_or_else(|| path.to_path_buf(), PathBuf::from),
+    }
 }
 
 /// 确认 ffmpeg 能用，不能用时下载一次。结果在进程里只算一次。
-pub(crate) fn ensure_ffmpeg_ready() -> Result<(), String> {
+pub fn ensure_ffmpeg_ready() -> Result<(), String> {
     FFMPEG_READY
         .get_or_init(|| {
             let result = prepare_ffmpeg();
@@ -53,13 +58,21 @@ pub(crate) fn ensure_ffmpeg_ready() -> Result<(), String> {
                     "warn",
                     "tools.ffmpeg",
                     "unavailable",
-                    "ffmpeg 不可用，视频和音频封面缩略图会跳过。",
+                    "ffmpeg 不可用，视频没有缩略图，系统解不了的视频和字幕也放不了。",
                     serde_json::json!({ "error": error })
                 );
             }
             result
         })
         .clone()
+}
+
+/// 现在就能用的 ffmpeg，不为它等下载。
+pub fn ffmpeg_at_hand() -> bool {
+    match FFMPEG_READY.get() {
+        Some(result) => result.is_ok(),
+        None => runs(&ffmpeg_path()),
+    }
 }
 
 fn prepare_ffmpeg() -> Result<(), String> {

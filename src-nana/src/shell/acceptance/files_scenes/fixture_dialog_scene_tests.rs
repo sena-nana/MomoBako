@@ -27,7 +27,7 @@ fn fixture_dialog_scene_shows_file_rename() {
     assert_eq!(paths, ["assets", "cover.png", "notes/page.pdf"]);
 
     let harness = ShellHarness::mount(model);
-    for label in ["重命名文件", "新名称", "取消", "保存"] {
+    for label in ["改名", "新名称", "取消"] {
         assert!(harness.find(label).is_some(), "重命名对话框缺少「{label}」");
     }
     assert_eq!(harness.value(harness.input("新名称")), "cover.png");
@@ -51,13 +51,7 @@ fn import_folder_dialog_stays_empty() {
     assert_eq!(model.files.dialog, FileDialog::Import);
     assert!(model.files.import_draft.is_empty(), "不预填路径");
     assert!(!model.files.mutating, "没有提交导入");
-    let effects = model.files.take_effects();
-    assert!(
-        !effects
-            .iter()
-            .any(|effect| matches!(effect, FilesEffect::Import { .. })),
-        "空路径不该排下导入：{effects:?}"
-    );
+    assert!(model.gather.effects().is_empty(), "空路径不该排下收集");
     let paths = model
         .files
         .rows
@@ -171,16 +165,12 @@ fn assert_empty_import(
     assert!(model.files.import_draft.is_empty(), "不预填路径");
     assert!(model.files.selected.is_empty(), "没有选中文件");
     assert!(!model.files.mutating, "没有提交导入");
+    assert!(model.gather.effects().is_empty(), "空路径不该排下收集");
     let effects = model.files.take_effects();
     assert!(
-        !effects.iter().any(|effect| {
-            matches!(
-                effect,
-                FilesEffect::Import { .. }
-                    | FilesEffect::ImportArchive { .. }
-                    | FilesEffect::ImportEagle { .. }
-            )
-        }),
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, FilesEffect::ImportEagle { .. })),
         "空路径不该排下导入：{effects:?}"
     );
     let paths = model

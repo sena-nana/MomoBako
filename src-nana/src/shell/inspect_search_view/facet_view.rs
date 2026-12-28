@@ -159,8 +159,8 @@ fn value_chip(item: RowItem, field: &str, chip: FacetChip) -> AnyView {
         })
         .key(node_key)
         .on_cx(move |_, _: &Activate, cx| {
-            cx.dispatch_program_all(message(InspectMessage::ToggleFacet {
-                key: field.clone(),
+            cx.dispatch_program_all(message(InspectMessage::ToggleValue {
+                field: field.clone(),
                 value: value.clone(),
             }));
         })

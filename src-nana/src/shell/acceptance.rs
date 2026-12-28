@@ -31,6 +31,7 @@ pub(super) fn seed(model: &mut ShellViewModel) {
         ShellPage::UnsavedEdit => files_scenes::seed_unsaved_edit(model),
         ShellPage::Settings => admin_scenes::seed_settings(model),
         ShellPage::SettingsError => admin_scenes::seed_settings_error(model),
+        ShellPage::Keys => shell_scenes::seed_keys(model),
         ShellPage::Logs => admin_scenes::seed_logs(model),
     }
 }
@@ -61,37 +62,107 @@ use files_scenes::PAGE_PDF;
 pub(super) use files_scenes::asset_detail;
 
 mod admin_scenes;
+pub(super) mod archive_scenes;
 mod base_scene;
+mod book_scenes;
+pub(crate) use book_scenes::answer_pages;
+mod client_scenes;
+mod condition_scenes;
 pub(super) mod continue_scenes;
+mod design_scenes;
+#[cfg(test)]
+pub(super) use design_scenes::answer_designs;
+mod ebook_scenes;
 mod facet_scenes;
 mod files_scenes;
+mod font_scenes;
+#[cfg(test)]
+pub(super) use font_scenes::{answer_fonts, family_scene};
+mod gather_scenes;
 mod group_scenes;
+mod image_scenes;
+pub(super) mod launch_scenes;
 pub(super) mod library_scenes;
 mod lookup_scenes;
+mod model_scenes;
+mod operation_scenes;
+pub(super) mod studio_wall_scene;
+mod take_scenes;
+#[cfg(test)]
+pub(super) use model_scenes::answer_models;
 mod player_scenes;
+#[cfg(test)]
+pub(super) use player_scenes::preview_scene_with;
 mod plugin_fixtures;
 mod search_scenes;
 mod shell_scenes;
 mod source_scenes;
+
+/// 离屏会话换主题、量到舞台大小以后，书的页照新的样子再排再画。产品里这些由后台任务做。
+pub fn answer_books(model: &mut ShellViewModel, dark: bool) {
+    if model.read.dark() != dark {
+        let message = super::read_page::ReadMessage::Dark(dark);
+        model.reduce(super::read_page::read_message(message));
+    }
+    answer_pages(model);
+}
 
 /// 补上的表面，给离屏验收出画面。数字和像素都不编造。
 /// 各面板的对照场景放在各自的 `acceptance_*.rs` 里，这里只汇总。
 pub fn gap_models() -> Vec<(&'static str, ShellViewModel)> {
     #[cfg(test)]
     super::files_view::reset_row_click_state();
-    let mut scenes = Vec::new();
-    scenes.extend(shell_scenes::models());
-    scenes.extend(files_scenes::models());
-    scenes.extend(library_scenes::models());
-    scenes.extend(lookup_scenes::models());
-    scenes.extend(player_scenes::models());
-    scenes.extend(group_scenes::models());
-    scenes.extend(admin_scenes::models());
-    scenes.extend(search_scenes::models());
-    scenes.extend(facet_scenes::models());
-    scenes.extend(source_scenes::models());
-    scenes.extend(continue_scenes::models());
+    let scenes = all().map(|(name, build)| (name, build())).collect();
     #[cfg(test)]
     super::files_view::reset_row_click_state();
     scenes
+}
+
+/// 只搭这一个。单测要用几百次，每次把全部场景搭一遍太慢。
+#[cfg(test)]
+pub fn scene(name: &str) -> ShellViewModel {
+    let (_, build) = all()
+        .find(|(scene, _)| *scene == name)
+        .unwrap_or_else(|| panic!("没有场景 {name}"));
+    super::files_view::reset_row_click_state();
+    let model = build();
+    super::files_view::reset_row_click_state();
+    model
+}
+
+/// 一个场景：名字和怎么搭。
+pub(super) type Scene = (&'static str, fn() -> ShellViewModel);
+
+fn all() -> impl Iterator<Item = Scene> {
+    [
+        shell_scenes::SCENES,
+        files_scenes::SCENES,
+        files_scenes::organize_scenes::SCENES,
+        library_scenes::SCENES,
+        lookup_scenes::SCENES,
+        take_scenes::SCENES,
+        player_scenes::SCENES,
+        group_scenes::SCENES,
+        image_scenes::SCENES,
+        book_scenes::SCENES,
+        ebook_scenes::SCENES,
+        font_scenes::SCENES,
+        model_scenes::SCENES,
+        design_scenes::SCENES,
+        launch_scenes::SCENES,
+        studio_wall_scene::SCENES,
+        archive_scenes::SCENES,
+        admin_scenes::SCENES,
+        search_scenes::SCENES,
+        condition_scenes::SCENES,
+        facet_scenes::SCENES,
+        source_scenes::SCENES,
+        continue_scenes::SCENES,
+        client_scenes::SCENES,
+        operation_scenes::SCENES,
+        gather_scenes::SCENES,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
 }

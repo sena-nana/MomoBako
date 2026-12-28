@@ -16,8 +16,9 @@ mod browse;
 mod protocol;
 mod reselect;
 
-fn entry(path: &str, name: &str, kind: &str) -> FileBrowserEntry {
+pub(super) fn entry(path: &str, name: &str, kind: &str) -> FileBrowserEntry {
     FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
@@ -50,7 +51,11 @@ pub(super) fn row(path: &str, name: &str, kind: &str) -> FileRow {
     FileRow::from_entry(&entry(path, name, kind))
 }
 
-fn snapshot(path: &str, total: usize, entries: Vec<FileBrowserEntry>) -> FileBrowserSnapshot {
+pub(super) fn snapshot(
+    path: &str,
+    total: usize,
+    entries: Vec<FileBrowserEntry>,
+) -> FileBrowserSnapshot {
     FileBrowserSnapshot {
         repo_id: "repo".into(),
         root_path: "C:/repo".into(),

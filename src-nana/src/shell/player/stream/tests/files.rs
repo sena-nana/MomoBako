@@ -1,13 +1,14 @@
 //! 真实文件的边读边解：和整段解码的结果一致，能跳转，坏文件报错。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::super::super::audio_decode::{
     decode_compressed, fixture_flac, fixture_mp3, fixture_ogg,
     pcm::{fmt_chunk, wav_file},
 };
 use super::super::decoder::{MediaSource, open_decoder};
-use super::super::open;
+use super::super::{merge_peaks, open, read_peaks};
 use super::*;
 
 /// 测试用的临时文件，放掉时删除。
@@ -93,6 +94,168 @@ fn compressed_streams_match_the_whole_file_decode() {
         decoder.seek(3_600_000_000).expect("跳过结尾");
         assert_eq!(drain(decoder.as_mut()), (None, Vec::new()), "{name}");
     }
+}
+
+fn fixture(name: &str) -> MediaSource {
+    source(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name),
+    )
+}
+
+/// 每种格式都从头放到尾：一秒的 440 Hz 正弦波，时长对得上，过零次数也对得上；跳到中间接着是同一个音。
+#[test]
+fn every_playable_format_gives_the_same_tone() {
+    for name in [
+        "tone.m4a",
+        "tone-alac.m4a",
+        "tone.aac",
+        "tone.opus",
+        "tone.mka",
+        "tone.aiff",
+    ] {
+        let mut decoder = open_decoder(&fixture(name)).expect(name);
+        let format = decoder.info().audio.expect("有音轨");
+        let rate = f64::from(format.sample_rate);
+        // AAC 的编码器会在尾部补一小段，允许差 60 毫秒。
+        let pitch = |samples: &[i16]| {
+            let left: Vec<i16> = samples
+                .iter()
+                .step_by(usize::from(format.channels))
+                .copied()
+                .collect();
+            // 从明显的负到明显的正算一个周期，开头结尾近乎无声的抖动不算。
+            let (mut below, mut cycles) = (false, 0.0_f64);
+            for sample in &left {
+                if *sample < -500 {
+                    below = true;
+                } else if *sample > 500 && below {
+                    (below, cycles) = (false, cycles + 1.0);
+                }
+            }
+            (cycles, left.len() as f64 / rate)
+        };
+        let (first, samples) = drain(decoder.as_mut());
+        let (cycles, seconds) = pitch(&samples);
+        assert_eq!(first, Some(0), "{name}");
+        assert!((seconds - 1.0).abs() < 0.06, "{name} 长 {seconds}");
+        assert!((cycles - 440.0).abs() < 12.0, "{name} 有 {cycles} 个周期");
+        if let Some(duration) = decoder.info().duration_us {
+            assert!(duration.abs_diff(1_000_000) < 60_000, "{name} {duration}");
+        }
+        decoder.seek(500_000).expect("跳到中间");
+        let (first, samples) = drain(decoder.as_mut());
+        let (cycles, _) = pitch(&samples);
+        let first = first.expect("跳转后有声音");
+        // 从含目标的那一包开头接。Matroska 的时间标在包之间，会晚一包（20 毫秒）。
+        assert!(first <= 520_000, "{name} 从 {first} 接");
+        let expected = (1.0 - first as f64 / 1_000_000.0) * 440.0;
+        assert!(
+            (cycles - expected).abs() < 16.0,
+            "{name} 剩 {cycles} 个周期"
+        );
+        decoder.seek(3_600_000_000).expect("跳过结尾");
+        assert!(drain(decoder.as_mut()).1.is_empty(), "{name}");
+        decoder.seek(0).expect("从结尾回到开头");
+        let first = drain(decoder.as_mut()).0.expect("又有声音");
+        assert!(first <= 20_000, "{name} 从 {first} 接");
+    }
+}
+
+/// 六声道 Opus 只有左后在响：下混后只有左边有声，说明声道没有排错。
+#[test]
+fn surround_opus_keeps_its_channels_in_place() {
+    let mut decoder = open_decoder(&fixture("rear-left.opus")).expect("5.1");
+    assert_eq!(decoder.info().audio.expect("音轨").channels, 2);
+    let (_, samples) = drain(decoder.as_mut());
+    let loudest = |side: usize| {
+        let side = samples.iter().skip(side).step_by(2);
+        side.map(|sample| sample.unsigned_abs()).max().unwrap_or(0)
+    };
+    assert!(loudest(0) > 3_000, "左 {}", loudest(0));
+    assert!(loudest(1) < loudest(0) / 8, "右 {}", loudest(1));
+}
+
+/// 没有索引的 Matroska（边录边写的那种）也能往回跳。
+#[test]
+fn matroska_without_an_index_seeks_back() {
+    let mut decoder = open_decoder(&fixture("no-index.mka")).expect("能放");
+    decoder.seek(3_000_000).expect("往前跳");
+    let AudioRead::Chunk(later) = decoder.read_audio().expect("有声音") else {
+        panic!("没有声音");
+    };
+    assert!(later.start_us >= 2_500_000, "{}", later.start_us);
+    decoder.seek(0).expect("往回跳");
+    assert!(drain(decoder.as_mut()).0.expect("有声音") <= 20_000);
+}
+
+/// 没下完的文件放到断的地方就算放完，不报错。
+#[test]
+fn cut_files_play_up_to_the_cut() {
+    for name in ["tone.aac", "no-index.mka"] {
+        let whole = std::fs::read(fixture(name).path).expect(name);
+        let extension = name.rsplit_once('.').expect("扩展名").1;
+        let cut = whole.len() * 6 / 10;
+        let file = TempFile::new(&format!("cut.{extension}"), &whole[..cut]);
+        let mut decoder = open_decoder(&file.source()).expect(name);
+        assert!(!drain(decoder.as_mut()).1.is_empty(), "{name}");
+    }
+}
+
+/// 截断和改坏的文件要么放一部分，要么报原因，不能 panic，也不能没完没了。
+#[test]
+fn damaged_files_never_panic() {
+    for name in [
+        "tone.m4a",
+        "tone-alac.m4a",
+        "tone.aac",
+        "tone.opus",
+        "tone.mka",
+        "tone.aiff",
+    ] {
+        let whole = std::fs::read(fixture(name).path).expect(name);
+        let extension = name.rsplit_once('.').expect("扩展名").1;
+        for step in 1..24 {
+            let mut bytes = whole.clone();
+            if step % 2 == 0 {
+                bytes.truncate(whole.len() * step / 24);
+            } else {
+                for at in (step * 7..bytes.len()).step_by(97) {
+                    bytes[at] ^= 0x5A;
+                }
+            }
+            let file = TempFile::new(&format!("damaged-{step}.{extension}"), &bytes);
+            let Ok(mut decoder) = open_decoder(&file.source()) else {
+                continue;
+            };
+            for _ in 0..500 {
+                if !matches!(decoder.read_audio(), Ok(AudioRead::Chunk(_))) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// 波形按时间分格：前半段没有声音、后半段最响，读出来就是低和高两截；取消了交回空。
+#[test]
+fn peaks_follow_the_loud_part() {
+    let data: Vec<u8> = (0..4_000u32)
+        .flat_map(|frame| (if frame < 2_000 { 0i16 } else { -8_000 }).to_le_bytes())
+        .collect();
+    let file = TempFile::new(
+        "peaks.wav",
+        &wav_file(&fmt_chunk(1, 1, 1_000, 16, None), &data),
+    );
+    let running = AtomicBool::new(false);
+    let peaks = read_peaks(&file.source(), 8, &running)
+        .expect("读得出")
+        .expect("没有取消");
+    assert_eq!(peaks, [0, 0, 0, 0, 255, 255, 255, 255]);
+    assert_eq!(merge_peaks(&[3, 1, 2], 6), [3, 3, 1, 1, 2, 2]);
+    running.store(true, Ordering::Relaxed);
+    assert_eq!(read_peaks(&file.source(), 8, &running), Ok(None));
 }
 
 /// 压缩音频跳到中间，读出的第一段不晚于目标，而且就在目标附近。

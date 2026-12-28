@@ -1,8 +1,11 @@
 {
   "pluginId": "momobako.parser.ebook",
   "build": {
-    "type": "cargo-native",
+    "type": "cargo-process",
     "sourceDir": "src",
-    "outputDir": ".dist/parser-ebook"
+    "manifestPath": "Cargo.toml",
+    "outputDir": ".dist/parser-ebook",
+    "binaryName": "momobako_parser_ebook_runner",
+    "artifactPath": "momobako_parser_ebook_runner.exe"
   }
 }

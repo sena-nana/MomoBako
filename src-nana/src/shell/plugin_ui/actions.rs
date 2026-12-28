@@ -3,7 +3,7 @@
 //! 一次只处理一组：前一组还没处理完时，新提出的一组不排队，说明写在提出它的界面上方。
 //! 执行和撤销都在后端逐个核对现在的值，对不上的不动，原因列在对话框里。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nana_ui::icons_tabler::PENCIL;
 use nana_ui::runtime::view::{
@@ -17,10 +17,12 @@ use serde_json::Value;
 use super::session::{Notice, UiCall};
 use super::{PluginUiMessage, UiEffect};
 use crate::backend::services::repository::{
-    PluginUiAction, PluginUiActionKind, PluginUiActionsResult, PluginUiChange, PluginUiDone,
+    OperationAction, OperationOutcome, PluginUiAction, PluginUiActionKind, PluginUiActionsResult,
+    PluginUiChange, PluginUiDone,
 };
 use crate::shell::field_labels::{field_label, field_text};
 use crate::shell::files_view::style;
+use crate::shell::operations;
 use crate::shell::view_part_overlay::dialog::{DialogFrame, action, footer};
 use crate::shell::view_part_overlay::session::Projected;
 use crate::shell::{ShellMessage, ShellViewModel};
@@ -36,10 +38,6 @@ pub enum ActionsMessage {
     Close,
     Undo,
     Applied {
-        repo_id: String,
-        result: Result<PluginUiActionsResult, String>,
-    },
-    Undone {
         repo_id: String,
         result: Result<PluginUiActionsResult, String>,
     },
@@ -61,11 +59,20 @@ struct Proposal {
 enum Stage {
     Asking,
     Applying,
-    Applied(Vec<PluginUiDone>),
-    /// 正在撤销的那些。
-    Undoing(Vec<PluginUiDone>),
+    Applied(Done),
+    /// 正在撤销。
+    Undoing(Done),
     /// 撤销了几处。
     Undone(usize),
+}
+
+/// 做成了的，和整组撤回去要用的操作记录。
+#[derive(Clone, Debug)]
+struct Done {
+    count: usize,
+    operation_id: Option<String>,
+    /// 改过名或移动过，撤销前播放器要先放开文件。
+    moves_files: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -110,9 +117,7 @@ pub(super) fn settle(model: &mut ShellViewModel) {
 
 pub(super) fn reduce(model: &mut ShellViewModel, message: ActionsMessage) {
     let Some(proposal) = model.plugin_ui.actions.current.as_mut() else {
-        if let ActionsMessage::Applied { result, .. } | ActionsMessage::Undone { result, .. } =
-            message
-        {
+        if let ActionsMessage::Applied { result, .. } = message {
             eprintln!("Nana 插件改动做完时已经换了资源库：{result:?}");
         }
         return;
@@ -131,13 +136,11 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ActionsMessage) {
             let Stage::Applied(done) = &proposal.stage else {
                 return;
             };
-            let done = done.clone();
-            let effect = UiEffect::Undo {
-                repo_id: proposal.repo_id.clone(),
-                done: done.clone(),
+            let (done, Some(operation_id)) = (done.clone(), done.operation_id.clone()) else {
+                eprintln!("Nana 这组插件改动没有留下操作记录，不能撤销");
+                return;
             };
-            proposal.stage = Stage::Undoing(done);
-            model.plugin_ui.push_effect(effect);
+            undo(model, done, operation_id);
         }
         ActionsMessage::Close if !proposal.busy() => model.plugin_ui.actions.current = None,
         ActionsMessage::Confirm | ActionsMessage::Close => {}
@@ -145,48 +148,87 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ActionsMessage) {
             if repo_id != proposal.repo_id || !matches!(proposal.stage, Stage::Applying) {
                 return;
             }
-            let (done, failures) = outcome(result, "插件改动执行");
+            let (operation_id, done, failures) = outcome(result);
             let start = proposal.actions.iter().rev();
             let start = start
                 .map(|action| (action.asset_id.clone(), action.path.clone()))
                 .collect();
             proposal.failures = failures;
-            proposal.stage = Stage::Applied(done.clone());
-            refresh(model, &repo_id, start, &done);
-        }
-        ActionsMessage::Undone { repo_id, result } => {
-            let Stage::Undoing(undoing) = &proposal.stage else {
-                return;
-            };
-            if repo_id != proposal.repo_id {
-                return;
-            }
-            let start = undoing
-                .iter()
-                .map(|done| (done.action.asset_id.clone(), done.path.clone()))
-                .collect();
-            let (done, failures) = outcome(result, "插件改动撤销");
-            proposal.failures = failures;
-            proposal.stage = Stage::Undone(done.len());
+            proposal.stage = Stage::Applied(Done {
+                count: done.len(),
+                operation_id,
+                moves_files: done
+                    .iter()
+                    .any(|done| done.action.kind != PluginUiActionKind::UpdateMetadata),
+            });
             refresh(model, &repo_id, start, &done);
         }
     }
 }
 
+/// 把整组交给操作记录去撤。现在不行时原因写在对话框里。
+fn undo(model: &mut ShellViewModel, done: Done, operation_id: String) {
+    let started = operations::start(
+        model,
+        OperationAction::Undo,
+        operation_id,
+        done.moves_files,
+        BTreeSet::new(),
+    );
+    let Some(proposal) = model.plugin_ui.actions.current.as_mut() else {
+        return;
+    };
+    match started {
+        Ok(()) => proposal.stage = Stage::Undoing(done),
+        Err(error) => {
+            eprintln!("Nana 现在不撤销插件改动：{error}");
+            proposal.failures = vec![error];
+        }
+    }
+}
+
+/// 一件事撤销完了：正是对话框里这一组时写上结果。列表和详情由操作记录统一重读。
+pub(in crate::shell) fn undone(
+    model: &mut ShellViewModel,
+    repo_id: &str,
+    operation_id: &str,
+    result: &Result<OperationOutcome, String>,
+) {
+    let current = model.plugin_ui.actions.current.as_mut();
+    let Some(proposal) = current.filter(|proposal| proposal.repo_id == repo_id) else {
+        return;
+    };
+    let Stage::Undoing(done) = &proposal.stage else {
+        return;
+    };
+    if done.operation_id.as_deref() != Some(operation_id) {
+        return;
+    }
+    let (count, failures) = match result {
+        Ok(outcome) => {
+            let failures = outcome.failures.iter();
+            let failures = failures.map(|failure| format!("{}：{}", failure.path, failure.error));
+            (outcome.changed, failures.collect())
+        }
+        Err(error) => (0, vec![error.clone()]),
+    };
+    proposal.failures = failures;
+    proposal.stage = Stage::Undone(count);
+}
+
 fn outcome(
     result: Result<PluginUiActionsResult, String>,
-    what: &str,
-) -> (Vec<PluginUiDone>, Vec<String>) {
+) -> (Option<String>, Vec<PluginUiDone>, Vec<String>) {
     match result {
         Ok(result) => {
             for failure in &result.failures {
-                eprintln!("Nana {what}有一处没成：{failure}");
+                eprintln!("Nana 插件改动有一处没成：{failure}");
             }
-            (result.done, result.failures)
+            (result.operation_id, result.done, result.failures)
         }
         Err(error) => {
-            eprintln!("Nana {what}失败：{error}");
-            (Vec::new(), vec![error])
+            eprintln!("Nana 插件改动执行失败：{error}");
+            (None, Vec::new(), vec![error])
         }
     }
 }
@@ -202,6 +244,11 @@ fn refresh(
     done: &[PluginUiDone],
 ) {
     if done.is_empty() {
+        return;
+    }
+    // 两个资源库里可能有路径和编号都一样的文件，别动现在这个的。换回去时会重新读。
+    if model.workspace.active_repo_id.as_deref() != Some(repo_id) {
+        eprintln!("Nana 插件改动做完时已经换了资源库，不重读：{repo_id}");
         return;
     }
     let ends = done
@@ -270,7 +317,7 @@ impl ActionsView {
             Stage::Asking => format!("共 {} 处改动，确认后才会执行。", proposal.actions.len()),
             Stage::Applying => "正在执行...".into(),
             Stage::Undoing(_) => "正在撤销...".into(),
-            Stage::Applied(done) => settled("改好", done.len(), proposal.failures.len()),
+            Stage::Applied(done) => settled("改好", done.count, proposal.failures.len()),
             Stage::Undone(count) => settled("撤销", *count, proposal.failures.len()),
         };
         let mut lines: Vec<Line> = Vec::new();
@@ -295,7 +342,7 @@ impl ActionsView {
             lines,
             busy: proposal.busy(),
             asking,
-            can_undo: matches!(&proposal.stage, Stage::Applied(done) if !done.is_empty()),
+            can_undo: matches!(&proposal.stage, Stage::Applied(done) if done.operation_id.is_some()),
         })
     }
 }

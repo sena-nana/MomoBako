@@ -32,6 +32,9 @@ pub struct PlaylistItemsByPathsAddRequest {
     pub repo_id: String,
     pub playlist_id: String,
     pub paths: Vec<String>,
+    /// 列表里看到的各是哪一件，不再是的整批都不加，见 [`ExpectedEntry`]。
+    #[serde(default)]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -78,6 +81,7 @@ pub struct FileTreeNode {
     pub label: String,
     #[serde(default)]
     pub file_count: usize,
+    #[serde(default)]
     pub children: Vec<FileTreeNode>,
 }
 
@@ -109,6 +113,16 @@ pub struct RepositoryTreeSnapshot {
     pub tree: Vec<FileTreeNode>,
 }
 
+/// 当成一件素材的文件夹。
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkFolder {
+    /// 文件夹在资源库里的路径。移动、改名、复制和删除都对它做。
+    pub path: String,
+    /// 里面一共多少个文件。
+    pub file_count: usize,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct FileBrowserEntry {
@@ -121,6 +135,9 @@ pub struct FileBrowserEntry {
     /// 所属的成组素材，例如一张专辑。没有成组时为空。
     #[serde(default)]
     pub asset_group: Option<AssetGroup>,
+    /// 这个文件代表的整个文件夹；普通文件没有。
+    #[serde(default)]
+    pub work_folder: Option<WorkFolder>,
     pub extension: Option<String>,
     pub size_bytes: Option<i64>,
     pub size_label: Option<String>,
@@ -154,7 +171,8 @@ pub struct SourceRepositoryStateSnapshot {
     pub quick_access: Vec<RepositoryShortcut>,
     #[serde(default)]
     pub tag_groups: Vec<RepositoryTagGroup>,
-    #[serde(default)]
+    /// 来源里存的可能还是旧写法，读的时候转换。
+    #[serde(default, deserialize_with = "read_smart_folders")]
     pub smart_folders: Vec<SmartFolder>,
     #[serde(default)]
     pub repository_actions: Vec<RepositoryAction>,
@@ -199,6 +217,8 @@ pub enum EntryDeleteRequest {
         repo_id: String,
         paths: Vec<String>,
         mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        expected: Vec<ExpectedEntry>,
     },
 }
 
@@ -250,19 +270,23 @@ pub struct EntryPlaybackProgressEvent {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(in super::super) struct RepositoryMetadataFile {
-    pub(in super::super) repo_id: String,
+    /// 库内编号。
+    pub(in super::super) repo_id: LibraryId,
     pub(in super::super) name: String,
     pub(in super::super) root_path: String,
     pub(in super::super) backend_plugin_id: String,
     pub(in super::super) backend_config: serde_json::Value,
-    pub(in super::super) created_at: String,
+    /// 没有的不写，不拿现在的时间顶：别的电脑会认成换了资源库。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in super::super) created_at: Option<String>,
     pub(in super::super) schema_version: i64,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(in super::super) struct RepositoryMetadataFileImport {
-    pub(in super::super) repo_id: String,
+    /// 库内编号。
+    pub(in super::super) repo_id: LibraryId,
     pub(in super::super) name: Option<String>,
     pub(in super::super) root_path: Option<String>,
     pub(in super::super) backend_plugin_id: Option<String>,
@@ -326,6 +350,9 @@ pub enum RepositoryDeleteMode {
 pub struct RepositoryDeleteRequest {
     pub repo_id: String,
     pub mode: RepositoryDeleteMode,
+    /// 确认的时候是哪一个资源库（`RepositorySummary.library`）。只移除登记以外的都要带。
+    #[serde(default)]
+    pub library: Option<LibraryStamp>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -373,51 +400,6 @@ pub struct NeteaseRepositoryCacheConfigureResponse {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RepositoryArchiveExportOptions {
-    pub format: String,
-    pub output_path: String,
-    pub compression: String,
-    pub encrypt: bool,
-    pub password: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RepositoryGitExportOptions {
-    pub remote: Option<String>,
-    pub branch: Option<String>,
-    pub message: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RepositoryExportRequest {
-    pub repo_id: String,
-    pub target: String,
-    pub archive: Option<RepositoryArchiveExportOptions>,
-    pub git: Option<RepositoryGitExportOptions>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RepositoryExportResponse {
-    pub repository: RepositorySummary,
-    pub target: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub format: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub encrypted: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub remote: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    pub message: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FileBrowserRequest {
     pub repo_id: String,
     pub directory_path: Option<String>,
@@ -430,7 +412,7 @@ pub struct FileBrowserRequest {
     pub sort: Option<SearchSort>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileReadRequest {
     pub repo_id: String,

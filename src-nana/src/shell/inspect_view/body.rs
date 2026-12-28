@@ -1,4 +1,4 @@
-//! 预览框里的内容：文本、图片、音视频、PDF / Office、压缩包、3D 模型，以及读取中、失败和不支持。
+//! 预览框里的内容：文本、图片、音视频、PDF / Office、3D 模型，以及读取中、失败和不支持。
 //!
 //! 外框常驻，框里按身份整块换。同步时先取出借用 ViewModel 的 [`ContentRef`] 算身份，变了才抄成
 //! [`PreviewContent`]。播放推进只换纹理；歌词当前行、标题、艺人、专辑、封面或主题变了才重画舞台。
@@ -23,15 +23,12 @@ use super::super::plugin_ui::HostBody;
 use super::super::{ShellMessage, ShellViewModel};
 use super::frame::text;
 
-mod archive_entry;
-
-use archive_entry::{ArchiveShown, ArchiveShownOwned};
-
 mod content;
 mod refs;
 mod widgets;
 
 pub(super) use content::*;
+pub(in crate::shell) use content::{picture, video_picture};
 use refs::*;
 pub(super) use widgets::*;
 
@@ -81,11 +78,11 @@ impl PixelsRef<'_> {
     }
 }
 
-/// 没有预览插件时画的东西：列表里同一路径的缩略图纹理，或者类型图标。
-#[derive(Clone, Copy, Debug)]
+/// 没有预览插件时画的东西：列表里同一路径的缩略图纹理，或者类型图标。认得类型却没有插件能打开的，图标下面写明。
+#[derive(Clone, Debug)]
 enum FallbackRef<'a> {
     Texture(&'a str),
-    Icon(Icon),
+    Icon(Icon, String),
 }
 
 /// 读取中的状态。
@@ -98,8 +95,6 @@ enum LoadingRef<'a> {
         progress: bool,
         toolbar: Option<DocumentBar>,
     },
-    /// 压缩包：居中的两行。
-    Archive { detail: String },
     /// 音视频：居中的准备卡，写文件名。
     /// 音视频的准备卡。`video` 时写「准备媒体」，否则写「准备音频」。
     Media { name: &'a str, video: bool },
@@ -132,28 +127,11 @@ enum ContentRef<'a> {
         cover: bool,
     },
     Audio {
-        name: &'a str,
-        viewport: f32,
         lines: &'a [super::super::inspect_lyrics::LyricLine],
         active: Option<usize>,
-        /// 歌词文件还在读。没有行时写「读取歌词...」。
-        pending: bool,
         caption: super::audio_stage::AudioCaption,
-        /// 本地封面路径。空表示没有可读的图，舞台画封面圆。
+        /// 本地封面路径。空表示没有可读的图，画图标。
         cover_path: Option<&'a str>,
-        /// 下面有同组列表时这一条的高度，舞台改成一行。
-        strip: Option<f32>,
-        accent: nana_ui::theme::ThemeAppearance,
-    },
-    /// 压缩包：左边名单，右边舞台。`shown` 有值时舞台是这一条；否则标题和说明是空闲、准备、不能内联或失败。
-    Archive {
-        content: &'a str,
-        picked: Option<&'a str>,
-        stage_title: &'a str,
-        stage_detail: &'a str,
-        stage_failed: bool,
-        name: &'a str,
-        shown: Option<ArchiveShown<'a>>,
     },
     Model {
         extension: &'a str,
@@ -187,7 +165,7 @@ enum ContentRef<'a> {
 
 /// 预览框里的内容和外框样子，身份变了才重建。
 #[derive(Clone, Debug)]
-pub(super) struct PreviewContent {
+pub(in crate::shell) struct PreviewContent {
     /// 插件预览：框顶一圈强调色光晕，否则是 bg 底。
     pub plugin: bool,
     /// 滚动区键里的仓库和路径（`{仓库}-{路径}`），换文件时回到顶部。
@@ -217,24 +195,11 @@ enum Body {
         cover: bool,
     },
     Audio {
-        viewport: f32,
         lines: Vec<super::super::inspect_lyrics::LyricLine>,
         active: Option<usize>,
-        pending: bool,
         caption: super::audio_stage::AudioCaption,
-        /// 封面 data URL。空表示没有真实像素，舞台画封面圆。
+        /// 封面 data URL。空表示没有真实像素，画图标。
         cover: Option<String>,
-        strip: Option<f32>,
-        accent: nana_ui::theme::ThemeAppearance,
-    },
-    Archive {
-        content: String,
-        picked: Option<String>,
-        stage_title: String,
-        stage_detail: String,
-        stage_failed: bool,
-        name: String,
-        shown: Option<ArchiveShownOwned>,
     },
     Model {
         extension: String,
@@ -263,15 +228,12 @@ enum Body {
         progress: bool,
         toolbar: Option<DocumentBar>,
     },
-    ArchiveLoading {
-        detail: String,
-    },
     MediaLoading {
         name: String,
         video: bool,
     },
     FallbackTexture(String),
-    FallbackIcon(Icon),
+    FallbackIcon(Icon, String),
     Pending,
 }
 
@@ -286,24 +248,23 @@ impl PreviewContent {
                 host == HostBody::Media
             }
             Body::Model { .. } => host == HostBody::Model,
-            Body::Text { .. } | Body::Archive { .. } | Body::Document { .. } => false,
+            Body::Text { .. } | Body::Document { .. } => false,
             Body::Failed { .. }
             | Body::Pill { .. }
-            | Body::ArchiveLoading { .. }
             | Body::MediaLoading { .. }
             | Body::FallbackTexture(_)
-            | Body::FallbackIcon(_)
+            | Body::FallbackIcon(..)
             | Body::Pending => true,
         }
     }
 }
 
-/// 不在预览时的身份。
+/// 没有预览框时的身份。
 const IDLE: u64 = 0;
 
 /// 预览框内容的身份和内容。比较只看身份。
 #[derive(Clone, Debug)]
-pub(super) struct PreviewSnapshot {
+pub(in crate::shell) struct PreviewSnapshot {
     key: u64,
     pub content: Arc<PreviewContent>,
 }
@@ -316,12 +277,12 @@ impl PartialEq for PreviewSnapshot {
 
 impl PreviewSnapshot {
     /// 按 ViewModel 取预览框内容；`previous` 的身份没变时原样沿用，不抄大块数据。
-    /// 不在预览时预览页藏着，内容是空的，不抄也不编码任何像素。
-    pub(super) fn project(
+    /// 不在预览时预览页藏着，音频又是整页的作品页：这两种没有预览框，内容是空的，不抄也不编码任何像素。
+    pub(in crate::shell) fn project(
         model: &ShellViewModel,
         previous: Option<&PreviewSnapshot>,
     ) -> PreviewSnapshot {
-        if !super::super::files_view::previewing(model) {
+        if !super::super::files_view::previewing(model) || super::super::work_page::shown(model) {
             let idle = PreviewContent {
                 plugin: true,
                 scope: String::new(),
@@ -375,6 +336,10 @@ pub(super) fn scope(model: &ShellViewModel) -> String {
 fn resolve(model: &ShellViewModel) -> (ContentRef<'_>, bool) {
     if let Some(still) = current_still(model) {
         return (still, false);
+    }
+    // 全屏看着的游戏截图，和图片一样画。
+    if super::super::launch_page::staged(model) {
+        return (image_ref(model), true);
     }
     let inspect = &model.inspect;
     let kind = inspect.kind.as_ref();
@@ -437,11 +402,17 @@ pub(crate) fn wants_preview_texture(model: &ShellViewModel) -> bool {
     }
     match resolve(model).0 {
         ContentRef::ImageTexture | ContentRef::Video { .. } => true,
-        ContentRef::Archive {
-            shown: Some(shown), ..
-        } if shown.uses_host_video() => true,
         _ => false,
     }
+}
+
+/// 预览的是宿主自己画的一张图片，已经解出来了。
+pub(in crate::shell) fn draws_image(model: &ShellViewModel) -> bool {
+    matches!(model.inspect.body, PreviewBody::Image)
+        && matches!(
+            resolve(model).0,
+            ContentRef::ImageTexture | ContentRef::ImagePixels(_)
+        )
 }
 
 #[cfg(test)]

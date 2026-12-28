@@ -77,9 +77,20 @@ pub(super) struct CandidateCard {
     /// 除了封面还有能写的字段；没有时不出「写入」。
     pub writable: bool,
     pub cover_url: Option<String>,
+    /// 这个来源不止一条候选，要写出作品名才分得清。
+    pub sibling: bool,
 }
 
 impl CandidateCard {
+    /// 只补一两个空字段，一句话说得完。同一来源还有别的候选时不用一句话，免得分不清是哪部作品。
+    pub fn brief(&self) -> bool {
+        (1..=2).contains(&self.fills.len())
+            && !self.sibling
+            && self.swaps.is_empty()
+            && self.skipped.is_empty()
+            && self.fills.iter().all(|row| row.value.chars().count() <= 24)
+    }
+
     /// 能写的字段文件上都已经是这些值。
     pub fn applied(&self) -> bool {
         self.fills.is_empty() && self.swaps.is_empty()
@@ -190,16 +201,20 @@ impl<'a> Cards<'a> {
     /// 每张卡片的内容和它现在的选择。
     /// 联网查到的在详情卡上面单独列，这里不重复；序号照整份列表，写入时才认得对。
     pub fn project(&self, sources: &[Source], choices: &Choices) -> Vec<(CandidateCard, CardPick)> {
-        self.listed()
-            .into_iter()
+        let listed = self.listed();
+        let count = |source: &str| listed.iter().filter(|one| one.source == source).count();
+        listed
+            .iter()
             .enumerate()
             .filter(|(_, candidate)| {
                 !crate::shell::lookup::shows_source(self.model, &candidate.source)
             })
             .map(|(index, candidate)| {
-                let split = self.split(&candidate);
-                let pick = self.pick(&split, &choice(choices, index, &candidate));
-                (self.card(index, &candidate, split, sources), pick)
+                let split = self.split(candidate);
+                let pick = self.pick(&split, &choice(choices, index, candidate));
+                let mut card = self.card(index, candidate, split, sources);
+                card.sibling = count(&candidate.source) > 1;
+                (card, pick)
             })
             .collect()
     }
@@ -242,6 +257,7 @@ impl<'a> Cards<'a> {
             skipped: split.skipped,
             writable: split.writable,
             cover_url: split.cover_url,
+            sibling: false,
         }
     }
 
@@ -343,7 +359,31 @@ impl<'a> Cards<'a> {
         Ok(())
     }
 
-    fn candidate(&self, index: usize) -> Result<Candidate, String> {
+    /// 只写这条候选的一个字段；是分组字段时写进整组。
+    pub fn plan_field(&self, index: usize, key: &str) -> Result<WritePlan, String> {
+        self.grouping.plan(self.field(index, key)?, true)
+    }
+
+    /// 这个字段现在能写。没读成同组的文件时也让点，点了会重读。
+    pub(super) fn writes_now(&self, index: usize, key: &str) -> bool {
+        self.field(index, key).is_ok_and(|field| {
+            let moving = self.grouping.moving(&field);
+            self.grouping.ask(&moving) != GroupAsk::Waiting
+        })
+    }
+
+    fn field(&self, index: usize, key: &str) -> Result<BTreeMap<String, Value>, String> {
+        let split = self.split(&self.candidate(index)?);
+        let value = split.fills.get(key).or_else(|| split.swaps.get(key));
+        let value = value.ok_or_else(|| format!("候选里没有要写的字段：{key}"))?;
+        Ok(BTreeMap::from([(key.to_string(), value.clone())]))
+    }
+
+    pub(super) fn metadata(&self) -> &BTreeMap<String, Value> {
+        self.metadata
+    }
+
+    pub(super) fn candidate(&self, index: usize) -> Result<Candidate, String> {
         let candidate = self.listed().into_iter().nth(index);
         candidate.ok_or_else(|| format!("候选已经变了：{index}"))
     }

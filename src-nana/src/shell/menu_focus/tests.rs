@@ -9,11 +9,7 @@ use crate::shell::view_harness::ShellHarness;
 use crate::shell::{FilesMessage, GapMessage, ShellMessage, ShellViewModel, SidebarMessage};
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 消息的种类，断言按键发了什么用。
@@ -94,8 +90,9 @@ fn enter_on_the_repository_header_opens_the_native_popover() {
         Some("添加资源库"),
         "上下键在项之间走"
     );
-    press(&mut harness, "ArrowDown");
-    press(&mut harness, "ArrowDown");
+    for _ in ["导出当前资源库", "删除当前资源库", "越过末项"] {
+        press(&mut harness, "ArrowDown");
+    }
     assert_eq!(
         focused(&harness).as_deref(),
         Some("切换资源库 默认资源库"),
@@ -145,12 +142,12 @@ fn enter_on_import_opens_the_native_menu_and_arrows_walk_it() {
     assert_eq!(press_on(&mut harness, "添加", "Enter"), ["import-opened"]);
     assert!(harness.model.files.import_open, "Enter 打开添加菜单");
     press(&mut harness, "ArrowDown");
-    assert_eq!(focused(&harness).as_deref(), Some("新建文件"));
+    assert_eq!(focused(&harness).as_deref(), Some("添加文件"));
     press(&mut harness, "ArrowUp");
     assert_eq!(
         focused(&harness).as_deref(),
-        Some("从 Eagle 导入"),
-        "Eagle 的两项藏着，往上越过首项落在「从 Eagle 导入」"
+        Some("收进来就加标签"),
+        "往上越过首项落在末项"
     );
     harness.press_escape();
     assert!(!harness.model.files.import_open);
@@ -174,9 +171,14 @@ fn the_menu_key_on_a_card_opens_its_menu_onto_the_first_item() {
     );
     assert_eq!(focused(&harness).as_deref(), Some("预览"));
     press(&mut harness, "ArrowUp");
-    assert_eq!(focused(&harness).as_deref(), Some("删除"), "越过首项到末项");
-    press(&mut harness, "ArrowUp");
-    press(&mut harness, "ArrowUp");
+    assert_eq!(
+        focused(&harness).as_deref(),
+        Some("删到回收站"),
+        "越过首项到末项"
+    );
+    for _ in ["改名", "复制到", "导出", "复制文件路径", "复制", "缩略图"] {
+        press(&mut harness, "ArrowUp");
+    }
     assert_eq!(focused(&harness).as_deref(), Some("缩略图"), "分组也是一项");
     assert_eq!(
         harness.model.files.menu_branch.open(),
@@ -184,7 +186,7 @@ fn the_menu_key_on_a_card_opens_its_menu_onto_the_first_item() {
         "焦点走到分组上子菜单就展开"
     );
     press(&mut harness, "ArrowUp");
-    assert_eq!(focused(&harness).as_deref(), Some("复制到…"));
+    assert_eq!(focused(&harness).as_deref(), Some("用默认软件打开"));
     harness.press_escape();
     assert!(harness.model.files.entry_menu.is_none());
     assert_eq!(
@@ -221,7 +223,11 @@ fn the_menu_key_on_a_folder_row_drives_the_folder_menu() {
     );
     assert_eq!(focused(&harness).as_deref(), Some("打开"), "焦点落在首项");
     press(&mut harness, "ArrowUp");
-    assert_eq!(focused(&harness).as_deref(), Some("删除"), "越过首项到末项");
+    assert_eq!(
+        focused(&harness).as_deref(),
+        Some("删除文件夹"),
+        "越过首项到末项"
+    );
     press(&mut harness, "ArrowDown");
     assert_eq!(
         focused(&harness).as_deref(),

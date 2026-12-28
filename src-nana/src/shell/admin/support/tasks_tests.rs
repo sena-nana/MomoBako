@@ -11,11 +11,7 @@ use crate::shell::files::{FileDialog, FilesMessage};
 use crate::shell::{ShellMessage, ShellViewModel, SidebarMessage};
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 运行中、没有自己标题的任务快照（宿主起的任务跑完才交回进度事件，跑的时候都没有标题）。

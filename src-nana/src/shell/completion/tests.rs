@@ -11,9 +11,10 @@ use super::{CompletionMessage, CompletionView, completion_message};
 use crate::backend::services::repository::PluginManifest;
 use crate::shell::admin::AdminEffect;
 use crate::shell::preview_fixture::{Meta, REPO, audio, detail, open, row, saved, scene};
+use crate::shell::view_harness::ShellHarness;
 use crate::shell::{
-    BatchChange, BatchMessage, FilesEffect, FilesMessage, InspectMessage, ShellMessage, ShellPage,
-    ShellViewModel,
+    BatchChange, BatchMessage, BatchOutcome, FilesEffect, FilesMessage, InspectMessage,
+    ShellMessage, ShellPage, ShellViewModel,
 };
 
 mod cover;
@@ -306,7 +307,8 @@ fn candidates_are_locked_while_a_conflict_waits() {
     model.reduce(ShellMessage::Inspect(comment));
     model.reduce(ShellMessage::Inspect(InspectMessage::SaveMetadata));
     model.inspect.take_effects();
-    let server = detail("voice.mp3", &files[0].1, 3);
+    let elsewhere = [stored[0].clone(), ("comment", json!("别处写的"))];
+    let server = detail("voice.mp3", &audio(None, &elsewhere), 3);
     model.reduce(ShellMessage::Inspect(InspectMessage::MetadataSaved(Ok((
         "conflict".into(),
         server,
@@ -339,6 +341,12 @@ fn the_form_belongs_to_the_file() {
     let sent = calls(&mut model);
     assert_eq!(sent[0].0, ASMR_ONE);
     assert_eq!(sent[0].2, json!({ "id": "RJ07654321" }));
+
+    // 换到另一个资源库里路径一样的文件，也从头填。
+    send(&mut model, CompletionMessage::SetId("RJ1".into()));
+    assert_eq!(view(&model).id, "RJ1");
+    model.workspace.active_repo_id = Some("另一个".into());
+    assert_eq!(view(&model).id, "RJ07654321");
 }
 
 /// 候选对象的三种写法（`fields`、`metadata`、平铺）都读得出；插件结果没有 `candidate` 时整个结果就是候选。
@@ -363,7 +371,7 @@ fn candidate_shapes_follow_the_protocol() {
 /// 单击选中，详情还没回来。
 fn click_card(path: &str, metadata: &Meta) -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
-    model.files.rows = vec![row(path, metadata)];
+    model.files.rows = vec![row(path, metadata)].into();
     model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     model
 }
@@ -432,6 +440,38 @@ fn candidates_follow_the_detail_overlay_not_the_draft() {
 }
 
 /// 普通文件：有启用的解析器认得扩展名才给「读取文件信息」，存着的候选能写入；字段都写上以后写「已写入」。
+/// 没有可补的文件从组里拿出来以后，说明和撤销也看得见，「补全信息」照旧不出现。
+#[test]
+fn a_plain_file_shows_that_it_left_its_group() {
+    let group = json!({ "id": "g1", "title": "夏日" });
+    let metadata = Meta::from([("manualGroup".to_string(), group)]);
+    let mut model = scene(&[("notes.txt", metadata)], "notes.txt");
+    model.files.selected = vec!["notes.txt".into()];
+    assert!(!view(&model).shown && view(&model).read_note.is_empty());
+    let send = |model: &mut ShellViewModel, message| {
+        model.reduce(ShellMessage::Files(FilesMessage::Batch(message)));
+    };
+    send(&mut model, BatchMessage::ToggleGroup);
+    let asset_id = model.inspect.current_asset_id().expect("素材").to_string();
+    send(
+        &mut model,
+        BatchMessage::Finished {
+            repo_id: REPO.into(),
+            result: Ok(BatchOutcome {
+                operation_id: Some("op-1".into()),
+                changed: vec![asset_id],
+                failures: Vec::new(),
+            }),
+        },
+    );
+    let shown = view(&model);
+    assert_eq!(shown.read_note, "1 个文件离开了这一组");
+    assert!(shown.can_undo && !shown.shown);
+    // 页面放得下，「撤销这次修改」真的能点到。
+    let mut harness = ShellHarness::mount_at(model, 1440.0, 1300.0);
+    harness.click_label("撤销这次修改");
+}
+
 #[test]
 fn plain_files_read_and_apply_parser_candidates() {
     let parser = "momobako.parser.audio";

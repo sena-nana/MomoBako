@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::services::plugin_error::is_process_backoff;
+use crate::services::plugin_error::was_not_sent;
 
 /// 插件崩过以后最多等这么久再问，比宿主最长的一次退避（8 秒）多一点。
 const BACKOFF_WAIT: Duration = Duration::from_secs(10);
@@ -70,16 +70,12 @@ const PROTECTED_FIELDS: &[&str] = &[
     "tagGroups",
     "link",
     "libraryKind",
+    MANUAL_GROUP_KEY,
     "listeningStatus",
     "listeningProgress",
     "lastListenedAt",
     CANDIDATES_KEY,
 ];
-
-/// 候选的这个字段是不是哪种库类型都能写。
-pub fn candidate_field_allowed(key: &str) -> bool {
-    CANDIDATE_FIELDS.contains(&key)
-}
 
 /// 装着这些插件时候选能写的字段里，`keys` 的哪些能写。桌面端列候选时用，和后端采纳时认的一样。
 pub fn writable_candidate_fields<'a>(
@@ -110,6 +106,14 @@ pub fn candidate_field_vacant(
     }
 }
 
+/// 启用的插件声明的库类型。
+fn enabled_kinds(manifests: &[PluginManifest]) -> impl Iterator<Item = &serde_json::Value> {
+    manifests
+        .iter()
+        .filter(|manifest| manifest.enabled)
+        .filter_map(|manifest| manifest.contributes.get("libraryKind"))
+}
+
 /// 候选现在能写进素材的字段：通用的，加上启用的库类型插件在 `contributes.libraryKind.fields` 里声明的。
 /// 只属于某种库类型的字段（例如作品在某个网站上的编号）由插件声明，核心不写死。
 pub(super) struct CandidateFields {
@@ -122,12 +126,15 @@ impl CandidateFields {
     }
 
     fn of(manifests: &[PluginManifest]) -> Self {
-        Self::declared_by(
-            manifests
-                .iter()
-                .filter(|manifest| manifest.enabled)
-                .filter_map(|manifest| manifest.contributes.get("libraryKind")),
-        )
+        Self::declared_by(enabled_kinds(manifests))
+    }
+
+    /// 通用的，加上 `kinds` 这几种库类型声明的。联网候选源能拿哪些字段去查照这个认。
+    pub(super) fn of_kinds(manifests: &[PluginManifest], kinds: &[String]) -> Self {
+        Self::declared_by(enabled_kinds(manifests).filter(|kind| {
+            let id = kind.get("id").and_then(serde_json::Value::as_str);
+            id.is_some_and(|id| kinds.iter().any(|kind| kind == id))
+        }))
     }
 
     /// `kinds` 是各插件的 `contributes.libraryKind`。
@@ -143,7 +150,7 @@ impl CandidateFields {
     }
 
     pub(super) fn allows(&self, key: &str) -> bool {
-        candidate_field_allowed(key) || self.declared.contains(key)
+        CANDIDATE_FIELDS.contains(&key) || self.declared.contains(key)
     }
 }
 
@@ -258,11 +265,15 @@ fn ask_parser<'a>(
 /// 上一个文件弄崩了插件，重新启动前要等的时间不能算到下一个文件头上：等到能启动再问。
 ///
 /// 只在后台线程里等，还没拿写锁。退避最长 8 秒，插件放弃重启后返回的是别的错误码，不会一直等。
-fn wait_out_backoff<T>(call: impl Fn() -> Result<T, String>) -> Result<T, String> {
-    let started = Instant::now();
+pub(super) fn wait_out_backoff<T>(call: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    // 排队可能很久，从第一次被退回开始算。
+    let mut returned_at = None;
     loop {
         match call() {
-            Err(error) if is_process_backoff(&error) && started.elapsed() < BACKOFF_WAIT => {
+            Err(error)
+                if was_not_sent(&error)
+                    && returned_at.get_or_insert_with(Instant::now).elapsed() < BACKOFF_WAIT =>
+            {
                 std::thread::sleep(BACKOFF_POLL);
             }
             answer => return answer,
@@ -310,7 +321,7 @@ pub(super) fn read_candidates(
     request: &MetadataCandidatesRequest,
 ) -> Result<ParsedCandidates, String> {
     let parsers = parsers(state)?;
-    let (_, mut connection) = open_repository(state, &request.repo_id)?;
+    let (repo, mut connection) = open_repository(state, &request.repo_id)?;
     let tx = connection.transaction().map_err(db_error)?;
     let mut parsed = ParsedCandidates::default();
     let mut entries = Vec::new();
@@ -319,8 +330,8 @@ pub(super) fn read_candidates(
         if !seen.insert(asset_id) {
             continue;
         }
-        let summary = load_asset_summary_from_transaction(&tx, &request.repo_id, asset_id)
-            .map_err(db_error)?;
+        let summary =
+            load_asset_summary_from_transaction(&tx, &repo.library, asset_id).map_err(db_error)?;
         let local = summary.and_then(|summary| {
             let absolute_path = summary
                 .local_absolute_path
@@ -431,7 +442,7 @@ fn note_blocked_parsers(
 }
 
 /// 写：把候选存进各素材的 `providerCandidates`，同一来源的旧候选换掉。每个字段素材上都已经有了的候选不存。
-/// 一个素材一条修订，能和批量编辑一样整批撤销。
+/// 一个素材一条修订。存候选不算用户改了什么，不进操作记录。
 pub(super) fn store_candidates(
     state: &RepositoryState,
     repo_id: &str,
@@ -445,6 +456,7 @@ pub(super) fn store_candidates(
         updated: Vec::new(),
         unchanged_asset_ids: Vec::new(),
         failures: parsed.failures,
+        operation_id: None,
     };
     let mut touched = HashSet::new();
     for (asset_id, candidates) in parsed.found {

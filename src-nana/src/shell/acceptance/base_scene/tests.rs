@@ -8,11 +8,7 @@ use super::{REPO_ID, REPO_NAME};
 
 /// 补上的对照场景里名叫 `name` 的那一个。
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 侧栏五个快捷方式的计数：全部、未分类、未标签、最近使用、回收站。

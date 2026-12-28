@@ -6,11 +6,7 @@ use crate::backend::services::repository::FileRenamed;
 use crate::shell::ShellMessage;
 
 fn scene(name: &str) -> ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .map(|(_, model)| model)
-        .expect("整理场景");
+    let mut model = crate::shell::acceptance_scene(name);
     model.files.take_effects();
     model
 }
@@ -90,6 +86,64 @@ fn opening_picks_the_template_of_the_selected_files() {
         previews(&mut model)[0].1,
         "音乐/{artist}/{year} {album}/{trackNumber} {title}"
     );
+}
+
+/// 智能文件夹里选中的还没读到内容：对话框自己请求，读齐了按字段重新挑模板；用户改过的不动。
+#[test]
+fn unread_files_choose_the_template_once_read() {
+    let ready = scene("organize-selected");
+    let ctx = FileContext::from_model(&ready);
+    let full = ready.files.batch_rows(&ctx).into_iter().cloned();
+    let full = full.collect::<Vec<_>>();
+    let first = offers(&ready, &full.iter().collect::<Vec<_>>()).0[0].clone();
+    let opened = || {
+        let mut model = ready.clone();
+        model.workspace.panel = crate::shell::WorkspacePanel::SmartFolder;
+        let mut rows = full.clone();
+        for row in &mut rows {
+            row.metadata.clear();
+            row.content = crate::shell::files::RowContent::Blank {
+                aspect: None,
+                pictured: false,
+            };
+        }
+        model.files.selected = rows.iter().map(|row| row.path.clone()).collect();
+        model.files.set_virtual_rows(rows);
+        send(&mut model, OrganizeMessage::Open);
+        assert!(model.files.organize.unread);
+        // 换成别的模板当第一个，读齐以后要换回来。
+        let state = &mut model.files.organize;
+        state.templates.rotate_left(1);
+        state.selected = state.templates[0].value.clone();
+        model
+    };
+    let read = |model: &mut ShellViewModel| {
+        let effects = model.files.take_effects().into_iter();
+        let mut asked = effects.filter_map(|effect| match effect {
+            FilesEffect::LoadContent { asset_ids, .. } => Some(asset_ids),
+            _ => None,
+        });
+        assert_eq!(asked.next().expect("自己请求").len(), full.len());
+        let page = crate::shell::ContentPage {
+            rows: full.clone(),
+            ..Default::default()
+        };
+        let repo_id = repo(model);
+        let result = Ok(page);
+        files(model, FilesMessage::ContentLoaded { repo_id, result });
+    };
+    let mut model = opened();
+    read(&mut model);
+    assert!(!model.files.organize.unread);
+    assert_eq!(model.files.organize.selected, first.value);
+    assert_eq!(previews(&mut model).len(), 1, "照新模板再算一次");
+
+    let mut model = opened();
+    let own = OrganizeMessage::SetPattern("{标题}".into());
+    send(&mut model, own);
+    read(&mut model);
+    assert_eq!(model.files.organize.pattern, "{标题}");
+    assert!(previews(&mut model).is_empty());
 }
 
 /// 计数、筛选和每一行的说明。

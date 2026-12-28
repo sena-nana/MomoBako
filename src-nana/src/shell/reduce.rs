@@ -10,9 +10,11 @@ use crate::backend::services::repository::{
 use super::workspace_refresh::SilentMessage;
 use super::{
     FilesEffect, InspectEffect, PreviewPixels, ShellMessage, ShellPage, ShellViewModel,
-    SidebarMessage, WindowAction, admin, commands, completion, continue_list, files, files_view,
-    group_list, host_events, input, inspect, inspect_view, library_views, lookup, player,
-    plugin_ui, search_collate, sidebar, status, tree_sync, workspace_refresh,
+    SidebarMessage, WindowAction, admin, archive_page, clients, commands, completion, conditions,
+    continue_list, design_page, files, files_view, font_page, gather, group_list, host_events,
+    image_view, input, inspect, inspect_view, launch_page, library_views, lookup, model_page,
+    motion, operations, player, plugin_ui, read_page, search_collate, sidebar, status, take,
+    tree_sync, watch, waveform, workspace_refresh,
 };
 
 /// 派发一条壳层消息和它引出的后续消息。
@@ -29,6 +31,8 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
     if !matches!(
         message,
         ShellMessage::Command(_)
+            | ShellMessage::Finder(_)
+            | ShellMessage::Conditions(_)
             | ShellMessage::Input(_)
             | ShellMessage::Player(_)
             | ShellMessage::Sidebar(_)
@@ -38,6 +42,8 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
     }
     match message {
         ShellMessage::Command(message) => commands::reduce(model, message),
+        ShellMessage::Conditions(message) => conditions::editor::reduce(model, message),
+        ShellMessage::Finder(message) => inspect::search::finder::reduce(model, message),
         ShellMessage::Input(message) => input::reduce(model, message),
         ShellMessage::WindowAction(WindowAction::Close) => input::request_close(model),
         // 宿主直接操作窗口，这里没有要改的状态。
@@ -49,7 +55,10 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
             }
             sidebar::reduce(model, message);
         }
-        ShellMessage::Files(message) => return files::reduce(model, message),
+        ShellMessage::Files(message) => {
+            group_list::note_thumbnails(model, &message);
+            return files::reduce(model, message);
+        }
         ShellMessage::LibraryView(message) => return library_views::reduce(model, message),
         ShellMessage::Inspect(message) => {
             files::note_saved(model, &message);
@@ -60,9 +69,23 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
             }
         }
         ShellMessage::Group(message) => group_list::reduce(model, message),
+        ShellMessage::Waveform(message) => waveform::reduce(model, message),
+        ShellMessage::ImageView(message) => image_view::reduce(model, message),
+        ShellMessage::Motion(message) => motion::reduce(model, message),
+        ShellMessage::Read(message) => read_page::reduce(model, message),
+        ShellMessage::Font(message) => font_page::reduce(model, message),
+        ShellMessage::Model(message) => model_page::reduce(model, message),
+        ShellMessage::Design(message) => design_page::reduce(model, message),
+        ShellMessage::Launch(message) => launch_page::reduce(model, message),
+        ShellMessage::Archive(message) => archive_page::reduce(model, message),
         ShellMessage::Continue(message) => continue_list::reduce(model, message),
+        ShellMessage::Clients(message) => clients::reduce(model, message),
+        ShellMessage::Operation(message) => operations::reduce(model, message),
+        ShellMessage::Gather(message) => gather::reduce(model, message),
+        ShellMessage::Watch(message) => watch::reduce(model, message),
         ShellMessage::Completion(message) => completion::reduce(model, message),
         ShellMessage::Lookup(message) => lookup::reduce(model, message),
+        ShellMessage::Take(message) => take::reduce(model, message),
         ShellMessage::Host(message) => host_events::reduce(model, message),
         ShellMessage::TreeSync(message) => tree_sync::reduce(model, message),
         ShellMessage::SilentWorkspace(message) => {
@@ -95,6 +118,9 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         ShellMessage::RepositorySynced { generation, result } => {
             model.note_repository_synced(generation, result)
         }
+        ShellMessage::QuietSynced { token, result } => {
+            super::workspace::quiet_sync::note_finished(model, token, result)
+        }
         ShellMessage::SelectWorkspaceRepository(repo_id) => {
             admin::follow_repository(model, &repo_id);
             model.select_workspace_repository(&repo_id);
@@ -105,6 +131,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
             admin::open_panel(model, panel);
             model.workspace.panel = panel;
             model.leave_settings_page();
+            model.reload_operations();
         }
         ShellMessage::ToggleSidebar => model.workspace.toggle_sidebar(),
         ShellMessage::StartupRetry => {
@@ -154,6 +181,20 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         }
         ShellMessage::SelectFile { path, asset_id } => select_file(model, path, asset_id),
         ShellMessage::OpenDirectory(path) => open_directory(model, path),
+        ShellMessage::AssetDetailRead { ask, result } => {
+            if model.detail_asks.answer(ask) {
+                asset_detail_loaded(model, result);
+            } else {
+                eprintln!("Nana 过期的素材详情不用，后来又要过别的：第 {ask} 次");
+            }
+        }
+        ShellMessage::AssetDetailUnsent { ask, error } => {
+            if model.detail_asks.answer(ask) {
+                files::reduce(model, files::FilesMessage::NoteError(error));
+            } else {
+                eprintln!("Nana 过期的素材详情没能读取：第 {ask} 次，{error}");
+            }
+        }
         ShellMessage::AssetDetailLoaded(result) => asset_detail_loaded(model, result),
         ShellMessage::RefreshAssetLoaded(result) => model.note_refresh_asset(result),
         ShellMessage::PreviewPixelsLoaded { source, pixels } => {
@@ -221,6 +262,7 @@ fn open_directory(model: &mut ShellViewModel, path: String) {
     model.page = ShellPage::FileList;
     model.player.disarm_preview_audio();
     model.inspect.clear();
+    model.detail_asks.void();
     if let Some(repo_id) = model.repository_id.clone() {
         model.files.push_effect(FilesEffect::Browse {
             repo_id,
@@ -251,7 +293,14 @@ fn asset_detail_loaded(model: &mut ShellViewModel, result: Result<AssetDetail, S
     model.page = ShellPage::SelectedFile;
     // 单击只在右侧详情里看：不读预览内容，不准备播放源，也不记访问。
     let preview = model.files.preview_open(Some(detail.summary.path.as_str()));
-    model.inspect.note_selected_detail(&detail, preview);
+    // 书的页另外取（`read_page.rs`），不按压缩包读目录。
+    // 字体和 3D 模型也由自己的页打开（`font_page.rs`、`model_page.rs`）。
+    let own = read_page::is_book_detail(model, &detail)
+        || font_page::shown(model)
+        || model_page::shown(model)
+        || launch_page::shown(model);
+    let content = preview && !own;
+    model.inspect.note_selected_detail(&detail, content);
     // 预览页头的四行读预览中的条目，不读当前素材详情。
     // 详情可以写下缩略图和元数据，类型、大小、硬链接和修改时间仍按列表或播放集条目填回去。
     let path = detail.summary.path.clone();
@@ -277,6 +326,12 @@ fn preview_pixels_loaded(
             &source.path,
             &admin::support::now_iso8601(),
         );
+    }
+    // 换资源库以前要的：两个资源库里可能有路径一样的图片。
+    let active = model.workspace.active_repo_id.as_ref();
+    if active.is_some_and(|repo_id| *repo_id != source.repo_id) {
+        eprintln!("Nana 忽略别的仓库的图片预览：{}", source.path);
+        return;
     }
     let error = pixels.as_ref().err().cloned();
     if !model

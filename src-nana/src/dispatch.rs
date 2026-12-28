@@ -13,21 +13,34 @@ use crate::MomoBakoApplication;
 use crate::shell::ShellMessage;
 
 pub(crate) mod admin;
+pub(crate) mod archive_page;
+pub(crate) mod clients;
+pub(crate) mod design_page;
 pub(crate) mod download;
 pub(crate) mod files;
+pub(crate) mod font_page;
+pub(crate) mod gather;
 pub(crate) mod group_list;
 pub(crate) mod inspect;
+pub(crate) mod launch_page;
 mod legacy_asmr_playlist;
 pub(crate) mod library;
 pub(crate) mod library_views;
 pub(crate) mod lookup;
+pub(crate) mod model_page;
+pub(crate) mod motion;
+pub(crate) mod operations;
 pub(crate) mod playback_source;
 pub(crate) mod player;
 pub(crate) mod plugin_ui;
 pub(crate) mod progress;
+pub(crate) mod read_page;
 pub(crate) mod sidebar;
 pub(crate) mod sync;
+pub(crate) mod take;
 pub(crate) mod task_guard;
+pub(crate) mod watch;
+pub(crate) mod waveform;
 pub(crate) mod workspace;
 
 /// 归约之后：按固定顺序取走各表面的副作用交给领域服务。工作台在前（换仓库会先停播放），文件和检查器在后。
@@ -42,10 +55,23 @@ pub(crate) fn after_reduce(
     sidebar::effects(app, context);
     sync::effects(app, context);
     files::effects(app, context);
+    operations::effects(app, context);
+    gather::effects(app, context);
+    watch::effects(app, context);
     inspect::effects(app, context);
     library::effects(app, context);
     library_views::effects(app, context);
     group_list::effects(app, context);
+    waveform::effects(app, context);
+    read_page::effects(app, context);
+    font_page::effects(app, context);
+    model_page::effects(app, context);
+    motion::effects(app, context);
+    design_page::effects(app, context);
+    launch_page::effects(app, context);
+    archive_page::effects(app, context);
     progress::effects(app, context);
+    clients::effects(app, context);
     lookup::effects(app, context);
+    take::effects(app, context);
 }

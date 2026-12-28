@@ -27,13 +27,17 @@ pub(super) const ROW_PAD_STEP: SpacingStep = SpacingStep::Lg;
 /// 标题列至少留这么宽，放不下的列让出来。
 const TITLE_MIN: f32 = 96.0;
 
-/// 列表的一列，就是能按它排的字段。标题列始终在，不在这里。
+/// 列表的一列，用排序的字段来说。标题列始终在，不在这里；没有自己一列的字段不会出现。
 pub(super) type Column = SortField;
 
 /// 列宽。
 fn width(column: &Column) -> f32 {
     match column {
-        SortField::Name => 0.0,
+        SortField::Name
+        | SortField::AddedAt
+        | SortField::Rating
+        | SortField::Path
+        | SortField::Random => 0.0,
         SortField::Metadata(_) => 96.0,
         SortField::Extension => 44.0,
         SortField::SizeBytes => 64.0,
@@ -91,7 +95,7 @@ pub(super) struct HeaderLook {
     pub shown: bool,
     pub columns: Arc<[Column]>,
     sort: FileSort,
-    /// 分类视图、智能文件夹有自己的顺序，列头只写名字，不能点。
+    /// 分类视图有自己的顺序，列头只写名字，不能点。
     sortable: bool,
 }
 
@@ -105,11 +109,8 @@ impl HeaderLook {
         Self {
             shown,
             columns,
-            sort: model
-                .library_views
-                .sorting()
-                .map_or_else(|| model.files.sort.clone(), |(sort, _)| sort),
-            sortable: model.library_views.sorting().map_or_else(
+            sort: super::toolbar::sort(model),
+            sortable: model.view_sorting().map_or_else(
                 || model.files.can_sort(ctx),
                 |(_, fields)| !fields.is_empty(),
             ),
