@@ -517,9 +517,7 @@ fn local_summary() -> RepositorySummary {
 /// 已登录的网易云仓库，缓存放在本地目录。
 fn netease_summary() -> RepositorySummary {
     RepositorySummary {
-        synced: false,
         repo_id: NETEASE_REPO_ID.into(),
-        name: "Netease Cloud Music Source 10086".into(),
         path: "netease-cloud-music://account/10086".into(),
         backend: RepositoryBackendSummary {
             plugin_id: NETEASE.into(),
@@ -527,7 +525,6 @@ fn netease_summary() -> RepositorySummary {
             name: "Netease Cloud Music Source".into(),
             capabilities: vec!["read".into(), "list".into()],
         },
-        status: "ready".into(),
         asset_count: 0,
         updated_at: NOW.into(),
         local_cache: Some(RepositoryLocalCacheStatus {
@@ -535,12 +532,12 @@ fn netease_summary() -> RepositorySummary {
             path: Some("D:/MomoCache/netease-10086".into()),
             status: "ready".into(),
         }),
-        library: None,
         authentication: Some(RepositoryAuthenticationStatus {
             required: true,
             logged_in: true,
             login_expired: false,
         }),
+        ..summary("Netease Cloud Music Source 10086", "ready")
     }
 }
 
