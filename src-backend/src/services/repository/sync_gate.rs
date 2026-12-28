@@ -4,15 +4,25 @@
 //!   等它做完拿同一个结果。
 //! - 正在跑的那次失败或被取消了，等着的接过来自己跑。
 //! - 监听报来的变化不等，先攒着，跑完再处理（`services/runtime/watcher.rs`）。
+//! - 做完了还有搬家留着没写的（[`HeldMoves`]），记在这里：过一会儿自己再整库同步，最多 [`FOLLOW_UPS`] 次；又有
+//!   变化报来时，也先整库同步再处理那些变化。
 //! - 在别的写操作里面顺带做的同步（新建、导入、文件操作以后）已经拿着写锁，等不得，不经过这里；
 //!   正在分段跑的那次这时写不进去，之后每一段写以前都重新核对，见 `sync_run.rs`。
 
 use std::sync::{Condvar, MutexGuard, PoisonError};
 
+use std::time::Instant;
+
 use super::*;
 
 /// 等别人跑完时隔多久看一次自己有没有被取消。
 const WAIT_STEP: Duration = Duration::from_millis(50);
+
+/// 搬家留着没写的，没有新的变化时最多自己再同步几次。
+const FOLLOW_UPS: u32 = 3;
+
+/// 第一次隔多久，之后每次加倍。
+const FOLLOW_UP_AFTER: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(crate) struct SyncGate {
@@ -26,6 +36,16 @@ struct Slots {
     running: BTreeMap<String, Running>,
     /// 每个资源库最近跑完的一次。没做完的没有结果。
     last: BTreeMap<String, (u64, Option<SyncResult>)>,
+    /// 最近一次整库同步留着没写的搬家。
+    owed: BTreeMap<String, Owed>,
+}
+
+/// 等着再整库同步一次的。
+struct Owed {
+    held: HeldMoves,
+    /// 已经为它同步过几次。
+    tries: u32,
+    due: Instant,
 }
 
 struct Running {
@@ -75,6 +95,68 @@ impl SyncGate {
             repo_id: repo_id.to_string(),
             result: None,
         })
+    }
+
+    /// 一次整库同步留下的搬家，没有的就是都写完了。
+    pub(super) fn note_held(&self, repo_id: &str, held: HeldMoves) {
+        let mut slots = self.slots();
+        if held.is_empty() {
+            slots.owed.remove(repo_id);
+            return;
+        }
+        let tries = slots.owed.get(repo_id).map_or(0, |owed| owed.tries);
+        let due = Instant::now() + FOLLOW_UP_AFTER * 2u32.pow(tries.min(FOLLOW_UPS));
+        slots
+            .owed
+            .insert(repo_id.to_string(), Owed { held, tries, due });
+    }
+
+    /// 时候到了、次数还没用完的。
+    pub(super) fn follow_ups_due(&self) -> Vec<String> {
+        let now = Instant::now();
+        let slots = self.slots();
+        let due = slots.owed.iter();
+        let due = due.filter(|(_, owed)| owed.tries < FOLLOW_UPS && owed.due <= now);
+        due.map(|(repo_id, _)| repo_id.clone()).collect()
+    }
+
+    /// 要为留着的搬家同步了，先记一次。同步失败的也算，免得一直重来。
+    pub(super) fn begin_follow_up(&self, repo_id: &str) -> bool {
+        let mut slots = self.slots();
+        let Some(owed) = slots.owed.get_mut(repo_id) else {
+            return false;
+        };
+        owed.tries = owed.tries.saturating_add(1);
+        owed.due = Instant::now() + FOLLOW_UP_AFTER * 2u32.pow(owed.tries.min(FOLLOW_UPS));
+        true
+    }
+
+    /// 去掉碰着留着的搬家的那些。
+    pub(super) fn leave_held(
+        &self,
+        repo_id: &str,
+        paths: &std::collections::BTreeSet<String>,
+    ) -> std::collections::BTreeSet<String> {
+        let slots = self.slots();
+        let Some(owed) = slots.owed.get(repo_id) else {
+            return paths.clone();
+        };
+        let left = paths.iter().filter(|path| !owed.held.touches(path));
+        let left = left.cloned().collect::<std::collections::BTreeSet<_>>();
+        if left.len() < paths.len() {
+            crate::app_log!(
+                "info",
+                "repository.sync",
+                "changesLeftForMoves",
+                "有搬家还留着没写，碰着它们的变化先不处理，交给下一次整库同步。",
+                serde_json::json!({
+                    "repoId": repo_id,
+                    "left": paths.len() - left.len(),
+                    "moves": owed.held.summary(),
+                })
+            );
+        }
+        left
     }
 
     /// 占下，或者等正在跑的那次。等的时候可以取消。
@@ -197,5 +279,40 @@ mod tests {
                 assert!(waiting.join().expect("own"));
             });
         }
+    }
+
+    /// 留着的搬家隔一会儿才再同步，用完次数就不再自己来；写完了就清掉。
+    #[test]
+    fn held_moves_are_followed_up_a_few_times() {
+        let gate = SyncGate::default();
+        let ready = |gate: &SyncGate| {
+            if let Some(owed) = gate.slots().owed.get_mut("库") {
+                owed.due = Instant::now();
+            }
+        };
+        assert!(!gate.begin_follow_up("库"));
+        gate.note_held("库", HeldMoves::of_file("旧/a.png", "新/a.png"));
+        assert!(gate.follow_ups_due().is_empty(), "还没到时候");
+        let mut tries = 0;
+        loop {
+            ready(&gate);
+            if gate.follow_ups_due().is_empty() {
+                break;
+            }
+            assert!(gate.begin_follow_up("库"));
+            assert!(gate.follow_ups_due().is_empty(), "同步失败的也要等");
+            gate.note_held("库", HeldMoves::of_file("旧/a.png", "新/a.png"));
+            tries += 1;
+        }
+        assert_eq!(tries, FOLLOW_UPS);
+        // 次数用完了，有新的变化报来时仍先整库同步，碰着的也仍不写。
+        assert!(gate.begin_follow_up("库"));
+        let paths = ["新", "新/a.png", "旧/a.png", "新的.png"];
+        let paths = paths.iter().map(|path| path.to_string()).collect();
+        let left = gate.leave_held("库", &paths);
+        assert_eq!(left.into_iter().collect::<Vec<_>>(), ["新的.png"]);
+        gate.note_held("库", HeldMoves::default());
+        assert!(!gate.begin_follow_up("库"));
+        assert_eq!(gate.leave_held("库", &paths), paths);
     }
 }

@@ -103,7 +103,7 @@ pub(super) fn sync_repository_changed_paths(
     }
     drop(paths);
     let settled = |path: &str| settled.contains_key(path);
-    run.write_changed(&mut files, &known, &Adopted::moved(moved), &settled)
+    run.write_changed(&mut files, &known, &moved, &HeldMoves::default(), &settled)
         .map_err(sync_sql_error)?;
 
     let now = now_rfc3339();

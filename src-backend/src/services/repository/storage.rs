@@ -201,7 +201,14 @@ impl RepositoryState {
         }
         // `.momo` 被删或被读链路部分重建后，这里补一次同步，确保首次打开就能看到内容。
         let tx = connection.transaction().map_err(db_error)?;
-        sync_repository_files(&self.root, repo, &Within(&tx), &NeverCancelled, &|| false)?;
+        sync_repository_files(
+            &self.root,
+            repo,
+            &Within(&tx),
+            &NeverCancelled,
+            &|| false,
+            &mut HeldMoves::default(),
+        )?;
         tx.commit().map_err(db_error)?;
         // 元数据文件是「已经重建过」的标记，同步成功后才写；同步失败时下次打开还会重建。
         if condition.metadata_missing {

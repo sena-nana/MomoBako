@@ -155,13 +155,15 @@ impl dyn SyncStore + '_ {
     }
 }
 
-/// 整库同步。`wanted_again` 在扫完一遍以后问：又有人要同步的话再来一遍。
+/// 整库同步。`wanted_again` 在扫完一遍以后问：又有人要同步的话再来一遍。`held` 交回最后一遍还留着没写的搬家，
+/// 同步失败了也交回。
 pub(super) fn sync_repository_files(
     service_root: &Path,
     repo: &RepositoryRecord,
     store: &dyn SyncStore,
     cancellation: &dyn CancellationCheck,
     wanted_again: &dyn Fn() -> bool,
+    held: &mut HeldMoves,
 ) -> Result<SyncResult, String> {
     let mirror_keys = source_metadata_mirror_keys(service_root, &repo.backend_record.plugin_id);
     let run = SyncRun::new(
@@ -177,7 +179,7 @@ pub(super) fn sync_repository_files(
         rounds += 1;
         run.contested.set(0);
         run.listing_failed.set(false);
-        let samples = match run.round() {
+        let samples = match run.round(held) {
             Ok(samples) => samples,
             Err(error) if run.listing_failed.get() && rounds < MAX_ROUNDS => {
                 crate::app_log!(
@@ -244,22 +246,6 @@ pub(super) struct SyncRun<'a> {
     /// 这一遍里碰上别人同时在改、先留着的。
     contested: Cell<usize>,
     total: RefCell<SyncResult>,
-}
-
-/// 认过搬家以后的文件。
-#[derive(Default)]
-pub(super) struct Adopted {
-    /// 刚认出搬了家的，现在的路径。
-    moved: HashSet<String>,
-    /// 认出来了、但是有人同时在改没有写的。
-    held: HeldMoves,
-}
-
-impl Adopted {
-    pub(super) fn moved(moved: HashSet<String>) -> Self {
-        let held = HeldMoves::default();
-        Self { moved, held }
-    }
 }
 
 /// 一批里准备好了要写的一个文件。
@@ -361,7 +347,7 @@ impl<'a> SyncRun<'a> {
     }
 
     /// 扫一遍，写进去。返回日志里举例用的几条路径。
-    fn round(&self) -> Result<Vec<String>, String> {
+    fn round(&self, held: &mut HeldMoves) -> Result<Vec<String>, String> {
         let repo_id = &self.repo.library;
         self.cancellation.checkpoint()?;
         self.store
@@ -420,23 +406,23 @@ impl<'a> SyncRun<'a> {
         self.cancellation.checkpoint()?;
 
         self.note_disturbed(&files, &known)?;
-        let adopted = self.adopt(&mut files, &mut known)?;
+        let moved = self.adopt(&mut files, &mut known, held)?;
+        let held = &*held;
         // 增减都记好了、文件也都在磁盘上了才读记号，后面问插件时看得见旁边现在的样子。
         known.reask = self
             .store
             .reading(|tx| load_noted_folders(tx, repo_id).map_err(db_error))?;
         // 整个文件夹搬了家的，文件夹记录刚才跟着改过。
-        let folders = if adopted.moved.is_empty() {
+        let folders = if moved.is_empty() {
             folders
         } else {
             self.store
                 .reading(|tx| load_directory_records(tx, repo_id).map_err(db_error))?
         };
-        self.write_changed(&mut files, &known, &adopted, &|_| false)?;
-        self.mark_missing(&known, &Scanned::new(&files), &adopted.held)?;
+        self.write_changed(&mut files, &known, &moved, held, &|_| false)?;
+        self.mark_missing(&known, &Scanned::new(&files), held)?;
         let folders = (&folders[..], &directories[..]);
-        let (asked, held) = (&known.reask, &adopted.held);
-        self.finish_round(&files, folders, asked, held, &source, source_state)?;
+        self.finish_round(&files, folders, &known.reask, held, &source, source_state)?;
         self.finish(files.len());
         Ok(sync_file_sample_paths(&files))
     }
@@ -457,9 +443,16 @@ impl<'a> SyncRun<'a> {
     /// 要比内容的先在外面把哈希算好，占着写锁时不读文件。写以前再核对一遍：旧位置上又有了文件、新位置上的
     /// 没了、记录换过的，整组留到下一遍（[`HeldMoves`]），文件夹只搬一半就认不出来了。只是贴了标签、改了
     /// 评分的照搬，这些跟着素材编号走。
-    fn adopt(&self, files: &mut [DiscoveredFile], known: &mut Known) -> Result<Adopted, String> {
+    /// 返回刚写好的，现在的路径。
+    fn adopt(
+        &self,
+        files: &mut [DiscoveredFile],
+        known: &mut Known,
+        held: &mut HeldMoves,
+    ) -> Result<HashSet<String>, String> {
+        *held = HeldMoves::default();
         hash_arrivals(files, &known.existing, self.cancellation)?;
-        let mut adopted = Adopted::default();
+        let mut adopted = HashSet::new();
         if !may_have_moved(files, &known.existing) {
             return Ok(adopted);
         }
@@ -491,7 +484,7 @@ impl<'a> SyncRun<'a> {
                 let moved = !is_gone(file) && self.disk.lost(source, &found);
                 if !moved || !same(source)? || !fresh(&file.relative_path)? {
                     self.contest();
-                    adopted.held.hold(group);
+                    held.hold(group);
                     return Ok(());
                 }
             }
@@ -500,35 +493,36 @@ impl<'a> SyncRun<'a> {
                 carry_moved(tx, self.repo, group, &paths, trashed, &mut known.existing)?
             };
             self.total.borrow_mut().changed = true;
-            adopted.moved.extend(moved);
+            adopted.extend(moved);
             Ok(())
         })?;
-        if !adopted.held.is_empty() {
+        if !held.is_empty() {
             self.log(
                 "movesHeld",
                 "认出了搬家，但是有人同时在改，先留着。",
-                serde_json::json!({ "held": adopted.held }),
+                held.summary(),
             );
         }
         Ok(adopted)
     }
 
-    /// 逐个比，把和库里不一样的分批写进去。`adopted` 是认过搬家的结果；`settled` 说一个文件和别的内容一样时
+    /// 逐个比，把和库里不一样的分批写进去。`moved` 是刚认出搬了家的，现在的路径，`held` 里的不写；`settled` 说一个文件和别的内容一样时
     /// 不用再记下来问要不要合成硬链接。
     pub(super) fn write_changed(
         &self,
         files: &mut [DiscoveredFile],
         known: &Known,
-        adopted: &Adopted,
+        moved: &HashSet<String>,
+        held: &HeldMoves,
         settled: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         let sources = DefaultSources::load(self.service_root);
         let waiting = files
             .iter()
             .enumerate()
-            .filter(|(_, file)| !adopted.held.arrives_at(&file.relative_path))
+            .filter(|(_, file)| !held.arrives_at(&file.relative_path))
             .filter_map(|(index, file)| {
-                let moved = adopted.moved.contains(&file.relative_path);
+                let moved = moved.contains(&file.relative_path);
                 match known.need(file, moved, &sources) {
                     Need::Nothing => None,
                     Need::Ask(settled) => Some((index, Some(settled))),

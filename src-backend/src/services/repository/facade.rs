@@ -540,12 +540,29 @@ impl RepositoryState {
         management::sync_repository_in_steps(self, request, locked, cancellation)
     }
 
+    /// 监听报来的变化。碰着等着搬的文件夹的不写，交给整库同步：现在写了，那边就认不出是搬家了。
     pub(crate) fn sync_repository_changed_paths(
         &self,
         repo_id: &str,
         changed_paths: &std::collections::BTreeSet<String>,
     ) -> Result<SyncResult, String> {
+        let changed_paths = &self.sync_gate.leave_held(repo_id, changed_paths);
         management::sync_repository_changed_paths(self, repo_id, changed_paths, &HashMap::new())
+    }
+
+    /// 有搬家留着没写的，到时候该再整库同步一次的资源库。
+    pub(crate) fn held_moves_due(&self) -> Vec<String> {
+        self.sync_gate.follow_ups_due()
+    }
+
+    /// 为留着没写的搬家再整库同步一次，没有留着的返回 `None`。要在处理监听报来的变化以前做。
+    pub(crate) fn sync_held_moves(
+        &self,
+        repo_id: &str,
+        pass: &SyncPass<'_>,
+        locked: Locked<'_>,
+    ) -> Option<Result<SyncResult, String>> {
+        management::sync_held_moves(self, repo_id, pass, locked)
     }
 
     /// 刚收进来的这些，重复不重复已经问过了，见 [`gather`]。

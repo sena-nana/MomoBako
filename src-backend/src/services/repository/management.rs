@@ -586,6 +586,31 @@ pub(super) fn sync_repository_in_steps(
     Ok(result)
 }
 
+/// 上次同步留着没写的搬家，现在再整库同步一次。没有留着的返回 `None`。`pass` 是调用方占着的那一次。
+pub(super) fn sync_held_moves(
+    state: &RepositoryState,
+    repo_id: &str,
+    pass: &SyncPass<'_>,
+    locked: Locked<'_>,
+) -> Option<Result<SyncResult, String>> {
+    if !state.sync_gate.begin_follow_up(repo_id) {
+        return None;
+    }
+    log_sync_start(repo_id);
+    let again = || pass.wanted_again();
+    let result = sync_whole_repository(state, repo_id, Some(locked), &NeverCancelled, &again);
+    match &result {
+        Ok(result) => log_sync_success(result),
+        Err(error) => log_repository_management(
+            "warn",
+            "heldMovesSyncFailed",
+            "为留着的搬家再同步一次时失败。",
+            serde_json::json!({ "repoId": repo_id, "error": error }),
+        ),
+    }
+    Some(result)
+}
+
 fn log_sync_start(repo_id: &str) {
     log_repository_management(
         "info",
@@ -642,7 +667,17 @@ fn sync_whole_repository(
     // 缺了数据库的先在这里建好，后面每一段只管打开。
     drop(state.open_repository_connection(&repo)?);
     let store = InSteps::new(state, &repo.library, locked);
-    let result = sync_repository_files(&state.root, &repo, &store, cancellation, wanted_again)?;
+    let mut held = HeldMoves::default();
+    let result = sync_repository_files(
+        &state.root,
+        &repo,
+        &store,
+        cancellation,
+        wanted_again,
+        &mut held,
+    );
+    state.sync_gate.note_held(repo_id, held);
+    let result = result?;
     let mut remember = || {
         let registry = open_registry_connection(&state.registry_path)?;
         remember_library(&state.root, &registry, &repo).map(|_| ())

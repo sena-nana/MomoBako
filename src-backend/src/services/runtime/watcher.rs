@@ -260,12 +260,38 @@ fn run_structure_refresh_worker(
             })
             .collect::<Vec<_>>();
 
-        for (repo_id, reason, paths) in ready {
+        let owed = repository_state.held_moves_due().into_iter();
+        let owed = owed.filter(|repo_id| !pending.contains_key(repo_id));
+        let ready = owed
+            .map(|repo_id| (repo_id, None))
+            .chain(
+                ready
+                    .into_iter()
+                    .map(|(repo_id, reason, paths)| (repo_id, Some((reason, paths)))),
+            )
+            .collect::<Vec<_>>();
+        for (repo_id, changes) in ready {
             // 整库同步在跑就先攒着，跑完再处理，两边不同时写。
-            let Some(_pass) = repository_state.enter_changed_paths(&repo_id) else {
+            let Some(pass) = repository_state.enter_changed_paths(&repo_id) else {
                 continue;
             };
             pending.remove(&repo_id);
+            // 上次整库同步留着没写的搬家先了结：变化先写进去的话，新文件夹有了编号，就认不出是搬来的了。
+            let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
+                let _guard = write_lock
+                    .lock()
+                    .map_err(|_| "runtime write lock poisoned".to_string())?;
+                work()
+            };
+            let settled = repository_state.sync_held_moves(&repo_id, &pass, &locked);
+            let Some((reason, paths)) = changes else {
+                if let Some(Ok(result)) = settled {
+                    if result.changed {
+                        announce(&repository_state, repo_id, "watcher".to_string());
+                    }
+                }
+                continue;
+            };
             let Ok(_guard) = write_lock.lock() else {
                 log_watcher_error(
                     "writeLockFailed",
@@ -283,17 +309,6 @@ fn run_structure_refresh_worker(
                 );
             }
             let sync_result = repository_state.sync_repository_changed_paths(&repo_id, &paths);
-            let indexed_at = match repository_state.repository_structure_indexed_at(&repo_id) {
-                Ok(value) => value,
-                Err(error) => {
-                    log_watcher_error(
-                        "indexedAtReadFailed",
-                        "读取资源库结构索引时间失败。",
-                        serde_json::json!({ "repoId": repo_id, "error": error }),
-                    );
-                    None
-                }
-            };
             if let Err(error) =
                 repository_state.set_repository_structure_refreshing(&repo_id, false)
             {
@@ -320,13 +335,7 @@ fn run_structure_refresh_worker(
                             "deletedAssets": result.deleted_assets,
                         })
                     );
-                    repository_state.emit_repository_structure_updated(
-                        RepositoryStructureUpdatedEvent {
-                            repo_id,
-                            reason,
-                            indexed_at,
-                        },
-                    );
+                    announce(&repository_state, repo_id, reason);
                 }
                 Err(error) => {
                     log_watcher_error(
@@ -343,6 +352,25 @@ fn run_structure_refresh_worker(
             }
         }
     }
+}
+
+/// 告诉界面这个资源库的内容变了。
+fn announce(repository_state: &RepositoryState, repo_id: String, reason: String) {
+    let indexed_at = repository_state
+        .repository_structure_indexed_at(&repo_id)
+        .unwrap_or_else(|error| {
+            log_watcher_error(
+                "indexedAtReadFailed",
+                "读取资源库结构索引时间失败。",
+                serde_json::json!({ "repoId": repo_id, "error": error }),
+            );
+            None
+        });
+    repository_state.emit_repository_structure_updated(RepositoryStructureUpdatedEvent {
+        repo_id,
+        reason,
+        indexed_at,
+    });
 }
 
 fn normalize_path(path: &Path) -> String {

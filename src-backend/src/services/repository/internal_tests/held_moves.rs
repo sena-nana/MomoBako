@@ -77,6 +77,14 @@ fn deleted(library: &Library) -> i64 {
 
 /// 整库同步，每次拿写锁以前先做一件事，参数是第几次。
 fn sync_while(library: &Library, meddle: impl Fn(usize)) -> SyncResult {
+    sync_state_while(&library.state, library, meddle)
+}
+
+fn sync_state_while(
+    state: &RepositoryState,
+    library: &Library,
+    meddle: impl Fn(usize),
+) -> SyncResult {
     let step = Cell::new(0);
     let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
         step.set(step.get() + 1);
@@ -86,10 +94,26 @@ fn sync_while(library: &Library, meddle: impl Fn(usize)) -> SyncResult {
     let request = SyncRequest {
         repo_id: library.repo_id.clone(),
     };
-    library
-        .state
+    state
         .sync_repository_in_steps(request, &locked, &NeverCancelled)
         .expect("sync")
+}
+
+/// 三遍都在写搬家时拿走一个再放回来，整组一直留着。每遍三段：收拾断掉的操作、写搬家、收尾。
+fn sync_held(state: &RepositoryState, library: &Library) -> SyncResult {
+    let away = library.folder.with_file_name("away.png");
+    let moved = library.folder.join("新/甲.png");
+    let held = Cell::new(0);
+    let result = sync_state_while(state, library, |step| match step % 3 {
+        WRITING_MOVES => {
+            fs::rename(&moved, &away).expect("away");
+            held.set(held.get() + 1);
+        }
+        0 => fs::rename(&away, &moved).expect("back"),
+        _ => {}
+    });
+    assert_eq!(held.get(), 3);
+    result
 }
 
 /// 第二次拿写锁正是写搬家的那一段：第一次是收拾断掉的操作，整个搬走的文件夹没有旁边要记。
@@ -161,21 +185,7 @@ fn a_folder_held_in_every_round_waits_for_the_next_sync() {
     let forget = "UPDATE repositories SET first_synced_at = NULL";
     connection.execute(forget, []).expect("forget");
     library.rename("旧", "新");
-    let away = library.folder.with_file_name("away.png");
-    let moved = library.folder.join("新/甲.png");
-    let held = Cell::new(0);
-    let result = sync_while(&library, |step| {
-        // 每遍两段：收拾断掉的操作、写搬家，再一段收尾。写搬家时有一个不在，别的时候都在。
-        match step % 3 {
-            WRITING_MOVES => {
-                fs::rename(&moved, &away).expect("away");
-                held.set(held.get() + 1);
-            }
-            0 => fs::rename(&away, &moved).expect("back"),
-            _ => {}
-        }
-    });
-    assert_eq!(held.get(), 3);
+    let result = sync_held(&library.state, &library);
     assert_eq!((result.created_assets, result.deleted_assets), (0, 0));
     assert_eq!(NAMES.map(|name| library.asset(&format!("旧/{name}"))), ids);
     assert_eq!(["旧", "旧/里"].map(|path| library.folder_id(path)), folders);
@@ -222,4 +232,79 @@ fn a_file_copied_back_is_not_moved() {
     assert!(copy.is_some() && copy != id);
     assert_eq!(deleted(&library), 0);
     library.finish();
+}
+
+/// 三遍都留着以后监听才报来搬家：碰着它们的先不写，别的照收；下一次整库同步还认得出来。
+#[test]
+fn changes_reported_for_a_held_move_are_left_alone() {
+    let library = library("held-reported");
+    let ids = NAMES.map(|name| library.asset(&format!("旧/{name}")));
+    let folder = library.folder_id("旧");
+    library.rename("旧", "层/新");
+    let moved = library.folder.join("层/新/甲.png");
+    let away = library.folder.with_file_name("away.png");
+    // 外面多一层新文件夹，来的路径可能只写到那一层。
+    sync_while(&library, |step| match step % 3 {
+        WRITING_MOVES => fs::rename(&moved, &away).expect("away"),
+        0 => fs::rename(&away, &moved).expect("back"),
+        _ => {}
+    });
+    fs::write(library.folder.join("别的.png"), body(9)).expect("other");
+    library.sync_paths(&["旧", "层", "层/新", "层/新/小.txt", "别的.png"]);
+    assert!(library.asset("别的.png").is_some());
+    assert_eq!(NAMES.map(|name| library.asset(&format!("旧/{name}"))), ids);
+    assert_eq!(library.folder_id("层/新"), None);
+
+    library.sync();
+    assert_eq!(
+        NAMES.map(|name| library.asset(&format!("层/新/{name}"))),
+        ids
+    );
+    assert_eq!(library.folder_id("层/新"), folder);
+    // 都写完了，之后的变化照常处理。
+    fs::remove_file(library.folder.join("层/新/小.txt")).expect("remove");
+    library.sync_paths(&["层/新/小.txt"]);
+    assert_eq!(library.asset("层/新/小.txt"), None);
+    library.finish();
+}
+
+/// 后台线程自己接着做整库同步：有没有新报来的变化都一样，标签和编号都跟过去。
+#[test]
+fn the_worker_finishes_held_moves_by_itself() {
+    use crate::services::runtime::start_structure_refresh_worker;
+    use std::time::Instant;
+
+    for reported in [false, true] {
+        let library = library("held-worker");
+        let ids = NAMES.map(|name| library.asset(&format!("旧/{name}")));
+        let folders = ["旧", "旧/里"].map(|path| library.folder_id(path));
+        library.rename("旧", "新");
+        let state = Arc::new(RepositoryState::from_root(library.state.root.clone()));
+        sync_held(&state, &library);
+        let worker = start_structure_refresh_worker(state.clone(), Arc::default(), Arc::default());
+        let worker = worker.expect("worker");
+        if reported {
+            let request = RepositoryStructureRefreshRequest {
+                repo_id: library.repo_id.clone(),
+                reason: "watcher".into(),
+                paths: changed_paths(&["旧", "新", "新/小.txt", "新/里"]),
+            };
+            worker.send(request).expect("send");
+        }
+        let started = Instant::now();
+        while library.folder_id("新").is_none() && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // 占得到就是都处理完了。
+        while state.enter_changed_paths(&library.repo_id).is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(NAMES.map(|name| library.asset(&format!("新/{name}"))), ids);
+        assert_eq!(["新", "新/里"].map(|path| library.folder_id(path)), folders);
+        assert_eq!(tags(&library, "新/小.txt"), ["原来的"]);
+        assert_eq!(deleted(&library), 0);
+        assert!(state.held_moves_due().is_empty());
+        drop(worker);
+        library.finish();
+    }
 }

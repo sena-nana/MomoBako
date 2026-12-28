@@ -91,23 +91,71 @@ pub(super) struct MoveGroup<'a> {
 
 /// 认出来了、这一遍先不写的搬家。旧的不标不见，新的不当成新来的，两边的文件夹记录和编号也都不动：改了哪一样，
 /// 下一遍就认不出是整个搬走的了。
-#[derive(Default, Serialize)]
+#[derive(Default)]
 pub(super) struct HeldMoves {
     sources: HashSet<String>,
     targets: HashSet<String>,
     /// 旧的和新的文件夹，里面的都算。
     folders: HashSet<String>,
+    /// 上面这些各自在哪些文件夹里，一直到最外层。
+    above: HashSet<String>,
+    /// 日志里写的：搬走的文件夹，和前几个文件。
+    moved_folders: Vec<(String, String)>,
+    samples: Vec<[String; 2]>,
 }
+
+/// 日志里最多举几个搬家的文件。
+const LOGGED_MOVES: usize = 12;
 
 impl HeldMoves {
     pub(super) fn hold(&mut self, group: &MoveGroup<'_>) {
         for (source, file) in &group.files {
             self.sources.insert(source.clone());
             self.targets.insert(file.relative_path.clone());
+            self.note_above([source, &file.relative_path]);
+            if self.samples.len() < LOGGED_MOVES {
+                let sample = [source.clone(), file.relative_path.clone()];
+                self.samples.push(sample);
+            }
         }
         for (source, target) in &group.folders {
             self.folders.extend([source.clone(), target.clone()]);
+            self.note_above([source, target]);
+            self.moved_folders.push((source.clone(), target.clone()));
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn of_file(source: &str, target: &str) -> Self {
+        let mut held = Self::default();
+        held.sources.insert(source.to_string());
+        held.targets.insert(target.to_string());
+        held.note_above([source, target]);
+        held
+    }
+
+    fn note_above(&mut self, paths: [&str; 2]) {
+        for path in paths {
+            let above = Path::new(path).ancestors().skip(1);
+            let above = above
+                .filter_map(Path::to_str)
+                .filter(|path| !path.is_empty());
+            self.above.extend(above.map(str::to_string));
+        }
+    }
+
+    /// 写进日志的样子：多少个、哪些文件夹、前几个文件。
+    pub(super) fn summary(&self) -> serde_json::Value {
+        serde_json::json!({
+            "files": self.sources.len(),
+            "folders": self.moved_folders,
+            "samples": self.samples,
+        })
+    }
+
+    /// 监听报来的这条路径是不是碰着了等着搬的：就是它们、在它们里面，或者是装着它们的文件夹。
+    pub(super) fn touches(&self, path: &str) -> bool {
+        self.leaves(path) || self.arrives_at(path) || self.above.contains(path)
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -256,7 +304,7 @@ pub(super) fn carry_moved(
             "repoId": repo_id.repo_id(),
             "files": group.files.len(),
             "folders": group.folders,
-            "samples": group.files.iter().take(12)
+            "samples": group.files.iter().take(LOGGED_MOVES)
                 .map(|(source, file)| [source.as_str(), file.relative_path.as_str()])
                 .collect::<Vec<_>>(),
         })
