@@ -34,7 +34,7 @@ const FIRST_WRITE_SLICE: Duration = Duration::from_secs(1);
 const LIST_AGAIN_AFTER: Duration = Duration::from_millis(200);
 
 /// 有人同时在改时最多扫几遍，再剩下的交给监听和下一次同步。
-const MAX_ROUNDS: usize = 3;
+pub(super) const MAX_ROUNDS: usize = 3;
 
 /// 两段写入之间至少让出这么久。等写锁的每 10 毫秒看一次，短了插不进来。
 const LET_OTHERS_IN: Duration = Duration::from_millis(12);
@@ -337,12 +337,12 @@ impl<'a> SyncRun<'a> {
     }
 
     /// 问来源要文件。本机的资源库还在、来源却报错的，多半是列到一半有人删了或移走了什么，记下来好再扫一遍；
-    /// 宿主自己拒绝的（没有权限、进程坏了）再问也一样。
+    /// 宿主自己拒绝的（没有权限、进程坏了）再问也一样。分批的列表途中丢了的，什么来源都从头再列。
     fn listing<T>(&self, answer: Result<T, String>) -> Result<T, String> {
         answer.inspect_err(|error| {
             let moving =
                 self.disk.is_there() && !crate::services::plugin_error::is_host_error(error);
-            self.listing_failed.set(moving);
+            self.listing_failed.set(moving || is_page_lost(error));
         })
     }
 
@@ -381,6 +381,7 @@ impl<'a> SyncRun<'a> {
             self.service_root,
             self.repo,
             &self.repo_root,
+            self.cancellation,
         ))?;
         self.cancellation.checkpoint()?;
         self.log(
@@ -395,6 +396,7 @@ impl<'a> SyncRun<'a> {
             self.service_root,
             self.repo,
             &self.repo_root,
+            self.cancellation,
         ))?;
         self.cancellation.checkpoint()?;
         let directories = build_directory_records_from_tree(&self.repo_root, &tree, &files)?;
@@ -402,6 +404,7 @@ impl<'a> SyncRun<'a> {
             self.service_root,
             self.repo,
             &self.repo_root,
+            self.cancellation,
         ))?;
         self.cancellation.checkpoint()?;
 

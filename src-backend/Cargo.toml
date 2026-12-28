@@ -32,6 +32,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 mutsuki-runtime-contracts = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
 mutsuki-plugin-api = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
 mutsuki-plugin-host = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
+mutsuki-runtime-wire = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 toml = "0.8"
 
@@ -44,4 +45,3 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [build-dependencies]
 
 [dev-dependencies]
-mutsuki-runtime-wire = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }

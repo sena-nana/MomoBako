@@ -325,3 +325,52 @@ fn a_folder_noted_again_while_asking_stays_noted() {
     drop(connection);
     library.finish();
 }
+
+/// 分批的列表途中丢了：什么来源都从头再列，算在三遍里；收齐以前什么都不标。
+#[test]
+fn a_listing_lost_halfway_starts_over() {
+    let files = [("甲/a.png", body(1)), ("甲/b.png", body(2))];
+    let library = Library::new("on-disk-page-lost", &files);
+    fs::write(library.folder.join("新的.png"), body(3)).expect("new");
+    let from = library.folder.clone();
+    let aside = library.folder.with_file_name("on-disk-page-lost-aside");
+    let asked = Rc::new(Cell::new(0));
+    let (count, lost) = (asked.clone(), Rc::new(Cell::new(2)));
+    let losing = lost.clone();
+    let mut second = Vec::new();
+    relist(move |called, mut answer| {
+        if called != "filesystem.listFiles" {
+            return Ok(answer);
+        }
+        count.set(count.get() + 1);
+        if second.is_empty() {
+            second = answer.as_array_mut().expect("list").split_off(1);
+            return Ok(json!({ "entries": answer, "nextCursor": "后面的" }));
+        }
+        let rest = std::mem::take(&mut second);
+        if losing.get() == 0 {
+            return Ok(json!({ "entries": rest }));
+        }
+        losing.set(losing.get() - 1);
+        // 根目录看起来不在，就和没有本机文件夹的来源一样，别的错不会重扫。
+        fs::rename(&from, &aside).expect("away");
+        let (from, aside) = (from.clone(), aside.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            fs::rename(&aside, &from).expect("back");
+        });
+        Err("momobako.page_lost：分批的列表已经不在了".to_string())
+    });
+    let result = sync(&library).expect("第三遍收齐");
+    assert_eq!((asked.replace(0), result.deleted_assets), (6, 0));
+    assert_eq!(active(&library), 3);
+
+    lost.set(3);
+    let error = sync(&library).unwrap_err();
+    relist_nothing();
+    assert!(error.starts_with("momobako.page_lost"), "{error}");
+    assert_eq!(asked.get(), 6);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(active(&library), 3, "没收齐的不拿来标丢失");
+    library.finish();
+}

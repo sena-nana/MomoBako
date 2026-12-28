@@ -16,8 +16,13 @@ pub(in super::super) fn list_backend_files(
     service_root: &Path,
     repo: &RepositoryRecord,
     repo_root: &Path,
+    cancellation: &dyn CancellationCheck,
 ) -> Result<Vec<DiscoveredFile>, String> {
-    backend_adapter(service_root, repo).list_files(repo_root, &repo.backend_record.config)
+    backend_adapter(service_root, repo).list_files(
+        repo_root,
+        &repo.backend_record.config,
+        cancellation,
+    )
 }
 
 pub(in super::super) fn list_backend_directory_entries(
@@ -37,8 +42,22 @@ pub(in super::super) fn list_backend_tree(
     service_root: &Path,
     repo: &RepositoryRecord,
     repo_root: &Path,
+    cancellation: &dyn CancellationCheck,
 ) -> Result<Vec<FileTreeNode>, String> {
-    backend_adapter(service_root, repo).list_tree(repo_root, &repo.backend_record.config)
+    backend_adapter(service_root, repo).list_tree(
+        repo_root,
+        &repo.backend_record.config,
+        cancellation,
+    )
+}
+
+/// 打开资源库时现列的文件夹树。分批取到一半丢了的从头再列。
+pub(in super::super) fn list_backend_tree_now(
+    service_root: &Path,
+    repo: &RepositoryRecord,
+    repo_root: &Path,
+) -> Result<Vec<FileTreeNode>, String> {
+    paging::from_the_start(|| list_backend_tree(service_root, repo, repo_root, &NeverCancelled))
 }
 
 pub(in super::super) fn list_backend_directory_entries_page(
@@ -237,10 +256,13 @@ pub(in super::super) fn describe_backend_repository_state(
     service_root: &Path,
     repo: &RepositoryRecord,
     repo_root: &Path,
+    cancellation: &dyn CancellationCheck,
 ) -> Result<Option<SourceRepositoryStateSnapshot>, String> {
-    match backend_adapter(service_root, repo)
-        .describe_repository_state(repo_root, &repo.backend_record.config)
-    {
+    match backend_adapter(service_root, repo).describe_repository_state(
+        repo_root,
+        &repo.backend_record.config,
+        cancellation,
+    ) {
         Ok(state) => Ok(Some(state)),
         Err(error) if is_unsupported_filesystem_backend_method(&error) => Ok(None),
         Err(error) => Err(error),

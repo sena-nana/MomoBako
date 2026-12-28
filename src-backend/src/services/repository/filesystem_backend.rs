@@ -4,10 +4,12 @@ use super::*;
 
 mod entries;
 mod operations;
+mod paging;
 mod runtime_adapter;
 
 pub(super) use entries::*;
 pub(super) use operations::*;
+pub(super) use paging::is_page_lost;
 
 pub(super) trait FileSystemBackendAdapter {
     fn ensure_attachable(&self, repo_root: &Path, config: &serde_json::Value)
@@ -19,16 +21,19 @@ pub(super) trait FileSystemBackendAdapter {
         config: &serde_json::Value,
     ) -> Result<(), String>;
 
+    /// 列出全部文件。一批一批取，两批之间可以取消；收齐了才交回。
     fn list_files(
         &self,
         repo_root: &Path,
         config: &serde_json::Value,
+        cancellation: &dyn CancellationCheck,
     ) -> Result<Vec<DiscoveredFile>, String>;
 
     fn list_tree(
         &self,
         repo_root: &Path,
         config: &serde_json::Value,
+        cancellation: &dyn CancellationCheck,
     ) -> Result<Vec<FileTreeNode>, String>;
 
     fn list_directory_entries(
@@ -98,6 +103,7 @@ pub(super) trait FileSystemBackendAdapter {
         &self,
         repo_root: &Path,
         config: &serde_json::Value,
+        cancellation: &dyn CancellationCheck,
     ) -> Result<SourceRepositoryStateSnapshot, String>;
 
     fn write_asset_metadata(
