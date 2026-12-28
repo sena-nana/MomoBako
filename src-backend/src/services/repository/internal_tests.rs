@@ -47,6 +47,7 @@ mod search;
 mod search_scale;
 mod storage_safety;
 mod sync;
+mod sync_on_disk;
 mod thumbnails;
 mod unchanged;
 mod whole_folders;

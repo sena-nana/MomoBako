@@ -19,12 +19,18 @@ pub(super) fn sync_repository_changed_paths(
     let mut existing_directory_paths = std::collections::BTreeSet::new();
     let mut missing_paths = std::collections::BTreeSet::new();
 
+    let disk = Disk::of(repo);
     for raw_path in changed_paths {
         let Ok(path) = normalize_entry_path(raw_path) else {
             continue;
         };
         // 导入一个项目时，拷进来的每个文件都会报到这里。
         if is_unlisted_path(&path) {
+            continue;
+        }
+        // 不分大小写的磁盘上只改了大小写：旧写法还打得开，其实已经没有了。
+        if disk.respelled(&path) {
+            missing_paths.insert(path);
             continue;
         }
         match stat_backend_entry(service_root, repo, &repo_root, &path) {
@@ -76,21 +82,28 @@ pub(super) fn sync_repository_changed_paths(
         mirror_keys,
     );
     let mut known = run.load_known(tx)?;
-    let moved = adopt_moved_files(
-        tx,
-        repo,
-        &files,
-        &mut known.existing,
-        |path, record| {
-            Ok(record.status == "deleted"
-                || missing_paths
-                    .iter()
-                    .any(|missing| path_matches_changed_root(path, missing)))
-        },
-        |_| Ok(true),
-    )?;
+    let gone = |path: &str| {
+        let mut missing = missing_paths.iter();
+        missing.any(|missing| path_matches_changed_root(path, missing))
+    };
+    for folder in disturbed_folders(&files, &known.existing, gone) {
+        note_folder(tx, &repo.library, folder)?;
+    }
+    let is_missing =
+        |path: &str, record: &ExistingAssetRecord| record.status == "deleted" || gone(path);
+    let moves = find_moves(tx, repo, &files, &known.existing, is_missing)?;
+    let paths = files.iter().map(|file| file.relative_path.as_str());
+    let paths = paths.collect::<HashSet<_>>();
+    let mut moved = HashSet::new();
+    let mut trashed = TrashedPlaces::new(&repo.library, &repo_root);
+    for group in moves.into_groups() {
+        let existing = &mut known.existing;
+        let carried = carry_moved(tx, repo, &group, &paths, &mut trashed, existing)?;
+        moved.extend(carried);
+    }
+    drop(paths);
     let settled = |path: &str| settled.contains_key(path);
-    run.write_changed(&mut files, &known, &moved, &settled)
+    run.write_changed(&mut files, &known, &Adopted::moved(moved), &settled)
         .map_err(sync_sql_error)?;
 
     let now = now_rfc3339();

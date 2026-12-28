@@ -54,27 +54,24 @@ impl<'a> FolderChanges<'a> {
         }
     }
 
-    /// 写进库里，只写变了的。`is_dir` 说磁盘上现在有没有它，路径不对应磁盘的资源库答不上来。
+    /// 写进库里，只写变了的。`is_dir` 说磁盘上现在有没有它，第二个参数是这次扫到了没有；路径不对应磁盘的
+    /// 资源库答不上来。
     ///
     /// 库里那一行已经不是扫描以前的样子，或者和磁盘现在的对不上，都是扫描以后有人动过，先留着。
     pub(super) fn apply(
         &self,
         tx: &Transaction<'_>,
         repo_id: &LibraryKey,
-        is_dir: impl Fn(&str) -> Option<bool>,
+        is_dir: impl Fn(&str, bool) -> Option<bool>,
     ) -> Result<FolderOutcome, rusqlite::Error> {
         let mut outcome = FolderOutcome::default();
         let gone = self.gone.iter().map(|folder| (*folder, Some(*folder)));
         let written = self.written.iter().copied();
         let marked = written.map(|(folder, before)| (folder, before, true));
         for (folder, before, there) in marked.chain(gone.map(|(f, b)| (f, b, false))) {
-            let now = is_dir(&folder.path).filter(|now| {
-                // 本来就不收的，和只改了大小写、旧写法也打得开的，磁盘上有也当没有。
-                !*now
-                    || there
-                    || !(is_unlisted_path(&folder.path)
-                        || self.spelled.contains(&folder.path.to_lowercase()))
-            });
+            // 只改了大小写、旧写法也打得开的，磁盘上有也当没有。
+            let respelled = || self.spelled.contains(&folder.path.to_lowercase());
+            let now = is_dir(&folder.path, there).filter(|now| !*now || there || !respelled());
             let row = load_directory_record(tx, repo_id, &folder.path)?;
             if row.as_ref() != before || now.is_some_and(|now| now != there) {
                 outcome.contested += 1;

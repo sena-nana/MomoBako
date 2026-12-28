@@ -76,19 +76,31 @@ fn lately_missing(record: &ExistingAssetRecord) -> bool {
         .is_some_and(|at| OffsetDateTime::now_utc() - at <= MISSING_GRACE)
 }
 
-/// 把搬了家的素材记录换到新路径，`existing` 跟着更新，返回搬过去的那些路径。
-///
-/// `is_missing` 说库里一条路径上的文件是不是确实没了，`is_new` 说扫到的一个文件是不是现在还没有主：
-/// 扫描以后有人在程序里移过的，两边都不能算。
-pub(super) fn adopt_moved_files(
+/// 认出来的搬家：文件从哪条旧路径到了哪里，和整个搬走的文件夹。
+pub(super) struct Moves<'a> {
+    files: BTreeMap<String, &'a DiscoveredFile>,
+    folders: Vec<(String, String)>,
+}
+
+/// 一起写的几样：一个文件夹连同里面的，或者单独一个文件。文件夹写到一半就认不出是整个搬走的，不能拆开。
+#[derive(Default)]
+pub(super) struct MoveGroup<'a> {
+    pub(super) files: Vec<(String, &'a DiscoveredFile)>,
+    folders: Vec<(String, String)>,
+}
+
+/// 只认不写。`is_missing` 说库里一条路径上的文件是不是确实没了。
+pub(super) fn find_moves<'a>(
     tx: &Transaction<'_>,
     repo: &RepositoryRecord,
-    files: &[DiscoveredFile],
-    existing: &mut Existing,
-    is_missing: impl Fn(&str, &ExistingAssetRecord) -> Result<bool, rusqlite::Error>,
-    is_new: impl Fn(&DiscoveredFile) -> Result<bool, rusqlite::Error>,
-) -> Result<HashSet<String>, rusqlite::Error> {
-    let repo_id = &repo.library;
+    files: &'a [DiscoveredFile],
+    existing: &Existing,
+    is_missing: impl Fn(&str, &ExistingAssetRecord) -> bool,
+) -> Result<Moves<'a>, rusqlite::Error> {
+    let none = Moves {
+        files: BTreeMap::new(),
+        folders: Vec::new(),
+    };
     let mut hashes = ArrivedHashes::default();
     // 那条路径上只剩删掉的记录、内容又不一样的，也是新来的，不是删掉的那个回来了。
     let mut arrived = Vec::new();
@@ -96,41 +108,75 @@ pub(super) fn adopt_moved_files(
         let returned = existing.get(&file.relative_path).is_some_and(|record| {
             record.size_bytes == file.size_bytes && hashes.of(file) == record.hash.as_deref()
         });
-        if !returned && is_new(file)? {
+        if !returned {
             arrived.push(file);
         }
     }
     if arrived.is_empty() {
-        return Ok(HashSet::new());
+        return Ok(none);
     }
     let found = files
         .iter()
         .map(|file| file.relative_path.as_str())
         .collect::<HashSet<_>>();
-    let mut gone = Existing::new();
-    for (path, record) in existing.iter() {
-        if !record.is_virtual
-            && !found.contains(path.as_str())
-            && record.hash.as_deref().is_some_and(is_content_hash)
-            && (record.status != "deleted" || lately_missing(record))
-            && is_missing(path, record)?
-        {
-            gone.insert(path.clone(), record.clone());
-        }
-    }
+    let gone = existing
+        .iter()
+        .filter(|(path, record)| {
+            !record.is_virtual
+                && !found.contains(path.as_str())
+                && record.hash.as_deref().is_some_and(is_content_hash)
+                && (record.status != "deleted" || lately_missing(record))
+                && is_missing(path, record)
+        })
+        .map(|(path, record)| (path.clone(), record.clone()))
+        .collect::<Existing>();
     if gone.is_empty() {
-        return Ok(HashSet::new());
+        return Ok(none);
     }
 
-    let mut moves = pair_by_content(&gone, &arrived, &mut hashes);
-    let folders = moved_folders(tx, repo, &gone, &arrived, &mut hashes, &mut moves)?;
-    if moves.is_empty() {
-        return Ok(HashSet::new());
-    }
+    let mut files = pair_by_content(&gone, &arrived, &mut hashes);
+    let folders = moved_folders(tx, repo, &gone, &arrived, &mut hashes, &mut files)?;
+    Ok(Moves { files, folders })
+}
 
-    for (source, file) in &moves {
+impl<'a> Moves<'a> {
+    /// 按最外面的文件夹分开，不在搬走的文件夹里的各自一份。
+    pub(super) fn into_groups(self) -> Vec<MoveGroup<'a>> {
+        let sources = self.folders.iter().map(|(source, _)| source.as_str());
+        let sources = sources.collect::<HashSet<_>>();
+        let outermost = |path: &str| {
+            let above = Path::new(path).ancestors().filter_map(Path::to_str);
+            let moved = above.filter(|folder| sources.contains(folder));
+            moved.last().map(str::to_string)
+        };
+        let mut groups = BTreeMap::<String, MoveGroup<'a>>::new();
+        for (source, file) in self.files {
+            let group = outermost(&source).unwrap_or_else(|| source.clone());
+            groups.entry(group).or_default().files.push((source, file));
+        }
+        for (source, target) in &self.folders {
+            let group = outermost(source).unwrap_or_else(|| source.clone());
+            let group = groups.entry(group).or_default();
+            group.folders.push((source.clone(), target.clone()));
+        }
+        groups.into_values().collect()
+    }
+}
+
+/// 把一组搬了家的素材记录换到新路径，`existing` 跟着更新，返回搬过去的那些路径。`found` 是这次扫到的。
+pub(super) fn carry_moved(
+    tx: &Transaction<'_>,
+    repo: &RepositoryRecord,
+    group: &MoveGroup<'_>,
+    found: &HashSet<&str>,
+    trashed: &mut TrashedPlaces<'_>,
+    existing: &mut Existing,
+) -> Result<Vec<String>, rusqlite::Error> {
+    let repo_id = &repo.library;
+    for (source, file) in &group.files {
         // 最外面的那个才是真正动了的，作品文件夹要看它在不在里面。
-        let along = folders
+        let along = group
+            .folders
             .iter()
             .filter(|(folder, _)| is_below(source, folder))
             .map(|(folder, _)| folder.as_str())
@@ -155,10 +201,9 @@ pub(super) fn adopt_moved_files(
         }
     }
     // 从里到外：里层可能单独去了别处，先搬走才不会被外层带跑。
-    let mut trashed = TrashedPlaces::new(repo_id, Path::new(&repo.summary.path));
-    for (source, target) in folders.iter().rev() {
-        carry_deleted_records(tx, repo_id, source, target, &found, &mut trashed, existing)?;
-        folders::relocate_folder(tx, repo_id, source, target, &mut trashed)?;
+    for (source, target) in group.folders.iter().rev() {
+        carry_deleted_records(tx, repo_id, source, target, found, trashed, existing)?;
+        folders::relocate_folder(tx, repo_id, source, target, trashed)?;
     }
     crate::app_log!(
         "info",
@@ -167,15 +212,17 @@ pub(super) fn adopt_moved_files(
         "认出在程序外改名或移动的文件，标签和历史跟过去了。",
         serde_json::json!({
             "repoId": repo_id.repo_id(),
-            "files": moves.len(),
-            "folders": folders,
-            "samples": moves.iter().take(12)
+            "files": group.files.len(),
+            "folders": group.folders,
+            "samples": group.files.iter().take(12)
                 .map(|(source, file)| [source.as_str(), file.relative_path.as_str()])
                 .collect::<Vec<_>>(),
         })
     );
-    let targets = moves.values().map(|file| file.relative_path.clone());
-    Ok(targets.collect())
+    let targets = group.files.iter();
+    Ok(targets
+        .map(|(_, file)| file.relative_path.clone())
+        .collect())
 }
 
 /// 整个文件夹搬走时，里面以前删掉的素材记录也改到新位置，和在程序里改名一样：从回收站放回来时还认得。

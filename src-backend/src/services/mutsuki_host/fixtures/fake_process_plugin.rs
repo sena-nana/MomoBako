@@ -297,7 +297,7 @@ fn download(line: &str) -> String {
     format!("{{\"completed\":[{{\"paths\":[{places}]}}]}}")
 }
 
-/// 默认元数据：一批里有名字带 `crash` 的就退出，名字带「拼图」的说有哪几张图能拼，`.gif` 和 `.facts` 看内容，
+/// 默认元数据：一批里有名字带 `crash` 的就退出，名字带「看旁边」的看有没有同名的歌词，名字带「拼图」的说有哪几张图能拼，`.gif` 和 `.facts` 看内容，
 /// 别的都填上歌手。
 fn defaults(line: &str) -> String {
     let mut filled = Vec::new();
@@ -317,6 +317,13 @@ fn defaults(line: &str) -> String {
             }
             old |= beside("old");
             facts(&entry)
+        } else if path.contains("看旁边") {
+            // 旁边有同名的歌词才有字段，和真的音声解析一样。
+            let source = value(&entry, "absolutePath").unwrap().replace("\\\\", "\\");
+            let lyrics = std::path::Path::new(&source).with_extension("lrc");
+            lyrics
+                .exists()
+                .then(|| "\"lyricStatus\":\"local\"".into())
         } else if path.contains("拼图") {
             Some("\"previewEntries\":[\"图/1.png\",\"坏.png\",\"图/2.png\"]".into())
         } else {

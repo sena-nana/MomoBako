@@ -83,6 +83,8 @@ pub(super) fn rename_file_asset_record(
         displace_record_at(tx, repo_id, target_path)?;
     }
     asset_store::relocate_asset(tx, &asset_id, location)?;
+    note_neighbours(tx, repo_id, source_path)?;
+    note_neighbours(tx, repo_id, target_path)?;
 
     tx.execute(
         r#"
@@ -257,6 +259,7 @@ pub(super) fn mark_file_asset_deleted(
     if let Some(asset_id) = asset_id_at(tx, repo_id, path)? {
         asset_store::mark_asset_deleted(tx, &asset_id, &now_rfc3339())?;
         mark_hardlink_member_missing(tx, repo_id, &asset_id)?;
+        note_neighbours(tx, repo_id, path)?;
     }
     Ok(())
 }

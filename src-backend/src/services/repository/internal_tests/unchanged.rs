@@ -279,8 +279,10 @@ fn whatever_the_source_reports_is_compared() {
             mirror.clone(),
         );
         let known = run.load_known(tx).expect("known");
-        run.write_changed(&mut [song(json!({}))], &known, &HashSet::new(), &|_| false)
-            .expect("write");
+        run.write_changed(&mut [song(json!({}))], &known, &Adopted::default(), &|_| {
+            false
+        })
+        .expect("write");
         run.finish(1)
     };
     let tx = connection.transaction().expect("tx");
@@ -324,6 +326,44 @@ fn whatever_the_source_reports_is_compared() {
     assert_eq!(need(song(json!({}))), Need::Write, "镜像字段照来源的写回");
     assert_eq!(write(&tx).updated_assets, 1);
     assert!(same(need(song(json!({})))));
+
+    // 用户自己换过封面的，来源报什么都不盖；别的变了要写时也留着。
+    let covered = |cover: &str| json!({ "thumbnailLocalAbsolutePath": cover });
+    let cover = || {
+        load_entry_thumbnail_record(&tx, &repo.library, "歌单/a.mp3", "file")
+            .expect("cover")
+            .map(|record| (record.path, record.custom))
+    };
+    let write_song = |change: serde_json::Value| {
+        let store = Within(&tx);
+        let origin = "scan";
+        let keys = mirror.clone();
+        let run = SyncRun::new(&state.root, &repo, &store, &NeverCancelled, origin, keys);
+        let known = run.load_known(&tx).expect("known");
+        let none = Adopted::default();
+        run.write_changed(&mut [song(change)], &known, &none, &|_| false)
+            .expect("write");
+    };
+    write_song(covered("/来源.jpg"));
+    assert_eq!(cover(), Some(("/来源.jpg".to_string(), false)));
+    assert!(same(need(song(covered("/来源.jpg")))));
+    upsert_entry_thumbnail_record(&tx, &repo.library, "歌单/a.mp3", "file", "/我的.png", true)
+        .expect("custom");
+    tx.execute("UPDATE assets SET thumbnail_path = NULL", [])
+        .expect("clear");
+    for source in ["/来源.jpg", "/来源换了.jpg"] {
+        assert!(same(need(song(covered(source)))), "{source}");
+        let mut change = covered(source);
+        change["tags"] = json!([source]);
+        assert_eq!(need(song(change.clone())), Need::Write);
+        write_song(change);
+        assert_eq!(cover(), Some(("/我的.png".to_string(), true)));
+        let row: Option<String> = tx
+            .query_row("SELECT thumbnail_path FROM assets", [], |row| row.get(0))
+            .expect("row");
+        assert_eq!(row, None);
+        write_song(covered(source));
+    }
     drop(tx);
     drop(connection);
     drop(state);

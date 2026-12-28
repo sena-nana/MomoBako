@@ -131,7 +131,7 @@ pub(super) fn resolve_file_path(
     let repo_root = PathBuf::from(&repo.summary.path);
     let file_path = resolve_repository_relative_path(&repo_root, &entry_path)?;
     if !file_path.exists() {
-        return Err(format!("file not found: {entry_path}"));
+        return Err(file_gone(&repo, &entry_path, &file_path));
     }
     if !file_path.is_file() {
         return Err(format!("path is not a file: {entry_path}"));
@@ -167,6 +167,23 @@ pub(super) fn asset_ids_at(
     Ok(known)
 }
 
+/// 要打开的文件已经不在磁盘上：给界面看的说明，完整路径记进日志。
+fn file_gone(repo: &RepositoryRecord, entry_path: &str, file: &Path) -> String {
+    crate::app_log!(
+        "warn",
+        "repository.query",
+        "openedFileGone",
+        "要打开的文件已经不在磁盘上。",
+        serde_json::json!({
+            "repoId": repo.summary.repo_id,
+            "path": entry_path,
+            "file": file.to_string_lossy(),
+        })
+    );
+    let name = operation::entry_name(entry_path);
+    format!("文件「{name}」已经不在这个位置了，可能被移动或删除了。")
+}
+
 pub(super) fn prepare_preview_file_source(
     state: &RepositoryState,
     request: FileReadRequest,
@@ -186,7 +203,7 @@ pub(super) fn prepare_preview_file_source(
     let repo_root = PathBuf::from(&repo.summary.path);
     let file_path = resolve_repository_relative_path(&repo_root, &entry_path)?;
     if !file_path.exists() {
-        return Err(format!("file not found: {entry_path}"));
+        return Err(file_gone(&repo, &entry_path, &file_path));
     }
     if !file_path.is_file() {
         return Err(format!("path is not a file: {entry_path}"));

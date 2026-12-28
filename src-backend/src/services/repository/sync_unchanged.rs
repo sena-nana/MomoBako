@@ -7,6 +7,7 @@
 //! 2. 没有字段等着重读（`metadata.stale`）。
 //! 3. 默认元数据补齐过：`assets.defaults_from` 里宿主和每个现有插件都在。它和默认值在同一个事务里写，
 //!    写到一半的、插件没答上来的、插件换了版本的都对不上，只拿这些文件再去问缺的插件。
+//! 4. 同一个文件夹里没有增减过别的文件，见 `sync_neighbours.rs`。
 
 use std::collections::BTreeSet;
 
@@ -93,20 +94,23 @@ fn marks_in(recorded: Option<&str>) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// 同步用的两列是不是都在。每次打开库都问一次，只看表结构。
+/// 同步用的两列和一张表是不是都在。每次打开库都问一次，只看表结构。
 pub(super) fn has_sync_columns(connection: &Connection) -> Result<bool, rusqlite::Error> {
     connection
         .prepare_cached(
             "SELECT EXISTS (SELECT 1 FROM pragma_table_info('assets') WHERE name = 'defaults_from')
                 AND EXISTS (SELECT 1 FROM pragma_table_info('repositories')
-                            WHERE name = 'first_synced_at')",
+                            WHERE name = 'first_synced_at')
+                AND EXISTS (SELECT 1 FROM sqlite_master
+                            WHERE type = 'table' AND name = 'folders_to_reask')",
         )?
         .query_row([], |row| row.get(0))
 }
 
-/// 给旧库补上这两列，已经有的不动。默认元数据补齐到哪里不知道，下次同步都看一遍；以前的同步要么整个写进去、
+/// 给旧库补上这些，已经有的不动。默认元数据补齐到哪里不知道，下次同步都看一遍；以前的同步要么整个写进去、
 /// 要么什么都没有，文件夹和素材都有记录的就是做完过。
 pub(super) fn add_sync_columns(connection: &Connection) -> Result<(), rusqlite::Error> {
+    connection.execute_batch(FOLDERS_TO_REASK_SQL)?;
     for (table, column) in [
         ("assets", "defaults_from"),
         ("repositories", "first_synced_at"),
@@ -180,6 +184,10 @@ pub(super) struct Known {
     mirrored: HashMap<String, BTreeMap<String, (serde_json::Value, Option<String>)>>,
     mirror: String,
     mirror_keys: Vec<String>,
+    /// 来源报过、或者用户自己换过（为真）封面的文件。
+    covers: HashMap<String, bool>,
+    /// 旁边增减过文件、里面的都要重新问一遍的文件夹，和记号。只有整库同步读。
+    pub(super) reask: HashMap<String, String>,
 }
 
 impl Known {
@@ -197,7 +205,14 @@ impl Known {
             mirrored: load_mirrored(tx, mirror_keys)?,
             mirror: repo.backend_record.plugin_id.clone(),
             mirror_keys: mirror_keys.to_vec(),
+            covers: load_covers(tx, &repo.library)?,
+            reask: HashMap::new(),
         })
+    }
+
+    /// 它的文件夹里增减过别的文件，以前的答复都不算数了。
+    pub(super) fn must_reask(&self, file: &DiscoveredFile) -> bool {
+        !file.is_virtual && self.reask.contains_key(folder_of(&file.relative_path))
     }
 
     /// 这个文件要不要写。`moved` 是刚认出搬了家的。
@@ -214,7 +229,7 @@ impl Known {
             return Need::Write;
         }
         let recorded = record.defaults_from.as_deref();
-        if self.owed.contains_key(&record.asset_id) {
+        if self.owed.contains_key(&record.asset_id) || self.must_reask(file) {
             // 欠着答复的照老规矩把插件都问一遍，同名的字段才知道听谁的。
             return Need::Ask(BTreeSet::new());
         }
@@ -230,8 +245,6 @@ impl Known {
         let hashed = file.is_virtual || record.hash.as_deref().is_some_and(is_content_hash);
         let told = file.known_hash.is_some() && file.known_hash != record.hash;
         let payload = merged_discovered_source_payload(file, Some(record));
-        let cover = !source_manages_thumbnail(file)
-            || file.thumbnail_local_absolute_path == record.thumbnail_path;
         record.status == file.status.as_deref().unwrap_or("synced")
             && record.missing_since.is_none()
             && hashed
@@ -245,10 +258,22 @@ impl Known {
             && record.provider_item_id == file.provider_item_id
             && record.local_absolute_path == file.local_absolute_path
             && record.source_payload == payload
-            && cover
+            && self.same_cover(file, record)
             && self.same_tags(file, record)
             && self.same_mirror(record, payload.as_ref())
             && self.same_member(file, record)
+    }
+
+    /// 用户自己换过的不管来源报什么。来源以前报过、现在不报了的要清掉。
+    fn same_cover(&self, file: &DiscoveredFile, record: &ExistingAssetRecord) -> bool {
+        let known = self.covers.get(&file.relative_path);
+        if !source_manages_thumbnail(file) || known == Some(&true) {
+            return true;
+        }
+        match &file.thumbnail_local_absolute_path {
+            Some(cover) => record.thumbnail_path.as_ref() == Some(cover),
+            None => known.is_none(),
+        }
     }
 
     fn same_tags(&self, file: &DiscoveredFile, record: &ExistingAssetRecord) -> bool {
@@ -317,6 +342,17 @@ pub(super) fn answer_adds(
         || answer.is_some_and(|answer| {
             !answer.partial.is_empty() || answer.fields.keys().any(|key| lacks(key))
         })
+}
+
+fn load_covers(
+    tx: &Transaction<'_>,
+    repo_id: &LibraryKey,
+) -> Result<HashMap<String, bool>, rusqlite::Error> {
+    tx.prepare_cached(
+        "SELECT path, custom != 0 FROM entry_thumbnails WHERE repo_id = ?1 AND kind = 'file'",
+    )?
+    .query_map([repo_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+    .collect()
 }
 
 fn load_members(

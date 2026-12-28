@@ -303,31 +303,31 @@ pub(super) fn merged_discovered_source_payload(
     Some(serde_json::Value::Object(map))
 }
 
+/// 照来源这次报的记下封面，以前报过、现在不报了的清掉。用户自己换过的留着，这时素材行上的封面空着，和换的时候一样。
 fn sync_discovered_entry_thumbnail(
     connection: &Connection,
     repo_id: &LibraryKey,
     asset_id: &str,
-    relative_path: &str,
-    thumbnail_local_absolute_path: Option<&str>,
-    managed_by_source: bool,
+    file: &DiscoveredFile,
 ) -> Result<(), rusqlite::Error> {
-    if let Some(thumbnail_path) = thumbnail_local_absolute_path {
-        upsert_entry_thumbnail_record(
-            connection,
-            repo_id,
-            relative_path,
-            "file",
-            thumbnail_path,
-            false,
-        )?;
-        asset_store::set_asset_thumbnail(connection, asset_id, Some(thumbnail_path))?;
+    if !source_manages_thumbnail(file) {
         return Ok(());
     }
-    if managed_by_source {
-        remove_entry_thumbnail_record(connection, repo_id, relative_path, "file")?;
-        asset_store::set_asset_thumbnail(connection, asset_id, None)?;
+    let path = &file.relative_path;
+    let reported = file.thumbnail_local_absolute_path.as_deref();
+    let kept = load_entry_thumbnail_record(connection, repo_id, path, "file")?;
+    if kept.as_ref().is_some_and(|kept| kept.custom) {
+        return asset_store::set_asset_thumbnail(connection, asset_id, None);
     }
-    Ok(())
+    match reported {
+        Some(cover) => {
+            upsert_entry_thumbnail_record(connection, repo_id, path, "file", cover, false)?
+        }
+        // 来源从没报过，素材行上有的是宿主自己画的。
+        None if kept.is_none() => return Ok(()),
+        None => remove_entry_thumbnail_record(connection, repo_id, path, "file")?,
+    }
+    asset_store::set_asset_thumbnail(connection, asset_id, reported)
 }
 
 fn clear_source_shared_asset_relations(
@@ -549,14 +549,7 @@ pub(super) fn upsert_discovered_asset(
         if let Some(tags) = &file.tags {
             asset_store::replace_tags(tx, &asset_id, tags)?;
         }
-        sync_discovered_entry_thumbnail(
-            tx,
-            &repo.library,
-            &asset_id,
-            &file.relative_path,
-            thumbnail_path.as_deref(),
-            source_manages_thumbnail,
-        )?;
+        sync_discovered_entry_thumbnail(tx, &repo.library, &asset_id, file)?;
         if let Some(rereading) = rereading {
             if update.changed() && !source_manages_thumbnail {
                 drop_generated_thumbnail(tx, &repo.library, &asset_id, &file.relative_path)?;
@@ -635,14 +628,7 @@ pub(super) fn upsert_discovered_asset(
     if let Some(tags) = &file.tags {
         asset_store::replace_tags(tx, &asset_id, tags)?;
     }
-    sync_discovered_entry_thumbnail(
-        tx,
-        &repo.library,
-        &asset_id,
-        &file.relative_path,
-        thumbnail_path.as_deref(),
-        source_manages_thumbnail,
-    )?;
+    sync_discovered_entry_thumbnail(tx, &repo.library, &asset_id, file)?;
     asset_store::note_defaults(tx, &asset_id, update.stamp)?;
     insert_event(
         tx,

@@ -144,7 +144,7 @@ pub(super) fn upsert_listed_asset(
     Ok(asset_id)
 }
 
-/// 文件改名或换了位置，素材编号不变。
+/// 文件改名或换了位置，素材编号不变。路径变了，看路径认资料的插件要重新问，补齐过的不算了。
 pub(super) fn relocate_asset(
     connection: &Connection,
     asset_id: &str,
@@ -155,7 +155,8 @@ pub(super) fn relocate_asset(
             r#"
             UPDATE assets
             SET path = ?2, filename = ?3, extension = ?4,
-                modified_at = COALESCE(?5, modified_at), updated_at = ?6
+                modified_at = COALESCE(?5, modified_at), updated_at = ?6,
+                defaults_from = CASE WHEN path = ?2 THEN defaults_from END
             WHERE asset_id = ?1
             "#,
         )?

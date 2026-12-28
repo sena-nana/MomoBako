@@ -652,7 +652,10 @@ fn prepare_preview_file_source_rejects_deleted_source_file() {
         })
         .expect_err("deleted preview source should fail");
 
-    assert!(error.contains("file not found"), "{error}");
+    assert_eq!(
+        error,
+        "文件「model.glb」已经不在这个位置了，可能被移动或删除了。"
+    );
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 

@@ -11,6 +11,34 @@ thread_local! {
     static CHECKS_LOOSE_PLUGIN_IDS: Cell<bool> = const { Cell::new(false) };
 }
 
+/// 改掉来源列出来的结果：方法名和本来的答复。
+type Relisted = Box<dyn FnMut(&str, serde_json::Value) -> Result<serde_json::Value, String>>;
+
+thread_local! {
+    static RELIST: std::cell::RefCell<Option<Relisted>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 这个线程上列文件和文件夹时先交给 `change` 改，用来装成列到一半有人在动的来源。
+pub(super) fn relist(
+    change: impl FnMut(&str, serde_json::Value) -> Result<serde_json::Value, String> + 'static,
+) {
+    RELIST.with(|relist| *relist.borrow_mut() = Some(Box::new(change)));
+}
+
+pub(super) fn relist_nothing() {
+    RELIST.with(|relist| *relist.borrow_mut() = None);
+}
+
+fn listed(method: &str, answer: serde_json::Value) -> Result<serde_json::Value, String> {
+    // 改的时候可能又经这里做别的操作，先拿出来。
+    let Some(mut change) = RELIST.with(|relist| relist.borrow_mut().take()) else {
+        return Ok(answer);
+    };
+    let answer = change(method, answer);
+    RELIST.with(|relist| *relist.borrow_mut() = Some(change));
+    answer
+}
+
 /// 这个线程上，直接放进插件目录的包也查官方前缀，和正式版一样。
 pub(super) fn check_loose_plugin_ids() {
     CHECKS_LOOSE_PLUGIN_IDS.with(|on| on.set(true));
@@ -56,9 +84,13 @@ pub(crate) fn call_local_filesystem(
             Ok(serde_json::json!({}))
         }
         "filesystem.listFiles" => {
-            serde_json::to_value(collect_files(&repo_root)?).map_err(json_error)
+            let files = serde_json::to_value(collect_files(&repo_root)?).map_err(json_error)?;
+            listed(method, files)
         }
-        "filesystem.listTree" => serde_json::to_value(build_tree(&repo_root)?).map_err(json_error),
+        "filesystem.listTree" => {
+            let tree = serde_json::to_value(build_tree(&repo_root)?).map_err(json_error)?;
+            listed(method, tree)
+        }
         "filesystem.listDirectory" => {
             let path = payload_str(&payload, "directoryPath");
             serde_json::to_value(list_entries(&repo_root, path)?).map_err(json_error)

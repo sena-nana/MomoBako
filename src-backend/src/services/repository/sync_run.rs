@@ -2,25 +2,36 @@
 //!
 //! 算法：
 //! 1. 先读库里现在的样子（[`Known`]），再列文件。次序不能反：列的时候有人改了，写入以前核对得出来。
-//! 2. 不见了的和没见过的先认一遍搬家（[`adopt_moved_files`]）。
+//! 2. 记下增减过文件的文件夹（`sync_neighbours.rs`），再把不见了的和没见过的认一遍搬家（[`find_moves`]），
+//!    一个文件夹连同里面的一起写。
 //! 3. 逐个文件比，没变的跳过（`sync_unchanged.rs`）。剩下的分批：算哈希、问插件、取颜色都在外面做，
 //!    做好了才开一个短事务写这一批。每批各占一次写锁，用户的操作插得进来；中断了，写好的留着，下次接着做。
 //! 4. 再标不见了的，最后写文件夹和来源管理的那些。
 //!
 //! 分段以后，看到的和写进去的中间隔着别人的改动，所以每一行写以前重新读一次：已经不是开头看到的那一行、
 //! 文件又不在了（或者标丢失时又在了），都原样留着，收尾以后重新扫一遍，最多 [`MAX_ROUNDS`] 遍。这样刚改的名、
-//! 刚贴的标签不会被盖掉，刚移走的不会被当成丢失。
+//! 刚贴的标签不会被盖掉，刚移走的不会被当成丢失。列文件的途中有人删了、移了文件夹，来源可能整个报错，也照
+//! 有人在改处理。
+//!
+//! 写锁按时间分段：写到 [`WRITE_SLICE`] 就提交，剩下的下一段接着写。硬盘再慢，别的操作也只等这么久。
 
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use super::*;
 
-/// 一个事务最多写多少个文件：平常同步时用户在用，每段要短。
+/// 一次准备多少个文件，准备好的一起写。
 const WRITE_BATCH: usize = 512;
 
-/// 从没完整同步过的资源库还没有东西给人看，不用让谁，一段写多些：分得越细，数据库整理得越勤，总共越慢。
+/// 占着写锁写多久就提交一次。
+const WRITE_SLICE: Duration = Duration::from_millis(200);
+
+/// 从没完整同步过的资源库还没有东西给人看，一段写多些：分得越细，数据库整理得越勤，总共越慢。
 const FIRST_WRITE_BATCH: usize = 8192;
+const FIRST_WRITE_SLICE: Duration = Duration::from_secs(1);
+
+/// 列文件的途中有人在改、来源报了错的，等这么久再重新扫。
+const LIST_AGAIN_AFTER: Duration = Duration::from_millis(200);
 
 /// 有人同时在改时最多扫几遍，再剩下的交给监听和下一次同步。
 const MAX_ROUNDS: usize = 3;
@@ -165,7 +176,25 @@ pub(super) fn sync_repository_files(
     loop {
         rounds += 1;
         run.contested.set(0);
-        let samples = run.round()?;
+        run.listing_failed.set(false);
+        let samples = match run.round() {
+            Ok(samples) => samples,
+            Err(error) if run.listing_failed.get() && rounds < MAX_ROUNDS => {
+                crate::app_log!(
+                    "warn",
+                    "repository.sync",
+                    "listAgain",
+                    "列文件时出错，资源库还在，可能有人正在移动或删除，重新扫一遍。",
+                    serde_json::json!({
+                        "repoId": repo.summary.repo_id, "round": rounds, "error": error,
+                    })
+                );
+                std::thread::sleep(LIST_AGAIN_AFTER);
+                cancellation.checkpoint()?;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let contested = run.contested.get();
         let again = contested > 0 && rounds < MAX_ROUNDS;
         let result = run.total.borrow();
@@ -198,16 +227,39 @@ pub(super) struct SyncRun<'a> {
     service_root: &'a Path,
     repo: &'a RepositoryRecord,
     repo_root: PathBuf,
+    disk: Disk,
     store: &'a dyn SyncStore,
     cancellation: &'a dyn CancellationCheck,
     /// 事件里记的来由。
     origin: &'static str,
     mirror_keys: Vec<String>,
-    /// 一段写多少个文件。
+    /// 一次准备多少个文件。
     batch: Cell<usize>,
+    /// 占着写锁写多久。
+    pub(super) slice: Cell<Duration>,
+    /// 写到第几段了。
+    slices: Cell<usize>,
+    /// 这一遍是列文件时出的错，再扫一遍也许就好。
+    listing_failed: Cell<bool>,
     /// 这一遍里碰上别人同时在改、先留着的。
     contested: Cell<usize>,
     total: RefCell<SyncResult>,
+}
+
+/// 认过搬家以后的文件。
+#[derive(Default)]
+pub(super) struct Adopted {
+    /// 刚认出搬了家的，现在的路径。
+    moved: HashSet<String>,
+    /// 认出来了、但是有人同时在改没有写的：这一遍不能当成新文件收，不然下一遍就认不出了。
+    held: HashSet<String>,
+}
+
+impl Adopted {
+    pub(super) fn moved(moved: HashSet<String>) -> Self {
+        let held = HashSet::new();
+        Self { moved, held }
+    }
 }
 
 /// 一批里准备好了要写的一个文件。
@@ -234,11 +286,15 @@ impl<'a> SyncRun<'a> {
             service_root,
             repo,
             repo_root: PathBuf::from(&repo.summary.path),
+            disk: Disk::of(repo),
             store,
             cancellation,
             origin,
             mirror_keys,
             batch: Cell::new(WRITE_BATCH),
+            slice: Cell::new(WRITE_SLICE),
+            slices: Cell::new(0),
+            listing_failed: Cell::new(false),
             contested: Cell::new(0),
             total: RefCell::new(SyncResult {
                 repo_id: repo.summary.repo_id.clone(),
@@ -264,12 +320,44 @@ impl<'a> SyncRun<'a> {
         write_sync_log(&self.repo.summary.repo_id, "info", action, message, context);
     }
 
-    fn is_local(&self) -> bool {
-        repository_supports_local_root_access(self.repo)
-    }
-
     fn contest(&self) {
         self.contested.set(self.contested.get() + 1);
+    }
+
+    /// 逐个写，写够一段时间就提交，剩下的另开一段。
+    pub(super) fn write_in_slices<T>(
+        &self,
+        items: &[T],
+        mut each: impl FnMut(&Transaction<'_>, &T) -> Result<(), rusqlite::Error>,
+    ) -> Result<(), String> {
+        let mut next = 0;
+        while next < items.len() {
+            self.cancellation.checkpoint()?;
+            next = self.store.writing(|tx| {
+                self.slices.set(self.slices.get() + 1);
+                let started = Instant::now();
+                let mut at = next;
+                while at < items.len() {
+                    each(tx, &items[at]).map_err(db_error)?;
+                    at += 1;
+                    if started.elapsed() >= self.slice.get() {
+                        break;
+                    }
+                }
+                Ok(at)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// 问来源要文件。本机的资源库还在、来源却报错的，多半是列到一半有人删了或移走了什么，记下来好再扫一遍；
+    /// 宿主自己拒绝的（没有权限、进程坏了）再问也一样。
+    fn listing<T>(&self, answer: Result<T, String>) -> Result<T, String> {
+        answer.inspect_err(|error| {
+            let moving =
+                self.disk.is_there() && !crate::services::plugin_error::is_host_error(error);
+            self.listing_failed.set(moving);
+        })
     }
 
     /// 扫一遍，写进去。返回日志里举例用的几条路径。
@@ -289,6 +377,10 @@ impl<'a> SyncRun<'a> {
         let (mut known, folders, source) = self.store.reading(|tx| {
             if !was_synced(tx, repo_id)? {
                 self.batch.set(FIRST_WRITE_BATCH);
+                self.slice.set(FIRST_WRITE_SLICE);
+            } else {
+                self.batch.set(WRITE_BATCH);
+                self.slice.set(WRITE_SLICE);
             }
             let read = || {
                 Ok((
@@ -299,7 +391,11 @@ impl<'a> SyncRun<'a> {
             };
             read().map_err(db_error)
         })?;
-        let mut files = list_backend_files(self.service_root, self.repo, &self.repo_root)?;
+        let mut files = self.listing(list_backend_files(
+            self.service_root,
+            self.repo,
+            &self.repo_root,
+        ))?;
         self.cancellation.checkpoint()?;
         self.log(
             "scanFilesDiscovered",
@@ -309,83 +405,118 @@ impl<'a> SyncRun<'a> {
                 "samplePaths": sync_file_sample_paths(&files),
             }),
         );
-        let tree = list_backend_tree(self.service_root, self.repo, &self.repo_root)?;
+        let tree = self.listing(list_backend_tree(
+            self.service_root,
+            self.repo,
+            &self.repo_root,
+        ))?;
         self.cancellation.checkpoint()?;
         let directories = build_directory_records_from_tree(&self.repo_root, &tree, &files)?;
-        let source_state =
-            describe_backend_repository_state(self.service_root, self.repo, &self.repo_root)?;
+        let source_state = self.listing(describe_backend_repository_state(
+            self.service_root,
+            self.repo,
+            &self.repo_root,
+        ))?;
         self.cancellation.checkpoint()?;
 
-        let moved = self.adopt(&mut files, &mut known)?;
+        self.note_disturbed(&files, &known)?;
+        let adopted = self.adopt(&mut files, &mut known)?;
+        // 增减都记好了、文件也都在磁盘上了才读记号，后面问插件时看得见旁边现在的样子。
+        known.reask = self
+            .store
+            .reading(|tx| load_noted_folders(tx, repo_id).map_err(db_error))?;
         // 整个文件夹搬了家的，文件夹记录刚才跟着改过。
-        let folders = if moved.is_empty() {
+        let folders = if adopted.moved.is_empty() {
             folders
         } else {
             self.store
                 .reading(|tx| load_directory_records(tx, repo_id).map_err(db_error))?
         };
-        self.write_changed(&mut files, &known, &moved, &|_| false)?;
-        let found = files
-            .iter()
-            .map(|file| file.relative_path.clone())
-            .collect::<HashSet<_>>();
-        self.mark_missing(&known, &found)?;
-        self.finish_round(&files, &folders, &directories, &source, source_state)?;
+        self.write_changed(&mut files, &known, &adopted, &|_| false)?;
+        self.mark_missing(&known, &Scanned::new(&files))?;
+        let folders = (&folders[..], &directories[..]);
+        self.finish_round(&files, folders, &known.reask, &source, source_state)?;
         self.finish(files.len());
         Ok(sync_file_sample_paths(&files))
     }
 
-    /// 认出在程序外搬了家的，返回它们现在的路径。
-    ///
-    /// 要比内容的先在外面把哈希算好，占着写锁时不读文件。
-    fn adopt(
-        &self,
-        files: &mut [DiscoveredFile],
-        known: &mut Known,
-    ) -> Result<HashSet<String>, String> {
-        hash_arrivals(files, &known.existing, self.cancellation)?;
-        if !may_have_moved(files, &known.existing) {
-            return Ok(HashSet::new());
-        }
-        let before = known.existing.clone();
-        self.store.writing(|tx| {
-            let fresh = |path: &str| {
-                let row = load_existing_asset_record(tx, &self.repo.library, path)?;
-                Ok::<_, rusqlite::Error>(same_row(before.get(path), row.as_ref()))
-            };
-            let mut existing = before.clone();
-            let moved = adopt_moved_files(
-                tx,
-                self.repo,
-                files,
-                &mut existing,
-                |path, _| Ok(!self.on_disk(path) && fresh(path)?),
-                |file| Ok(!is_gone(file) && fresh(&file.relative_path)?),
-            )
-            .map_err(db_error)?;
-            known.existing = existing;
-            if !moved.is_empty() {
-                self.total.borrow_mut().changed = true;
-            }
-            Ok(moved)
+    /// 同一个文件夹里增减过文件的，在增减写进库以前先记下，断在哪里都不会漏。
+    fn note_disturbed(&self, files: &[DiscoveredFile], known: &Known) -> Result<(), String> {
+        let found = Scanned::new(files);
+        let gone = |path: &str| !found.contains(path) && self.disk.lost(path, &found);
+        let disturbed = disturbed_folders(files, &known.existing, gone);
+        let disturbed = disturbed.into_iter().collect::<Vec<_>>();
+        self.write_in_slices(&disturbed, |tx, folder| {
+            note_folder(tx, &self.repo.library, folder)
         })
     }
 
-    /// 逐个比，把和库里不一样的分批写进去。`moved` 是刚认出搬了家的；`settled` 说一个文件和别的内容一样时
+    /// 认出在程序外搬了家的，按文件夹分段写。
+    ///
+    /// 要比内容的先在外面把哈希算好，占着写锁时不读文件。写以前再核对一遍，一组里有一个被人动过的整组留着：
+    /// 文件夹只搬一半就认不出来了。
+    fn adopt(&self, files: &mut [DiscoveredFile], known: &mut Known) -> Result<Adopted, String> {
+        hash_arrivals(files, &known.existing, self.cancellation)?;
+        let mut adopted = Adopted::default();
+        if !may_have_moved(files, &known.existing) {
+            return Ok(adopted);
+        }
+        let files = &*files;
+        let found = Scanned::new(files);
+        let moves = self.store.reading(|tx| {
+            let lost = |path: &str, _: &_| self.disk.lost(path, &found);
+            find_moves(tx, self.repo, files, &known.existing, lost).map_err(db_error)
+        })?;
+        let paths = files.iter().map(|file| file.relative_path.as_str());
+        let paths = paths.collect::<HashSet<_>>();
+        // 回收站的位置一段读一次：两段之间可能又有人删了、放回了文件夹。
+        let mut trashed = (self.slices.get(), None);
+        self.write_in_slices(&moves.into_groups(), |tx, group| {
+            let slice = self.slices.get();
+            if trashed.0 != slice {
+                trashed = (slice, None);
+            }
+            let places = || TrashedPlaces::new(&self.repo.library, &self.repo_root);
+            let fresh = |path: &str| {
+                let row = load_existing_asset_record(tx, &self.repo.library, path)?;
+                Ok::<_, rusqlite::Error>(same_row(known.existing.get(path), row.as_ref()))
+            };
+            for (source, file) in &group.files {
+                if is_gone(file) || !fresh(source)? || !fresh(&file.relative_path)? {
+                    self.contest();
+                    let files = group.files.iter();
+                    let held = files.map(|(_, file)| file.relative_path.clone());
+                    adopted.held.extend(held);
+                    return Ok(());
+                }
+            }
+            let moved = {
+                let trashed = trashed.1.get_or_insert_with(places);
+                carry_moved(tx, self.repo, group, &paths, trashed, &mut known.existing)?
+            };
+            self.total.borrow_mut().changed = true;
+            adopted.moved.extend(moved);
+            Ok(())
+        })?;
+        Ok(adopted)
+    }
+
+    /// 逐个比，把和库里不一样的分批写进去。`adopted` 是认过搬家的结果；`settled` 说一个文件和别的内容一样时
     /// 不用再记下来问要不要合成硬链接。
     pub(super) fn write_changed(
         &self,
         files: &mut [DiscoveredFile],
         known: &Known,
-        moved: &HashSet<String>,
+        adopted: &Adopted,
         settled: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         let sources = DefaultSources::load(self.service_root);
         let waiting = files
             .iter()
             .enumerate()
+            .filter(|(_, file)| !adopted.held.contains(&file.relative_path))
             .filter_map(|(index, file)| {
-                let moved = moved.contains(&file.relative_path);
+                let moved = adopted.moved.contains(&file.relative_path);
                 match known.need(file, moved, &sources) {
                     Need::Nothing => None,
                     Need::Ask(settled) => Some((index, Some(settled))),
@@ -480,8 +611,8 @@ impl<'a> SyncRun<'a> {
             let record = known.existing.get(path);
             let answer = answers.get(path);
             let gave = |plugin: &str| answer.is_some_and(|answer| answer.settled.contains(plugin));
-            // 文件变了的，以前答过的不算数了。
-            let kept = record.filter(|_| settled.is_some());
+            // 文件变了的、旁边增减过文件的，以前答过的不算数了。
+            let kept = record.filter(|_| settled.is_some() && !known.must_reask(file));
             let kept = kept.and_then(|record| record.defaults_from.as_deref());
             let stamp = sources.stamp(kept, gave);
             let stamp_only = settled.is_some()
@@ -490,7 +621,8 @@ impl<'a> SyncRun<'a> {
                     seeded.contains(&record.asset_id)
                         && !answer_adds(file, metadata_by_path.get(path), owed, answer)
                 });
-            if stamp_only && kept == Some(stamp.as_str()) {
+            let recorded = record.and_then(|record| record.defaults_from.as_deref());
+            if stamp_only && recorded == Some(stamp.as_str()) {
                 continue;
             }
             let palette = match record {
@@ -506,128 +638,122 @@ impl<'a> SyncRun<'a> {
                 skip_hardlink: settled_content(path),
             });
         }
-        if ready.is_empty() {
-            return Ok(());
-        }
-
-        let applied = self.store.writing(|tx| {
-            self.apply(tx, &ready, known, &plan, &answers)
-                .map_err(db_error)
-        })?;
-        let mut total = self.total.borrow_mut();
-        total.created_assets += applied.created_assets;
-        total.updated_assets += applied.updated_assets;
-        total.created_events += applied.created_events;
-        total.changed |= applied.created_assets + applied.updated_assets > 0;
-        Ok(())
+        // 占写锁以前先都看一眼磁盘，慢的盘上拿到锁以后再看就快了。
+        ready.retain(|item| {
+            let gone = is_gone(item.file);
+            if gone {
+                self.contest();
+            }
+            !gone
+        });
+        let now = now_rfc3339();
+        self.write_in_slices(&ready, |tx, item| {
+            self.apply(tx, item, known, &plan, &answers, &now)
+        })
     }
 
-    /// 在一个事务里写一批。和开头看到的不一样的留着不动。
+    /// 写一个文件。和开头看到的不一样的留着不动。
     fn apply(
         &self,
         tx: &Transaction<'_>,
-        ready: &[Ready<'_>],
+        item: &Ready<'_>,
         known: &Known,
         plan: &RereadPlan,
         answers: &BTreeMap<String, FileDefaults>,
-    ) -> Result<AssetSyncApplyResult, rusqlite::Error> {
-        let now = now_rfc3339();
-        let mut applied = AssetSyncApplyResult::default();
-        for item in ready {
-            let path = &item.file.relative_path;
-            let row = load_existing_asset_record(tx, &self.repo.library, path)?;
-            if !same_row(known.existing.get(path), row.as_ref()) || is_gone(item.file) {
-                self.contest();
-                continue;
-            }
-            if item.stamp_only {
-                if let Some(row) = &row {
-                    asset_store::note_defaults(tx, &row.asset_id, &item.stamp)?;
-                }
-                continue;
-            }
-            let mut update = plan.update_of(path, answers);
-            update.palette = &item.palette;
-            update.stamp = &item.stamp;
-            let result = upsert_discovered_asset(
-                tx,
-                self.repo,
-                item.file,
-                row,
-                item.skip_hardlink,
-                update,
-                &self.mirror_keys,
-                &now,
-                self.origin,
-            )?;
-            applied.created_assets += result.created_assets;
-            applied.updated_assets += result.updated_assets;
-            applied.created_events += result.created_events;
+        now: &str,
+    ) -> Result<(), rusqlite::Error> {
+        let path = &item.file.relative_path;
+        let row = load_existing_asset_record(tx, &self.repo.library, path)?;
+        if !same_row(known.existing.get(path), row.as_ref()) || is_gone(item.file) {
+            self.contest();
+            return Ok(());
         }
-        Ok(applied)
-    }
-
-    /// 库里有、这次没扫到的标成不见了。又在磁盘上的，和开头看到的不是同一行的，都不标。
-    fn mark_missing(&self, known: &Known, found: &HashSet<String>) -> Result<(), String> {
-        let missing = known
-            .existing
-            .iter()
-            .filter(|(path, record)| record.status != "deleted" && !found.contains(*path))
-            .collect::<Vec<_>>();
-        let mut spelled = None;
-        for batch in missing.chunks(WRITE_BATCH) {
-            self.cancellation.checkpoint()?;
-            let marked = self.store.writing(|tx| {
-                let now = now_rfc3339();
-                let mut marked = 0;
-                for (path, record) in batch {
-                    let row = load_existing_asset_record(tx, &self.repo.library, path)
-                        .map_err(db_error)?;
-                    if !same_row(Some(record), row.as_ref())
-                        || (self.on_disk(path) && !spelled_otherwise(path, found, &mut spelled))
-                    {
-                        self.contest();
-                        continue;
-                    }
-                    mark_scanned_asset_missing(
-                        tx,
-                        self.repo,
-                        &record.asset_id,
-                        path,
-                        &now,
-                        self.origin,
-                    )
-                    .map_err(db_error)?;
-                    marked += 1;
-                }
-                Ok(marked)
-            })?;
-            let mut total = self.total.borrow_mut();
-            total.deleted_assets += marked;
-            total.created_events += marked;
-            total.changed |= marked > 0;
+        if item.stamp_only {
+            if let Some(row) = &row {
+                asset_store::note_defaults(tx, &row.asset_id, &item.stamp)?;
+            }
+            return Ok(());
         }
+        let mut update = plan.update_of(path, answers);
+        update.palette = &item.palette;
+        update.stamp = &item.stamp;
+        let result = upsert_discovered_asset(
+            tx,
+            self.repo,
+            item.file,
+            row,
+            item.skip_hardlink,
+            update,
+            &self.mirror_keys,
+            now,
+            self.origin,
+        )?;
+        let mut total = self.total.borrow_mut();
+        total.created_assets += result.created_assets;
+        total.updated_assets += result.updated_assets;
+        total.created_events += result.created_events;
+        total.changed = true;
         Ok(())
     }
 
-    /// 文件夹、互为别名的素材、来源管理的那些和网易云目录缓存，不一样才写。
+    /// 库里有、这次没扫到的标成不见了。又在磁盘上的，和开头看到的不是同一行的，都不标。
+    fn mark_missing(&self, known: &Known, found: &Scanned<'_>) -> Result<(), String> {
+        let lost = |path: &str| {
+            let lost = self.disk.lost(path, found);
+            if !lost {
+                self.contest();
+            }
+            lost
+        };
+        let missing = known
+            .existing
+            .iter()
+            .filter(|(path, record)| record.status != "deleted" && !found.contains(path))
+            .filter(|(path, _)| lost(path))
+            .collect::<Vec<_>>();
+        self.write_in_slices(&missing, |tx, (path, record)| {
+            let row = load_existing_asset_record(tx, &self.repo.library, path)?;
+            if !same_row(Some(record), row.as_ref()) {
+                self.contest();
+                return Ok(());
+            }
+            if !lost(path) {
+                return Ok(());
+            }
+            let id = &record.asset_id;
+            mark_scanned_asset_missing(tx, self.repo, id, path, &now_rfc3339(), self.origin)?;
+            let mut total = self.total.borrow_mut();
+            total.deleted_assets += 1;
+            total.created_events += 1;
+            total.changed = true;
+            Ok(())
+        })
+    }
+
+    /// 文件夹、互为别名的素材、来源管理的那些和网易云目录缓存，不一样才写。`asked` 是这一遍把里面都重新问过
+    /// 一遍的文件夹，有文件先留着没写的不划掉。
     fn finish_round(
         &self,
         files: &[DiscoveredFile],
-        folders: &[DirectoryRecord],
-        directories: &[DirectoryRecord],
+        (folders, directories): (&[DirectoryRecord], &[DirectoryRecord]),
+        asked: &HashMap<String, String>,
         source: &SourceTables,
         source_state: Option<SourceRepositoryStateSnapshot>,
     ) -> Result<(), String> {
         self.cancellation.checkpoint()?;
         let repo_id = &self.repo.library;
-        let changes = FolderChanges::between(folders, directories, |path| {
-            self.repo_root.join(path).is_dir()
-        });
+        let asked = Some(asked).filter(|_| self.contested.get() == 0);
+        let changes =
+            FolderChanges::between(folders, directories, |path| self.disk.has_folder(path));
         let candidates = self.store.writing(|tx| {
             let now = now_rfc3339();
             let mut changed = false;
-            let is_dir = |path: &str| self.is_local().then(|| self.repo_root.join(path).is_dir());
+            let is_dir = |path: &str, listed: bool| {
+                self.disk.is_local().then(|| match listed {
+                    true => self.disk.has_folder(path),
+                    false => self.disk.lists_folder(path),
+                })
+            };
             let folders = changes.apply(tx, repo_id, is_dir).map_err(db_error)?;
             changed |= folders.changed;
             (0..folders.contested).for_each(|_| self.contest());
@@ -649,6 +775,9 @@ impl<'a> SyncRun<'a> {
                     }
                 }
                 refresh_netease_directory_cache(tx, repo_id, files)?;
+                if let Some(asked) = asked {
+                    settle_folders(tx, repo_id, asked)?;
+                }
                 note_first_sync(tx, repo_id, &now)?;
                 Ok(count_pending_hardlink_candidates(tx, repo_id).unwrap_or(0))
             };
@@ -661,31 +790,12 @@ impl<'a> SyncRun<'a> {
         self.total.borrow_mut().hardlink_candidates = candidates;
         Ok(())
     }
-
-    /// 本机资源库里这条路径上现在是不是有文件。本来就不收的不算；来源的路径不对应磁盘，都算没有。
-    fn on_disk(&self, path: &str) -> bool {
-        self.is_local()
-            && !is_unlisted_path(path)
-            && fs::symlink_metadata(self.repo_root.join(path)).is_ok_and(|info| info.is_file())
-    }
 }
 
 /// 扫到以后又不在磁盘上了。看不清的（没有权限之类）不算。
 fn is_gone(file: &DiscoveredFile) -> bool {
     let path = file.absolute_path.as_deref().filter(|_| !file.is_virtual);
     path.is_some_and(|path| matches!(path.try_exists(), Ok(false)))
-}
-
-/// 不分大小写的磁盘上只改了大小写时，旧名字也打得开：这次扫到了它的新写法，旧的就是没了。
-fn spelled_otherwise(
-    path: &str,
-    found: &HashSet<String>,
-    spelled: &mut Option<HashSet<String>>,
-) -> bool {
-    let lower = || found.iter().map(|path| path.to_lowercase()).collect();
-    spelled
-        .get_or_insert_with(lower)
-        .contains(&path.to_lowercase())
 }
 
 /// 还是开头看到的那一行：没有换过素材、改过名、动过元数据。封面不算，后台随时在补。

@@ -34,6 +34,8 @@ fn library_of(plugin_id: &str, label: &str, file: &str, content: &[u8]) -> Libra
     Library::with_plugin(label, &manifest, &[(file, content)])
 }
 
+mod neighbours;
+
 /// 一个字段的值和填它的插件。
 type Field = (Value, Option<String>);
 
@@ -139,7 +141,9 @@ impl Library {
 
     /// 换掉文件内容，修改时间也往后挪，不靠运气落在另一个时刻。
     fn rewrite(&self, path: &str, content: &[u8], later: u64) {
-        fs::write(self.folder.join(path), content).expect("写文件");
+        let file = self.folder.join(path);
+        fs::create_dir_all(file.parent().expect("文件夹")).expect("建文件夹");
+        fs::write(file, content).expect("写文件");
         self.touch(path, later);
     }
 
@@ -566,6 +570,8 @@ fn a_picture_that_starts_or_stops_moving_follows_its_content() {
 #[test]
 fn an_unchanged_file_is_only_asked_about_by_a_newer_plugin() {
     let library = library("reread-version", "a.facts", BEFORE.as_bytes());
+    // 插件记次数的 `calls` 也收进来，以后旁边不再多出文件。
+    library.sync();
     let column = |name: &str| -> String {
         let sql = format!("SELECT {name} FROM assets WHERE path = 'a.facts'");
         let database = library.database();
