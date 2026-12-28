@@ -729,3 +729,73 @@ fn numbered_pictures_are_listed_in_page_order() {
 
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
+
+/// 来源资源库（Eagle 这样的）的回收站：第一层列得出文件夹和散着的文件，一层层打开也对，只列这一层的。
+///
+/// 测试里只有本机文件系统插件有适配器，让它不提供本机根目录，就和这类来源走一样的路。
+#[test]
+fn the_top_of_a_source_trash_is_listed() {
+    let (state, root, _, _) = create_test_state("source-trash");
+    install_local_filesystem_test_plugin(&state);
+    write_test_plugin_archive_with_manifest(
+        &runtime_plugins_dir(&state.root).join("local-filesystem.momoplug"),
+        test_plugin_manifest_json(
+            LOCAL_FILESYSTEM_PLUGIN_ID,
+            "Managed",
+            serde_json::json!({
+                "kind": "filesystem",
+                "category": "source",
+                "type": { "layer": "source", "kind": "filesystem" },
+                "capabilities": ["browse", "read", "write", "sync"],
+                "permissions": ["filesystem:read", "filesystem:write"],
+                "runtime": "manifest-only"
+            }),
+        ),
+    );
+    let folder = root.join("素材.library");
+    fs::create_dir_all(&folder).expect("library");
+    let request = RepositoryMutationRequest {
+        repo_id: None,
+        name: "素材".to_string(),
+        path: folder.to_string_lossy().to_string(),
+        backend_plugin_id: Some(LOCAL_FILESYSTEM_PLUGIN_ID.to_string()),
+        backend_config: None,
+        skip_initial_sync: false,
+    };
+    let created = state.create_repository(request).expect("library");
+    let repo_id = created.repository.repo_id;
+    let connection = super::grouping::open(&state, &repo_id);
+    let library = library_of(&state, &repo_id);
+    for path in ["散的.png", "图/一.png", "图/里/二.png", "图片/三.png"] {
+        connection
+            .execute(
+                "INSERT INTO source_trash_entries VALUES (?1, ?2, ?2, 'file', '1', NULL)",
+                params![library, path],
+            )
+            .expect("trash entry");
+    }
+    drop(connection);
+    let listed = |path: &str| {
+        let request = FileBrowserRequest {
+            repo_id: repo_id.clone(),
+            directory_path: Some(path.to_string()),
+            include_tree: Some(false),
+            special_location: Some("trash".to_string()),
+            offset: None,
+            limit: None,
+            sort: None,
+        };
+        let entries = state.load_file_browser(request).expect("trash").entries;
+        let entries = entries.into_iter();
+        entries
+            .map(|entry| format!("{} {}", entry.kind, entry.path))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed("图"), ["directory 图/里", "file 图/一.png"]);
+    assert_eq!(listed("图/里"), ["file 图/里/二.png"]);
+    assert_eq!(
+        listed(""),
+        ["directory 图", "directory 图片", "file 散的.png"]
+    );
+    fs::remove_dir_all(root).expect("cleanup");
+}

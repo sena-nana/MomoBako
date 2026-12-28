@@ -198,9 +198,12 @@ pub(super) fn trash_path_matches_or_descends(path: &str, ancestor: &str) -> bool
     path == ancestor || path.starts_with(&format!("{ancestor}/"))
 }
 
+/// `path` 在 `ancestor` 里面的那一段，就是它自己时为空，不在里面时没有。`ancestor` 为空是最外层，什么都在里面。
 pub(super) fn relative_suffix(path: &str, ancestor: &str) -> Option<String> {
     if path == ancestor {
         Some(String::new())
+    } else if ancestor.is_empty() {
+        Some(path.to_string())
     } else {
         path.strip_prefix(&format!("{ancestor}/"))
             .map(ToString::to_string)
