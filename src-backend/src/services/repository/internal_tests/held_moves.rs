@@ -308,3 +308,143 @@ fn the_worker_finishes_held_moves_by_itself() {
         library.finish();
     }
 }
+
+/// 调到真就算用户取消了。
+#[derive(Default)]
+struct Switch(std::sync::atomic::AtomicBool);
+
+impl CancellationCheck for Switch {
+    fn is_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Switch {
+    fn cancel(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// 没做完的一次同步怎么停在认搬家以前。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stop {
+    Cancelled,
+    /// 列文件时整个文件夹打不开。
+    NotListed,
+}
+
+/// 第一段写完就取消，或者让列文件失败。
+fn stop_early(state: &RepositoryState, library: &Library, stop: Stop) {
+    let away = library.folder.with_file_name("library-away");
+    let switch = Switch::default();
+    let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
+        work()?;
+        match stop {
+            Stop::Cancelled => switch.cancel(),
+            Stop::NotListed => fs::rename(&library.folder, &away).expect("away"),
+        }
+        Ok(())
+    };
+    let request = SyncRequest {
+        repo_id: library.repo_id.clone(),
+    };
+    let result = state.sync_repository_in_steps(request, &locked, &switch);
+    if stop == Stop::NotListed {
+        fs::rename(&away, &library.folder).expect("back");
+    }
+    assert!(result.is_err(), "{stop:?}");
+}
+
+/// 留着以后又有一次同步没做到认搬家就停了：留着的还算数，报来的变化不写，下次做完的同步照样认得出来。
+#[test]
+fn a_sync_that_stops_early_keeps_what_is_held() {
+    for stops in [
+        &[Stop::Cancelled][..],
+        &[Stop::NotListed],
+        &[Stop::NotListed, Stop::Cancelled],
+    ] {
+        let library = library("held-stopped");
+        let ids = NAMES.map(|name| library.asset(&format!("旧/{name}")));
+        let folders = ["旧", "旧/里"].map(|path| library.folder_id(path));
+        library.rename("旧", "新");
+        sync_held(&library.state, &library);
+        for stop in stops {
+            stop_early(&library.state, &library, *stop);
+        }
+        library.sync_paths(&["新/小.txt"]);
+        assert_eq!(library.asset("新/小.txt"), None, "{stops:?}");
+        assert_eq!(library.folder_id("新"), None, "{stops:?}");
+        assert_eq!(NAMES.map(|name| library.asset(&format!("旧/{name}"))), ids);
+
+        library.sync();
+        assert_eq!(NAMES.map(|name| library.asset(&format!("新/{name}"))), ids);
+        assert_eq!(["新", "新/里"].map(|path| library.folder_id(path)), folders);
+        assert_eq!(tags(&library, "新/小.txt"), ["原来的"]);
+        assert_eq!(deleted(&library), 0);
+        library.finish();
+    }
+}
+
+/// 失败了隔一会儿自己再来，取消了、移除了的不来。
+#[test]
+fn only_a_failed_sync_is_repeated() {
+    let wait = Duration::from_millis(1_100);
+    for stop in [Stop::NotListed, Stop::Cancelled] {
+        let library = library("held-repeated");
+        library.rename("旧", "新");
+        sync_held(&library.state, &library);
+        stop_early(&library.state, &library, stop);
+        assert!(library.state.held_moves_due().is_empty(), "还没到时候");
+        std::thread::sleep(wait);
+        let due = library.state.held_moves_due();
+        assert_eq!(due.len(), usize::from(stop == Stop::NotListed), "{stop:?}");
+        library
+            .state
+            .stop_removed_follow_ups(&HashSet::from([library.repo_id.as_str()]));
+        assert_eq!(library.state.held_moves_due(), due, "还登记着的不管");
+        library.state.stop_removed_follow_ups(&HashSet::new());
+        assert!(library.state.held_moves_due().is_empty());
+        library.finish();
+    }
+}
+
+/// 自己重做的正在跑，用户打开这个库并到一起；又关掉时两边都停。
+#[test]
+fn cancelling_a_joined_repeat_stops_it() {
+    let library = library("held-joined");
+    library.rename("旧", "新");
+    sync_held(&library.state, &library);
+    let state = &library.state;
+    let switch = Switch::default();
+    let request = SyncRequest {
+        repo_id: library.repo_id.clone(),
+    };
+    let pass = state
+        .enter_changed_paths(&library.repo_id)
+        .expect("nobody else");
+    std::thread::scope(|scope| {
+        let opened = scope.spawn(|| {
+            let locked = |_: &mut dyn FnMut() -> Result<(), String>| panic!("不该自己跑");
+            state.sync_repository_in_steps(request, &locked, &switch)
+        });
+        let steps = Cell::new(0);
+        // 占着写锁的第一段里取消，等那边放手了再接着做。
+        let opened = Cell::new(Some(opened));
+        let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
+            steps.set(steps.get() + 1);
+            if let Some(opened) = opened.take() {
+                switch.cancel();
+                assert!(opened.join().expect("joined").is_err());
+            }
+            work()
+        };
+        let repeated = state.sync_held_moves(&library.repo_id, &pass, &locked);
+        assert_eq!(repeated.expect("held").unwrap_err(), CANCELLED);
+        assert_eq!(steps.get(), 1);
+    });
+    drop(pass);
+    library.sync_paths(&["新/小.txt"]);
+    assert_eq!(library.folder_id("新"), None);
+    assert!(state.held_moves_due().is_empty());
+    library.finish();
+}

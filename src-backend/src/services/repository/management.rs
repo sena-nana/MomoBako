@@ -572,8 +572,22 @@ pub(super) fn sync_repository_in_steps(
     locked: Locked<'_>,
     cancellation: &dyn CancellationCheck,
 ) -> Result<SyncResult, String> {
-    cancellation.checkpoint()?;
     let repo_id = request.repo_id.as_str();
+    let result = sync_or_join(state, repo_id, locked, cancellation);
+    if result.is_err() && cancellation.is_cancelled() {
+        // 不管取消在哪一步，都不自己重做；等着的正是自己重做的那次，它也跟着停。
+        state.sync_gate.stop_follow_ups(|id| id == repo_id);
+    }
+    result
+}
+
+fn sync_or_join(
+    state: &RepositoryState,
+    repo_id: &str,
+    locked: Locked<'_>,
+    cancellation: &dyn CancellationCheck,
+) -> Result<SyncResult, String> {
+    cancellation.checkpoint()?;
     let pass = match state.sync_gate.enter(repo_id, cancellation)? {
         Turn::Mine(pass) => pass,
         Turn::Shared(result) => return Ok(result),
@@ -593,14 +607,18 @@ pub(super) fn sync_held_moves(
     pass: &SyncPass<'_>,
     locked: Locked<'_>,
 ) -> Option<Result<SyncResult, String>> {
-    if !state.sync_gate.begin_follow_up(repo_id) {
-        return None;
-    }
+    let follow_up = state.sync_gate.begin_follow_up(repo_id)?;
     log_sync_start(repo_id);
     let again = || pass.wanted_again();
-    let result = sync_whole_repository(state, repo_id, Some(locked), &NeverCancelled, &again);
+    let result = sync_whole_repository(state, repo_id, Some(locked), &follow_up, &again);
     match &result {
         Ok(result) => log_sync_success(result),
+        Err(_) if follow_up.is_cancelled() => log_repository_management(
+            "info",
+            "heldMovesSyncStopped",
+            "为留着的搬家再同步，做到一半停下了。",
+            serde_json::json!({ "repoId": repo_id }),
+        ),
         Err(error) => log_repository_management(
             "warn",
             "heldMovesSyncFailed",
@@ -667,7 +685,7 @@ fn sync_whole_repository(
     // 缺了数据库的先在这里建好，后面每一段只管打开。
     drop(state.open_repository_connection(&repo)?);
     let store = InSteps::new(state, &repo.library, locked);
-    let mut held = HeldMoves::default();
+    let mut held = state.sync_gate.lend_held(repo_id);
     let result = sync_repository_files(
         &state.root,
         &repo,
@@ -676,7 +694,8 @@ fn sync_whole_repository(
         wanted_again,
         &mut held,
     );
-    state.sync_gate.note_held(repo_id, held);
+    let cancelled = cancellation.is_cancelled();
+    state.sync_gate.note_held(repo_id, held, cancelled);
     let result = result?;
     let mut remember = || {
         let registry = open_registry_connection(&state.registry_path)?;

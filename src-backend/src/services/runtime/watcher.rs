@@ -104,6 +104,8 @@ pub(crate) fn sync_watched_paths(
     watcher_handle: &Arc<Mutex<RepositoryWatcher>>,
 ) -> Result<(), String> {
     let repositories = repository_state.list_repositories_without_asset_counts()?;
+    let kept = repositories.iter().map(|repo| repo.repo_id.as_str());
+    repository_state.stop_removed_follow_ups(&kept.collect());
     let desired_paths = repositories
         .into_iter()
         .filter_map(|repository| repository_watch_path(&repository))

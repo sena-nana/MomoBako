@@ -155,8 +155,8 @@ impl dyn SyncStore + '_ {
     }
 }
 
-/// 整库同步。`wanted_again` 在扫完一遍以后问：又有人要同步的话再来一遍。`held` 交回最后一遍还留着没写的搬家，
-/// 同步失败了也交回。
+/// 整库同步。`wanted_again` 在扫完一遍以后问：又有人要同步的话再来一遍。`held` 进来时是以前留着没写的搬家，
+/// 做完了换成最后一遍还留着的；没做完的保留原来的，再添上这次留下的。
 pub(super) fn sync_repository_files(
     service_root: &Path,
     repo: &RepositoryRecord,
@@ -450,10 +450,12 @@ impl<'a> SyncRun<'a> {
         known: &mut Known,
         held: &mut HeldMoves,
     ) -> Result<HashSet<String>, String> {
-        *held = HeldMoves::default();
+        // 认完、写完了才换掉以前留着的，断在中间的两边都算。
+        let mut now = HeldMoves::default();
         hash_arrivals(files, &known.existing, self.cancellation)?;
         let mut adopted = HashSet::new();
         if !may_have_moved(files, &known.existing) {
+            *held = now;
             return Ok(adopted);
         }
         let files = &*files;
@@ -484,6 +486,7 @@ impl<'a> SyncRun<'a> {
                 let moved = !is_gone(file) && self.disk.lost(source, &found);
                 if !moved || !same(source)? || !fresh(&file.relative_path)? {
                     self.contest();
+                    now.hold(group);
                     held.hold(group);
                     return Ok(());
                 }
@@ -496,6 +499,7 @@ impl<'a> SyncRun<'a> {
             adopted.extend(moved);
             Ok(())
         })?;
+        *held = now;
         if !held.is_empty() {
             self.log(
                 "movesHeld",
