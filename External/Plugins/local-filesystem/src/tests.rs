@@ -250,3 +250,72 @@ fn empty_index_search_falls_back_to_recursive_scan_when_visible_entries_exist() 
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].relative_path, "albums/demo.mp3");
 }
+
+/// 列的途中没了的子条目跳过，别的照列；根目录自己没了要报错，不能当成空的资源库。
+#[test]
+fn entries_that_vanish_are_skipped_but_a_lost_root_is_an_error() {
+    let workspace = TestWorkspace::new("vanished");
+    let root = &workspace.root;
+    fs::create_dir_all(root.join("a/b")).expect("folder");
+    fs::write(root.join("a/b/kept.txt"), b"kept").expect("file");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("nowhere"), root.join("a/broken")).expect("link");
+
+    let paths = |files: Vec<DiscoveredFile>| {
+        let paths = files.into_iter().map(|file| file.relative_path);
+        paths.collect::<Vec<_>>()
+    };
+    assert_eq!(paths(collect_files(root).expect("files")), ["a/b/kept.txt"]);
+    let listed = local_directory_entries(root, &root.join("a")).expect("entries");
+    let names = listed.iter().map(|entry| entry.name.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["b"]);
+    assert!(build_directory_node(root, "a/gone")
+        .expect("gone")
+        .is_none());
+    assert!(build_directory_node(root, "a/b/kept.txt/x")
+        .expect("under a file")
+        .is_none());
+
+    let lost = root.join("lost");
+    assert!(collect_files(&lost).is_err());
+    assert!(build_directory_tree(&lost).is_err());
+}
+
+/// 一边列一边有人删了又建：每次都列得出来，没动过的一个不少。
+#[test]
+fn listing_survives_folders_moving_underneath() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let workspace = TestWorkspace::new("moving");
+    let root = &workspace.root;
+    for index in 0..20 {
+        fs::create_dir_all(root.join(format!("still/{index}"))).expect("folder");
+        fs::write(root.join(format!("still/{index}/a.txt")), b"a").expect("file");
+    }
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                for index in 0..20 {
+                    let folder = root.join(format!("busy/{index}/deep"));
+                    let _ = fs::create_dir_all(&folder);
+                    let _ = fs::write(folder.join("b.txt"), b"b");
+                }
+                let _ = fs::remove_dir_all(root.join("busy"));
+            }
+        });
+        let results = (0..150)
+            .map(|_| {
+                let files = collect_files(root)?;
+                let tree = build_directory_tree(root)?;
+                let still = |file: &&DiscoveredFile| file.relative_path.starts_with("still/");
+                Ok((files.iter().filter(still).count(), tree.len()))
+            })
+            .collect::<Result<Vec<_>, String>>();
+        done.store(true, Ordering::Relaxed);
+        let results = results.expect("listing");
+        assert!(results
+            .iter()
+            .all(|(files, tree)| *files == 20 && *tree >= 1));
+    });
+}

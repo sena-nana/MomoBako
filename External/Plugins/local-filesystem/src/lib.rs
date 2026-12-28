@@ -273,15 +273,20 @@ fn ensure_attachable(repo_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 列出全部文件。列到一半被删掉、移走的跳过，根目录自己没了才报错。
 fn collect_files(repo_root: &Path) -> Result<Vec<DiscoveredFile>, String> {
     let mut files = Vec::new();
     for entry in plugin_recursive_walk(repo_root) {
-        let entry = entry.map_err(|error| error.to_string())?;
+        let Some(entry) = walked(entry)? else {
+            continue;
+        };
         if entry.file_type().is_dir() {
             continue;
         }
         let path = entry.path();
-        let metadata = entry.metadata().map_err(|error| error.to_string())?;
+        let Some(metadata) = walked(entry.metadata())? else {
+            continue;
+        };
         let relative_path = relative_path(repo_root, &path)?;
         files.push(DiscoveredFile {
             absolute_path: path.clone(),
@@ -306,7 +311,38 @@ fn collect_files(repo_root: &Path) -> Result<Vec<DiscoveredFile>, String> {
             relative_path,
         });
     }
+    // 根目录没了时里面的都当成跳过，交回去就成了一个空的资源库。
+    ensure_attachable(repo_root)?;
     finalize_discovered_files(files)
+}
+
+/// 遍历时已经不在的是空，别的错照报。
+fn walked<T>(entry: Result<T, jwalk::Error>) -> Result<Option<T>, String> {
+    match entry {
+        Ok(entry) => Ok(Some(entry)),
+        Err(error) if error.io_error().is_some_and(is_gone) => {
+            eprintln!("[local-filesystem] skipped an entry that is gone: {error}");
+            Ok(None)
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// 列的途中已经不在的是空，别的错照报。
+fn still_there<T>(result: std::io::Result<T>) -> Result<Option<T>, String> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if is_gone(&error) => {
+            eprintln!("[local-filesystem] skipped an entry that is gone: {error}");
+            Ok(None)
+        }
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+fn is_gone(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
 fn collect_files_with_mode(
@@ -444,7 +480,9 @@ fn push_discovered_file(
     {
         return Ok(());
     }
-    let metadata = fs::metadata(path).map_err(io_error)?;
+    let Some(metadata) = still_there(fs::metadata(path))? else {
+        return Ok(());
+    };
     let relative_path = indexed_relative_path(repo_root, path)?;
     files.push(DiscoveredFile {
         absolute_path: path.to_path_buf(),
@@ -582,8 +620,8 @@ fn build_directory_tree(repo_root: &Path) -> Result<Vec<FileTreeNode>, String> {
     let mut children = Vec::new();
     for entry in fs::read_dir(repo_root).map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
-        let metadata = entry.metadata().map_err(io_error)?;
-        if !metadata.is_dir() {
+        let metadata = still_there(entry.metadata())?;
+        if !metadata.is_some_and(|metadata| metadata.is_dir()) {
             continue;
         }
 
@@ -592,36 +630,46 @@ fn build_directory_tree(repo_root: &Path) -> Result<Vec<FileTreeNode>, String> {
             continue;
         }
 
-        children.push(build_directory_node(repo_root, &name)?);
+        children.extend(build_directory_node(repo_root, &name)?);
     }
 
+    ensure_attachable(repo_root)?;
     children.sort_by(|left, right| left.label.to_lowercase().cmp(&right.label.to_lowercase()));
     Ok(children)
 }
 
-fn build_directory_node(repo_root: &Path, relative_path: &str) -> Result<FileTreeNode, String> {
+/// 一个文件夹和里面的。轮到它时已经不在的是空。
+fn build_directory_node(
+    repo_root: &Path,
+    relative_path: &str,
+) -> Result<Option<FileTreeNode>, String> {
     let abs_path = resolve_relative_path(repo_root, relative_path)?;
     let mut children = Vec::new();
     let mut file_count = 0;
+    let Some(entries) = still_there(fs::read_dir(&abs_path))? else {
+        return Ok(None);
+    };
 
-    for entry in fs::read_dir(&abs_path).map_err(io_error)? {
+    for entry in entries {
         let entry = entry.map_err(io_error)?;
         let name = entry.file_name().to_string_lossy().to_string();
         if is_unlisted(&name) {
             continue;
         }
-        let metadata = entry.metadata().map_err(io_error)?;
+        let Some(metadata) = still_there(entry.metadata())? else {
+            continue;
+        };
         if !metadata.is_dir() {
             file_count += 1;
             continue;
         }
 
         let child_path = join_relative_path(relative_path, &name);
-        children.push(build_directory_node(repo_root, &child_path)?);
+        children.extend(build_directory_node(repo_root, &child_path)?);
     }
 
     children.sort_by(|left, right| left.label.to_lowercase().cmp(&right.label.to_lowercase()));
-    Ok(FileTreeNode {
+    Ok(Some(FileTreeNode {
         path: relative_path.to_string(),
         label: Path::new(relative_path)
             .file_name()
@@ -629,7 +677,7 @@ fn build_directory_node(repo_root: &Path, relative_path: &str) -> Result<FileTre
             .unwrap_or_else(|| relative_path.to_string()),
         file_count,
         children,
-    })
+    }))
 }
 
 fn local_directory_entries(
@@ -644,7 +692,9 @@ fn local_directory_entries(
         if is_unlisted(&name) {
             continue;
         }
-        let metadata = fs::metadata(&path).map_err(io_error)?;
+        let Some(metadata) = still_there(fs::metadata(&path))? else {
+            continue;
+        };
         entries.push(FileSystemEntry {
             path: relative_path(repo_root, &path)?,
             name,
