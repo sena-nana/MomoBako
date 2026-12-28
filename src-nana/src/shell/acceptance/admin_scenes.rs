@@ -517,6 +517,7 @@ fn local_summary() -> RepositorySummary {
 /// 已登录的网易云仓库，缓存放在本地目录。
 fn netease_summary() -> RepositorySummary {
     RepositorySummary {
+        synced: false,
         repo_id: NETEASE_REPO_ID.into(),
         name: "Netease Cloud Music Source 10086".into(),
         path: "netease-cloud-music://account/10086".into(),

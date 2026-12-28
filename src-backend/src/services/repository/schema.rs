@@ -106,7 +106,9 @@ CREATE TABLE IF NOT EXISTS repositories (
   root_path TEXT NOT NULL UNIQUE,
   schema_version INTEGER NOT NULL,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  -- 整库同步第一次完整做完的时间，空着是从来没有做完过。
+  first_synced_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS assets (
@@ -131,6 +133,8 @@ CREATE TABLE IF NOT EXISTS assets (
   local_absolute_path TEXT,
   -- 同步什么时候发现文件不见了；在程序里删掉的没有。认搬家要用（sync_moves）。
   missing_since TEXT,
+  -- 默认元数据由谁补齐过，同步靠它认出不用再问插件的（sync_unchanged）。
+  defaults_from TEXT,
   FOREIGN KEY(repo_id) REFERENCES repositories(repo_id)
 );
 

@@ -24,6 +24,8 @@ pub struct RepositoryState {
     pub(super) initialized: Mutex<bool>,
     pub(super) structure_refresh_tx: Mutex<Option<Sender<RepositoryStructureRefreshRequest>>>,
     pub(super) refreshing_repo_ids: Mutex<BTreeSet<String>>,
+    /// 同一个资源库同时只跑一次同步。
+    pub(super) sync_gate: SyncGate,
     /// 在列表里降级显示的资源库和告警过的原因，原因没变就不重复告警。
     pub(super) degraded_listing_reasons: Mutex<BTreeMap<String, String>>,
     pub(super) event_sink: Mutex<Option<Arc<dyn HostEventSink>>>,
@@ -42,6 +44,7 @@ impl RepositoryState {
             initialized: Mutex::new(false),
             structure_refresh_tx: Mutex::new(None),
             refreshing_repo_ids: Mutex::new(BTreeSet::new()),
+            sync_gate: SyncGate::default(),
             degraded_listing_reasons: Mutex::new(BTreeMap::new()),
             event_sink: Mutex::new(None),
             watching: gather::Watching::default(),
@@ -186,6 +189,11 @@ impl RepositoryState {
         latest_directory_indexed_at(&connection, &repo.library).map_err(db_error)
     }
 
+    /// 监听报来的变化现在能不能处理。整库同步在跑时不行，等它跑完再来；处理完以前拿着返回的不放。
+    pub(crate) fn enter_changed_paths(&self, repo_id: &str) -> Option<SyncPass<'_>> {
+        self.sync_gate.try_enter(repo_id)
+    }
+
     /// Initializes registry storage lazily before repository operations run.
     pub fn ensure_initialized(&self) -> Result<(), String> {
         let mut initialized = self
@@ -216,12 +224,13 @@ impl RepositoryState {
         repositories
             .into_iter()
             .map(|mut repo| {
-                let asset_count = self.listed_asset_count(&repo)?;
+                let (asset_count, synced) = self.listed_contents(&repo)?;
                 if repo.summary.status != "missing" {
                     repo.learn_again(&self.root, &registry);
                 }
                 Ok(RepositorySummary {
                     asset_count,
+                    synced,
                     ..repo.summary
                 })
             })
@@ -240,25 +249,26 @@ impl RepositoryState {
             .collect())
     }
 
-    /// 列表里的资源数。后端插件未注册、存储要重建却没建成、或者库是更新版本升级过的时只列出不打开，资源数记 0，
-    /// 免得一个资源库拖垮整张列表。
-    fn listed_asset_count(&self, repo: &RepositoryRecord) -> Result<i64, String> {
+    /// 列表里的资源数，和有没有完整同步过。后端插件未注册、存储要重建却没建成、或者库是更新版本升级过的时只列出
+    /// 不打开，资源数记 0，免得一个资源库拖垮整张列表。
+    fn listed_contents(&self, repo: &RepositoryRecord) -> Result<(i64, bool), String> {
         if repo.summary.status == "missing" {
-            return Ok(0);
+            return Ok((0, false));
         }
         // 插件未注册时连存储放在资源库目录还是服务目录都定不了，不能去碰存储。
         if !backend_summary_is_registered(&repo.summary.backend) {
             self.track_listing_degraded(repo, Some("后端插件未注册。"));
-            return Ok(0);
+            return Ok((0, false));
         }
         match self.open_repository_storage(&repo)? {
             RepositoryStorage::Ready(connection) => {
                 self.track_listing_degraded(repo, None);
-                load_active_asset_count(&connection).map_err(db_error)
+                let count = load_active_asset_count(&connection).map_err(db_error)?;
+                Ok((count, was_synced(&connection, &repo.library)?))
             }
             RepositoryStorage::RebuildPending(reason) | RepositoryStorage::NewerVersion(reason) => {
                 self.track_listing_degraded(repo, Some(&reason));
-                Ok(0)
+                Ok((0, false))
             }
         }
     }

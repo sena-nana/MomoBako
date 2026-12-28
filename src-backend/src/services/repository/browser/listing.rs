@@ -3,7 +3,7 @@
 use super::ordering::{sort_by_path, sort_directory_entries, DirectorySort, MetadataValues};
 use super::*;
 
-pub(super) const NETEASE_DIRECTORY_CACHE_TTL_SECS: i64 = 24 * 60 * 60;
+pub(in super::super) const NETEASE_DIRECTORY_CACHE_TTL_SECS: i64 = 24 * 60 * 60;
 
 pub(super) fn local_repository_cache_snapshot(
     connection: &Connection,

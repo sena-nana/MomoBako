@@ -157,6 +157,7 @@ fn missing_source_cache() -> ShellViewModel {
 /// 旧网易云地址的仓库：缓存状态 `unconfigured`，目录为空。
 fn legacy_netease_without_cache() -> RepositorySummary {
     RepositorySummary {
+        synced: false,
         repo_id: "netease-cloud-music-123456".into(),
         name: "云村 Aura".into(),
         path: "netease-cloud-music://account/123456".into(),

@@ -18,60 +18,114 @@ const MISSING_GRACE: time::Duration = time::Duration::minutes(10);
 
 type Existing = BTreeMap<String, ExistingAssetRecord>;
 
-/// 把搬了家的素材记录换到新路径，`existing` 跟着更新。`is_missing` 说一条路径这次扫描是不是确实没了。
+/// 是不是有可能搬了家：既有没见过的，又有不见了的。没有就不用占写锁。
+pub(super) fn may_have_moved(files: &[DiscoveredFile], existing: &Existing) -> bool {
+    !gone_sizes(files, existing).is_empty() && files.iter().any(|file| is_arrival(file, existing))
+}
+
+/// 和不见了的素材一样大的新文件，先把哈希算好，写库时不用再读文件。
+pub(super) fn hash_arrivals(
+    files: &mut [DiscoveredFile],
+    existing: &Existing,
+    cancellation: &dyn CancellationCheck,
+) -> Result<(), String> {
+    let sizes = gone_sizes(files, existing);
+    if sizes.is_empty() {
+        return Ok(());
+    }
+    for file in files {
+        if file.known_hash.is_none()
+            && sizes.contains(&file.size_bytes)
+            && is_arrival(file, existing)
+        {
+            cancellation.checkpoint()?;
+            file.known_hash = arrived_hash(file);
+        }
+    }
+    Ok(())
+}
+
+/// 那条路径上没有活着的记录。
+fn is_arrival(file: &DiscoveredFile, existing: &Existing) -> bool {
+    let record = existing.get(&file.relative_path);
+    !file.is_virtual && record.is_none_or(|record| record.status == "deleted")
+}
+
+fn gone_sizes(files: &[DiscoveredFile], existing: &Existing) -> HashSet<i64> {
+    let found = files
+        .iter()
+        .map(|file| file.relative_path.as_str())
+        .collect::<HashSet<_>>();
+    existing
+        .iter()
+        .filter(|(path, record)| {
+            !record.is_virtual
+                && !found.contains(path.as_str())
+                && (record.status != "deleted" || lately_missing(record))
+        })
+        .map(|(_, record)| record.size_bytes)
+        .collect()
+}
+
+/// 刚被同步标成不见的，也许只是改名的前一半。
+fn lately_missing(record: &ExistingAssetRecord) -> bool {
+    record
+        .missing_since
+        .as_deref()
+        .and_then(parse_rfc3339_timestamp)
+        .is_some_and(|at| OffsetDateTime::now_utc() - at <= MISSING_GRACE)
+}
+
+/// 把搬了家的素材记录换到新路径，`existing` 跟着更新，返回搬过去的那些路径。
+///
+/// `is_missing` 说库里一条路径上的文件是不是确实没了，`is_new` 说扫到的一个文件是不是现在还没有主：
+/// 扫描以后有人在程序里移过的，两边都不能算。
 pub(super) fn adopt_moved_files(
     tx: &Transaction<'_>,
     repo: &RepositoryRecord,
     files: &[DiscoveredFile],
     existing: &mut Existing,
-    is_missing: impl Fn(&str) -> bool,
-) -> Result<(), rusqlite::Error> {
+    is_missing: impl Fn(&str, &ExistingAssetRecord) -> Result<bool, rusqlite::Error>,
+    is_new: impl Fn(&DiscoveredFile) -> Result<bool, rusqlite::Error>,
+) -> Result<HashSet<String>, rusqlite::Error> {
     let repo_id = &repo.library;
     let mut hashes = ArrivedHashes::default();
     // 那条路径上只剩删掉的记录、内容又不一样的，也是新来的，不是删掉的那个回来了。
-    let arrived = files
-        .iter()
-        .filter(|file| {
-            !file.is_virtual
-                && existing.get(&file.relative_path).is_none_or(|record| {
-                    record.status == "deleted"
-                        && (record.size_bytes != file.size_bytes
-                            || hashes.of(file) != record.hash.as_deref())
-                })
-        })
-        .collect::<Vec<_>>();
+    let mut arrived = Vec::new();
+    for file in files.iter().filter(|file| is_arrival(file, existing)) {
+        let returned = existing.get(&file.relative_path).is_some_and(|record| {
+            record.size_bytes == file.size_bytes && hashes.of(file) == record.hash.as_deref()
+        });
+        if !returned && is_new(file)? {
+            arrived.push(file);
+        }
+    }
     if arrived.is_empty() {
-        return Ok(());
+        return Ok(HashSet::new());
     }
     let found = files
         .iter()
         .map(|file| file.relative_path.as_str())
         .collect::<HashSet<_>>();
-    let now = OffsetDateTime::now_utc();
-    let gone = existing
-        .iter()
-        .filter(|(path, record)| {
-            !record.is_virtual
-                && !found.contains(path.as_str())
-                && record.hash.as_deref().is_some_and(is_content_hash)
-                && if record.status == "deleted" {
-                    record.missing_since.as_deref().is_some_and(|at| {
-                        parse_rfc3339_timestamp(at).is_some_and(|at| now - at <= MISSING_GRACE)
-                    })
-                } else {
-                    is_missing(path)
-                }
-        })
-        .map(|(path, record)| (path.clone(), record.clone()))
-        .collect::<BTreeMap<_, _>>();
+    let mut gone = Existing::new();
+    for (path, record) in existing.iter() {
+        if !record.is_virtual
+            && !found.contains(path.as_str())
+            && record.hash.as_deref().is_some_and(is_content_hash)
+            && (record.status != "deleted" || lately_missing(record))
+            && is_missing(path, record)?
+        {
+            gone.insert(path.clone(), record.clone());
+        }
+    }
     if gone.is_empty() {
-        return Ok(());
+        return Ok(HashSet::new());
     }
 
     let mut moves = pair_by_content(&gone, &arrived, &mut hashes);
     let folders = moved_folders(tx, repo, &gone, &arrived, &mut hashes, &mut moves)?;
     if moves.is_empty() {
-        return Ok(());
+        return Ok(HashSet::new());
     }
 
     for (source, file) in &moves {
@@ -94,12 +148,11 @@ pub(super) fn adopt_moved_files(
             },
             along,
         )?;
-        let Some(mut record) = existing.remove(source) else {
-            continue;
-        };
-        // 内容核对过了，后面写入时不用再算一遍。
-        record.modified_at = file.modified_at.clone();
-        existing.insert(file.relative_path.clone(), record);
+        existing.remove(source);
+        // 内容核对过了，修改时间换成新的，后面写入时不用再算一遍哈希。
+        if let Some(record) = load_existing_asset_record(tx, repo_id, &file.relative_path)? {
+            existing.insert(file.relative_path.clone(), record);
+        }
     }
     // 从里到外：里层可能单独去了别处，先搬走才不会被外层带跑。
     let mut trashed = TrashedPlaces::new(repo_id, Path::new(&repo.summary.path));
@@ -121,7 +174,8 @@ pub(super) fn adopt_moved_files(
                 .collect::<Vec<_>>(),
         })
     );
-    Ok(())
+    let targets = moves.values().map(|file| file.relative_path.clone());
+    Ok(targets.collect())
 }
 
 /// 整个文件夹搬走时，里面以前删掉的素材记录也改到新位置，和在程序里改名一样：从回收站放回来时还认得。
@@ -171,22 +225,24 @@ impl ArrivedHashes {
     fn of(&mut self, file: &DiscoveredFile) -> Option<&str> {
         self.0
             .entry(file.relative_path.clone())
-            .or_insert_with(|| {
-                file.absolute_path.as_ref()?;
-                file.content_hash()
-                    .inspect_err(|error| {
-                        crate::app_log!(
-                            "warn",
-                            "repository.sync",
-                            "hashArrivedFileFailed",
-                            "新文件读不了，没法认它是不是从别处搬来的。",
-                            serde_json::json!({ "path": file.relative_path, "error": error })
-                        );
-                    })
-                    .ok()
-            })
+            .or_insert_with(|| arrived_hash(file))
             .as_deref()
     }
+}
+
+fn arrived_hash(file: &DiscoveredFile) -> Option<String> {
+    file.absolute_path.as_ref()?;
+    file.content_hash()
+        .inspect_err(|error| {
+            crate::app_log!(
+                "warn",
+                "repository.sync",
+                "hashArrivedFileFailed",
+                "新文件读不了，没法认它是不是从别处搬来的。",
+                serde_json::json!({ "path": file.relative_path, "error": error })
+            );
+        })
+        .ok()
 }
 
 /// 同一份内容恰好一旧一新的，配成一对。

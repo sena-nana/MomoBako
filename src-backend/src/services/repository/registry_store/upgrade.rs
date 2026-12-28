@@ -132,7 +132,7 @@ fn repair_current_schema(connection: &Connection) {
     super::super::search_index::repair_tables(connection);
 }
 
-/// 补上开发中后来加的：操作记录的 `contents_json`，元数据和修订的来源，按内容找素材的索引。返回这次有没有真的补。
+/// 补上开发中后来加的：操作记录的 `contents_json`，元数据和修订的来源，按内容找素材的索引，同步用的两列。返回这次有没有真的补。
 fn add_missing_parts(connection: &Connection) -> Result<bool, rusqlite::Error> {
     let has_contents = |connection: &Connection| {
         connection
@@ -153,7 +153,11 @@ fn add_missing_parts(connection: &Connection) -> Result<bool, rusqlite::Error> {
             )?
             .query_row([], |row| row.get::<_, bool>(0))
     };
-    if has_contents(connection)? && has_origin_columns(connection)? && has_index(connection)? {
+    if has_contents(connection)?
+        && has_origin_columns(connection)?
+        && has_index(connection)?
+        && has_sync_columns(connection)?
+    {
         return Ok(false);
     }
     let transaction =
@@ -174,8 +178,12 @@ fn add_missing_parts(connection: &Connection) -> Result<bool, rusqlite::Error> {
     if index {
         transaction.execute_batch(ASSET_CONTENT_INDEX_SQL)?;
     }
+    let sync = !has_sync_columns(&transaction)?;
+    if sync {
+        add_sync_columns(&transaction)?;
+    }
     transaction.commit()?;
-    Ok(contents || origins || index)
+    Ok(contents || origins || index || sync)
 }
 
 /// 在写事务里升级，返回这次有没有真的动手。拿到写锁以后再看一次版本：别的连接可能刚升完。

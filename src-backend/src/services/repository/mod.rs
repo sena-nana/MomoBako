@@ -78,11 +78,14 @@ mod state;
 mod storage;
 mod sync_defaults;
 mod sync_engine;
+mod sync_gate;
 mod sync_hardlink;
 mod sync_incremental;
 mod sync_metadata;
 mod sync_moves;
 mod sync_reread;
+mod sync_run;
+mod sync_unchanged;
 mod take;
 #[cfg(test)]
 mod test_plugin;
@@ -186,6 +189,7 @@ pub(crate) use self::state::RepositoryStructureRefreshRequest;
 use self::storage::*;
 use self::sync_defaults::*;
 use self::sync_engine::*;
+use self::sync_gate::*;
 use self::sync_hardlink::*;
 use self::sync_incremental::{
     sync_repository_changed_paths as sync_repository_changed_paths_incremental,
@@ -194,6 +198,9 @@ use self::sync_incremental::{
 use self::sync_metadata::*;
 use self::sync_moves::*;
 use self::sync_reread::*;
+pub(crate) use self::sync_run::Locked;
+use self::sync_run::*;
+use self::sync_unchanged::*;
 pub(crate) use self::take::{clear_secret_staging, clear_staging, free_bytes, Take};
 #[cfg(test)]
 pub(crate) use self::test_plugin::{

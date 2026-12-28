@@ -40,6 +40,7 @@ fn read_record(
             authentication: repository_authentication_status(plugins, &plugin_id, &config),
             path,
             library: known.stamp(&library_id),
+            synced: false,
         },
         library: LibraryKey::new(library_id, &repo_id),
         known,

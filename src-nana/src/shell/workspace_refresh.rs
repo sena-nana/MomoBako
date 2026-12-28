@@ -114,6 +114,7 @@ mod tests {
 
     fn summary(repo_id: &str, name: &str, status: &str) -> RepositorySummary {
         RepositorySummary {
+            synced: false,
             repo_id: repo_id.into(),
             name: name.into(),
             path: "C:/lib".into(),

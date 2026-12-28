@@ -28,6 +28,7 @@ const REPO: &str = "repo-a";
 
 pub(super) fn summary(repo_id: &str, status: &str) -> RepositorySummary {
     RepositorySummary {
+        synced: false,
         repo_id: repo_id.into(),
         name: format!("仓库 {repo_id}"),
         path: format!("C:/{repo_id}"),

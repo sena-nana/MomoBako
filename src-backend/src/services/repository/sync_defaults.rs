@@ -25,6 +25,8 @@ pub(super) struct FileDefaults {
     pub(super) partial: BTreeSet<String>,
     /// 要重读却没说读没读过的插件：旧值留着，也不再问。
     pub(super) silent: BTreeSet<String>,
+    /// 不用再问的插件：读过了，或者说不出它是什么；说了下次再读的不算。
+    pub(super) settled: BTreeSet<String>,
 }
 
 impl FileDefaults {
@@ -49,9 +51,10 @@ impl FileDefaults {
 }
 
 /// 为全量或增量同步发现的文件构造安全批量输入并调用 Parser。要重读的文件（`plan`）当成第一次见到来问。
+/// 每个文件带着不用再问的插件。
 pub(super) fn metadata_defaults_for_files(
     service_root: &Path,
-    files: &[DiscoveredFile],
+    files: &[(&DiscoveredFile, Option<&BTreeSet<String>>)],
     existing_metadata_by_path: &BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     source_metadata_keys: &[String],
     plan: &RereadPlan,
@@ -59,7 +62,7 @@ pub(super) fn metadata_defaults_for_files(
 ) -> Result<BTreeMap<String, FileDefaults>, String> {
     let entries = files
         .iter()
-        .map(|file| MetadataDefaultsBatchEntry {
+        .map(|(file, settled)| MetadataDefaultsBatchEntry {
             path: file.relative_path.clone(),
             absolute_path: file
                 .absolute_path
@@ -78,6 +81,7 @@ pub(super) fn metadata_defaults_for_files(
             metadata: existing_metadata_by_path.get(&file.relative_path).cloned(),
             reread: plan.reread(&file.relative_path).cloned(),
             origins: plan.origins(&file.relative_path),
+            settled: settled.cloned().unwrap_or_default(),
         })
         .collect::<Vec<_>>();
     metadata_defaults_for_entries(service_root, entries, cancellation)
@@ -112,6 +116,7 @@ pub(super) fn metadata_defaults_for_file_system_entries(
             metadata: existing_metadata_by_path.get(&entry.path).cloned(),
             reread: None,
             origins: Origins::new(),
+            settled: BTreeSet::new(),
         })
         .collect::<Vec<_>>();
     metadata_defaults_for_entries(service_root, entries, &NeverCancelled)
@@ -137,6 +142,7 @@ pub(super) fn defaults_of_file(
         metadata: None,
         reread: None,
         origins: Origins::new(),
+        settled: BTreeSet::new(),
     };
     let mut filled = metadata_defaults_for_entries(service_root, vec![entry], &NeverCancelled)?;
     let fields = filled.remove(path).unwrap_or_default().fields;
@@ -217,6 +223,7 @@ fn metadata_defaults_for_entries(
             })
         };
         let entries = entries.iter();
+        let entries = entries.filter(|entry| !entry.settled.contains(&plugin_id));
         let entries = entries.filter(|entry| !is_broken_file(&plugin_id, entry));
         let entries = entries.collect::<Vec<_>>();
         let worn_out = || {
@@ -264,16 +271,19 @@ fn ask_in_batches(
         for entry in batch {
             let defaults = answer.defaults_by_path.remove(&entry.path);
             let reread = entry.reread.as_ref();
-            // 没有字段的只在重读时要记，平常每次同步都有一大片。
-            if defaults.is_none() && !reread.is_some_and(|reread| reread.asks(plugin_id)) {
-                continue;
-            }
             let unread = answer.unread_paths.as_ref();
             let later = unread.map(|paths| paths.contains(&entry.path));
             if defaults.is_none() && later == Some(true) {
                 continue;
             }
             let file = defaults_by_path.entry(entry.path.clone()).or_default();
+            if later != Some(true) {
+                file.settled.insert(plugin_id.to_string());
+            }
+            // 没有字段的只在重读时要说明读没读过。
+            if defaults.is_none() && !reread.is_some_and(|reread| reread.asks(plugin_id)) {
+                continue;
+            }
             match defaults {
                 Some(defaults) if later == Some(true) => file.add_part(plugin_id, defaults),
                 Some(defaults) => file.add(plugin_id, defaults),
@@ -426,6 +436,7 @@ mod tests {
             metadata: None,
             reread: None,
             origins: Origins::new(),
+            settled: BTreeSet::new(),
         }
     }
 

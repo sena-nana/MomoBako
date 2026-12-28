@@ -158,6 +158,7 @@ fn connection() -> ExternalApiConnectionStatus {
 
 fn repository(id: &str, plugin_id: &str, name: &str) -> RepositorySummary {
     RepositorySummary {
+        synced: false,
         repo_id: id.into(),
         name: id.into(),
         path: format!("C:/{id}"),

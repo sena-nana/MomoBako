@@ -561,3 +561,48 @@ fn a_picture_that_starts_or_stops_moving_follows_its_content() {
     library.sync();
     assert_eq!(library.thumbnail("a.gif", "ensure").unwrap(), custom);
 }
+
+/// 没变的文件不再问插件；换了版本的重新问一遍（要不要重读由它自己定），答得一样就只记一笔，素材不算改过。
+#[test]
+fn an_unchanged_file_is_only_asked_about_by_a_newer_plugin() {
+    let library = library("reread-version", "a.facts", BEFORE.as_bytes());
+    let column = |name: &str| -> String {
+        let sql = format!("SELECT {name} FROM assets WHERE path = 'a.facts'");
+        let database = library.database();
+        database
+            .query_row(&sql, [], |row| row.get(0))
+            .expect("记录")
+    };
+    let recorded = || column("defaults_from");
+    let older = |lost: &str| {
+        let database = library.database();
+        let sql = format!(
+            "DELETE FROM metadata WHERE key IN ({lost});
+             UPDATE assets SET defaults_from = replace(defaults_from, '@', '@0.');"
+        );
+        database.execute_batch(&sql).expect("旧版本");
+    };
+    let (fields, written, before) = (library.fields("a.facts"), column("updated_at"), recorded());
+    assert!(before.contains(PLUGIN_ID));
+
+    // 缺着字段而记录说补齐过的，不会再去问。
+    let forget = "DELETE FROM metadata WHERE key IN ('format', 'album')";
+    library.database().execute(forget, []).expect("删字段");
+    library.sync();
+    library.sync_path("a.facts");
+    assert_eq!(library.calls().len(), 1);
+
+    // 换了版本的再问，多读出来的填上。
+    older("'format', 'album'");
+    library.sync();
+    assert_eq!(library.calls().len(), 2);
+    assert_eq!(library.fields("a.facts"), fields);
+    assert_eq!(recorded(), before);
+
+    // 问了没有新东西的不写素材。
+    let written_again = column("updated_at");
+    assert_ne!(written_again, written);
+    older("''");
+    library.sync();
+    assert_eq!((column("updated_at"), recorded()), (written_again, before));
+}

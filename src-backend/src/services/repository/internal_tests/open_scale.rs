@@ -141,6 +141,22 @@ fn opening_a_large_library_step_by_step() {
             println!("  索引建好 {:?}", started.elapsed());
         }
     }
+    // 外部改了 40 件、加了 30 件、删了 30 件，散在各个文件夹里。
+    for index in 0..100 {
+        let path = repo_root.join(sample_path(index * 991));
+        match index % 10 {
+            0..4 => fs::write(&path, format!("外部改过 {index}")).expect("changed"),
+            4..7 => fs::write(path.with_file_name(format!("外部加的 {index}.txt")), "新")
+                .expect("added"),
+            _ => fs::remove_file(&path).expect("removed"),
+        }
+    }
+    timed("同步，变了 100 件", &sync);
+    timed("同步以后等着重新索引", &|| {
+        let queued = "SELECT COUNT(*) FROM asset_index_queue";
+        let queued = connection.query_row(queued, [], |row| row.get::<_, i64>(0));
+        queued.expect("queue") as usize
+    });
     // 摘要交给界面以后，换成侧栏计数、搜索建议各用的那几份。
     let snapshot = state.load_snapshot(&repo_id).expect("snapshot");
     timed("界面里抄一份素材", &|| {

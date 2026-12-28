@@ -448,6 +448,29 @@ fn insert_new_metadata(
     Ok(())
 }
 
+/// 默认元数据补齐到哪里了，见 `sync_unchanged.rs`。不算改过素材。
+pub(super) fn note_defaults(
+    connection: &Connection,
+    asset_id: &str,
+    stamp: &str,
+) -> Result<(), rusqlite::Error> {
+    connection
+        .prepare_cached("UPDATE assets SET defaults_from = ?2 WHERE asset_id = ?1")?
+        .execute([asset_id, stamp])?;
+    Ok(())
+}
+
+/// 元数据少了几项，下次同步重新补一遍默认的。
+fn forget_defaults(connection: &Connection, asset_id: &str) -> Result<(), rusqlite::Error> {
+    connection
+        .prepare_cached(
+            "UPDATE assets SET defaults_from = NULL
+             WHERE asset_id = ?1 AND defaults_from IS NOT NULL",
+        )?
+        .execute([asset_id])?;
+    Ok(())
+}
+
 /// 整份换掉元数据，版本从 1 重新算。
 pub(super) fn replace_metadata<'a>(
     connection: &Connection,
@@ -458,7 +481,7 @@ pub(super) fn replace_metadata<'a>(
     for row in rows {
         insert_new_metadata(connection, asset_id, &row)?;
     }
-    Ok(())
+    forget_defaults(connection, asset_id)
 }
 
 /// 文件内容变了：插件填过的都等着重读。来源镜像 `mirror` 每次同步自己会重写，文件名标题和缩略图色板不归重读管
@@ -533,11 +556,15 @@ pub(super) fn remove_metadata(
     asset_id: &str,
     key: &str,
 ) -> Result<(), rusqlite::Error> {
-    connection.execute(
+    let removed = connection.execute(
         "DELETE FROM metadata WHERE asset_id = ?1 AND key = ?2",
         [asset_id, key],
     )?;
-    Ok(())
+    // 缩略图的色板跟着缩略图来去，不是同步种的。
+    if removed == 0 || key == THUMBNAIL_PALETTE {
+        return Ok(());
+    }
+    forget_defaults(connection, asset_id)
 }
 
 /// 整份换掉标签。标签的真源是元数据里的 `tagGroups`，这里是展开后的一份。

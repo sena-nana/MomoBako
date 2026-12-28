@@ -42,7 +42,7 @@ fn a_denied_default_provider_does_not_block_sync() {
     let defaults = || {
         metadata_defaults_for_files(
             &state.root,
-            &[clip()],
+            &[(&clip(), None)],
             &BTreeMap::new(),
             &[],
             &RereadPlan::default(),
@@ -103,7 +103,7 @@ fn defaults_stop_before_the_next_batch_when_cancelled() {
     );
     let stopped = metadata_defaults_for_files(
         &state.root,
-        &[clip()],
+        &[(&clip(), None)],
         &BTreeMap::new(),
         &[],
         &RereadPlan::default(),

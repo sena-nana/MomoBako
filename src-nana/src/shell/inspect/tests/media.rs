@@ -32,6 +32,7 @@ fn search_route_appears_only_after_startup_with_a_repository() {
     model.reduce(ShellMessage::WorkspaceListLoaded {
         generation: 0,
         result: Ok(vec![RepositorySummary {
+            synced: false,
             repo_id: "repo".into(),
             name: "库".into(),
             path: "C:/repo".into(),
@@ -57,6 +58,7 @@ fn search_route_appears_only_after_startup_with_a_repository() {
         generation: 0,
         result: Ok(RepositorySnapshot {
             repository: RepositorySummary {
+                synced: false,
                 repo_id: "repo".into(),
                 name: "库".into(),
                 path: "C:/repo".into(),

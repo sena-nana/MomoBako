@@ -33,16 +33,23 @@ pub struct ThumbnailResponse {
     pub metadata: Option<BTreeMap<String, serde_json::Value>>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncResult {
     pub repo_id: String,
     pub scanned_files: i64,
     pub created_assets: i64,
+    /// 这次真的重写了的。
     pub updated_assets: i64,
+    /// 扫到了、和上次一样、没有写的。
+    #[serde(default)]
+    pub unchanged_assets: i64,
     pub deleted_assets: i64,
     pub created_events: i64,
     pub hardlink_candidates: i64,
+    /// 页面上看得见的有没有变：素材、文件夹，或者来源管理的那些。
+    #[serde(default)]
+    pub changed: bool,
 }
 
 /// 恢复到某一次修订之后的样子。

@@ -261,6 +261,10 @@ fn run_structure_refresh_worker(
             .collect::<Vec<_>>();
 
         for (repo_id, reason, paths) in ready {
+            // 整库同步在跑就先攒着，跑完再处理，两边不同时写。
+            let Some(_pass) = repository_state.enter_changed_paths(&repo_id) else {
+                continue;
+            };
             pending.remove(&repo_id);
             let Ok(_guard) = write_lock.lock() else {
                 log_watcher_error(
@@ -395,6 +399,7 @@ mod tests {
             local_cache: None,
             authentication: None,
             library: None,
+            synced: false,
         }
     }
 

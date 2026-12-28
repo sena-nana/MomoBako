@@ -304,7 +304,7 @@ fn sync_repository_indexes_assets_without_generating_thumbnails() {
 }
 
 #[test]
-fn supplement_discovered_files_with_hint_paths_adds_missing_watched_file() {
+fn supplement_hint_path_files_adds_missing_watched_file() {
     let _lock = playback_test_lock();
     fn stat_hook(
         _repo: &RepositoryRecord,
@@ -347,17 +347,17 @@ fn supplement_discovered_files_with_hint_paths_adds_missing_watched_file() {
     let repo = state
         .load_repository_record(&repo_id)
         .expect("repository record should load");
-    let hint_paths = ["fresh.txt".to_string()]
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>();
 
     set_test_backend_stat_entry_hook(Some(stat_hook));
-    let files = supplement_discovered_files_with_hint_paths(
+    let mut files = Vec::new();
+    supplement_hint_path_files(
         &state.root,
         &repo,
         &repo_root,
-        Vec::new(),
-        &hint_paths,
+        "fresh.txt",
+        &mut Default::default(),
+        &mut Default::default(),
+        &mut files,
     )
     .expect("hint paths should be supplemented from backend stat");
     set_test_backend_stat_entry_hook(None);
@@ -370,7 +370,7 @@ fn supplement_discovered_files_with_hint_paths_adds_missing_watched_file() {
 }
 
 #[test]
-fn supplement_discovered_files_with_hint_paths_recurses_directory_hints() {
+fn supplement_hint_path_files_recurses_directory_hints() {
     let (state, root, repo_root, _thumbnail_root) = create_test_state("sync-hint-directory");
     let repo_id = create_repository_without_initial_sync(&state, &repo_root);
     fs::create_dir_all(repo_root.join("incoming/nested"))
@@ -382,29 +382,28 @@ fn supplement_discovered_files_with_hint_paths_recurses_directory_hints() {
     let repo = state
         .load_repository_record(&repo_id)
         .expect("repository record should load");
-    let hint_paths = ["incoming".to_string()]
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>();
-
-    let files = supplement_discovered_files_with_hint_paths(
+    let mut files = Vec::new();
+    supplement_hint_path_files(
         &state.root,
         &repo,
         &repo_root,
-        Vec::new(),
-        &hint_paths,
+        "incoming",
+        &mut Default::default(),
+        &mut Default::default(),
+        &mut files,
     )
     .expect("directory hint paths should be expanded recursively");
 
     let discovered_paths = files
         .into_iter()
         .map(|file| file.relative_path)
-        .collect::<Vec<_>>();
+        .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
         discovered_paths,
-        vec![
+        std::collections::BTreeSet::from([
             "incoming/fresh.txt".to_string(),
             "incoming/nested/deep.txt".to_string()
-        ]
+        ])
     );
 
     fs::remove_dir_all(root).expect("test temp root should be removed");

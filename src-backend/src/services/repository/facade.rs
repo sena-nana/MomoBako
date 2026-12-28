@@ -527,15 +527,17 @@ impl RepositoryState {
     }
 
     pub fn sync_repository(&self, request: SyncRequest) -> Result<SyncResult, String> {
-        management::sync_repository_cancellable(self, request, &NeverCancelled)
+        management::sync_repository(self, request)
     }
 
-    pub(crate) fn sync_repository_cancellable(
+    /// 单独的一次同步：扫描不占写锁，写的每一段用 `locked` 占一次；已经在同步的并到一起。
+    pub(crate) fn sync_repository_in_steps(
         &self,
         request: SyncRequest,
+        locked: Locked<'_>,
         cancellation: &dyn CancellationCheck,
     ) -> Result<SyncResult, String> {
-        management::sync_repository_cancellable(self, request, cancellation)
+        management::sync_repository_in_steps(self, request, locked, cancellation)
     }
 
     pub(crate) fn sync_repository_changed_paths(

@@ -66,6 +66,7 @@ fn failure(model: &ShellViewModel) -> Option<(FailureSource, String)> {
 
 fn summary() -> RepositorySummary {
     RepositorySummary {
+        synced: false,
         repo_id: REPO_ID.into(),
         name: "默认资源库".into(),
         path: "C:/acceptance".into(),

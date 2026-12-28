@@ -87,6 +87,21 @@ pub(super) fn upsert_hardlink_member(
     Ok(())
 }
 
+/// 核对以后硬链接成员该是什么状态：内容和组里不一样了就是断开。
+pub(super) fn verified_member_state(
+    expected_hash: &str,
+    content_hash: &str,
+    current_state: &str,
+) -> &'static str {
+    if expected_hash != content_hash {
+        "broken"
+    } else if current_state == "copiedFallback" {
+        "copiedFallback"
+    } else {
+        "linked"
+    }
+}
+
 pub(super) fn update_hardlink_member_verification(
     tx: &Transaction<'_>,
     repo_id: &LibraryKey,
@@ -115,13 +130,7 @@ pub(super) fn update_hardlink_member_verification(
     else {
         return Ok(());
     };
-    let state = if expected_hash != content_hash {
-        "broken"
-    } else if current_state == "copiedFallback" {
-        "copiedFallback"
-    } else {
-        "linked"
-    };
+    let state = verified_member_state(&expected_hash, content_hash, &current_state);
     tx.execute(
         r#"
         UPDATE hardlink_members

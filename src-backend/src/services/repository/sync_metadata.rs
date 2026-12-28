@@ -158,7 +158,40 @@ pub(super) fn sync_mirrored_source_metadata(
     Ok(())
 }
 
-pub(super) fn rebuild_netease_directory_cache(
+/// 网易云目录缓存的内容，什么时候读的不算。
+const NETEASE_CACHE_TABLES: [(&str, &str); 2] = [
+    ("netease_directory_cache", "directory_path, total_entries"),
+    (
+        "netease_directory_entries",
+        "directory_path, order_index, path, name, kind, extension, size_bytes, modified_at, is_virtual, provider_id, provider_item_id, source_payload_json, local_absolute_path",
+    ),
+];
+
+/// 全量同步带来了网易云目录的最新内容：不一样才重写。一样的只在快过半个有效期时续上，免得浏览时又去联网。
+pub(super) fn refresh_netease_directory_cache(
+    tx: &Transaction<'_>,
+    repo_id: &LibraryKey,
+    files: &[DiscoveredFile],
+) -> Result<(), rusqlite::Error> {
+    let changed = rewrite_if_different(tx, repo_id, &NETEASE_CACHE_TABLES, || {
+        rebuild_netease_directory_cache(tx, repo_id, files)
+    })?;
+    if changed {
+        return Ok(());
+    }
+    let half = time::Duration::seconds(browser::NETEASE_DIRECTORY_CACHE_TTL_SECS / 2);
+    let old = (OffsetDateTime::now_utc() - half)
+        .format(&Rfc3339)
+        .map_err(|error| sync_sql_error(error.to_string()))?;
+    tx.execute(
+        "UPDATE netease_directory_cache SET refreshed_at = ?3
+         WHERE repo_id = ?1 AND refreshed_at < ?2",
+        params![repo_id, old, now_rfc3339()],
+    )?;
+    Ok(())
+}
+
+fn rebuild_netease_directory_cache(
     connection: &Connection,
     repo_id: &LibraryKey,
     files: &[DiscoveredFile],

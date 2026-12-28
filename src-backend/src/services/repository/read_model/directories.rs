@@ -25,6 +25,28 @@ pub(in super::super) fn load_directory_records(
     rows.collect::<Result<Vec<_>, _>>()
 }
 
+/// 一个文件夹现在的记录。
+pub(in super::super) fn load_directory_record(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+    path: &str,
+) -> Result<Option<DirectoryRecord>, rusqlite::Error> {
+    connection
+        .prepare_cached(
+            "SELECT path, parent_path, name, updated_at FROM directories
+             WHERE repo_id = ?1 AND path = ?2",
+        )?
+        .query_row([repo_id.as_str(), path], |row| {
+            Ok(DirectoryRecord {
+                path: row.get(0)?,
+                parent_path: row.get(1)?,
+                name: row.get(2)?,
+                updated_at: row.get(3)?,
+            })
+        })
+        .optional()
+}
+
 pub(in super::super) fn load_directory_records_for_parent(
     connection: &Connection,
     repo_id: &LibraryKey,

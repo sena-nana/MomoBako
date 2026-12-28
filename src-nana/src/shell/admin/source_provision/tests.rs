@@ -103,6 +103,7 @@ fn with_repository(model: &mut ShellViewModel) {
         logged_out: false,
     });
     model.admin.note_backends(&[RepositorySummary {
+        synced: false,
         repo_id: REPO.into(),
         name: "桃子的网易云".into(),
         path: "netease-cloud-music://account/10086".into(),
@@ -426,6 +427,7 @@ fn new_account_creates_the_repository_without_secrets_then_syncs() {
         AdminMessage::SourceRepositoryCreated {
             name: "桃子".into(),
             result: Ok(RepositorySummary {
+                synced: false,
                 repo_id: REPO.into(),
                 name: "桃子".into(),
                 path: "D:/cache/new".into(),

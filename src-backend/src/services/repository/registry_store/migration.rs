@@ -588,6 +588,7 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
         "#,
         params![AUDIO_PLAYER_PLUGIN_ID, LEGACY_AUDIO_PLAYER_PLUGIN_ID],
     )?;
+    add_sync_columns(connection)?;
     if previous_version < 5 {
         migrate_listening_progress(connection)?;
     }

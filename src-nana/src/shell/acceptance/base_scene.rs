@@ -297,6 +297,7 @@ pub(super) fn settle(model: &mut ShellViewModel) {
 /// 仓库摘要夹具：本地文件系统仓库，素材数写 2。
 pub(super) fn summary(name: &str, status: &str) -> RepositorySummary {
     RepositorySummary {
+        synced: false,
         repo_id: REPO_ID.into(),
         name: name.into(),
         path: REPO_PATH.into(),

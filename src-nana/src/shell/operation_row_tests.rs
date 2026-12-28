@@ -174,6 +174,7 @@ fn browser_file(path: &str) -> FileBrowserEntry {
 fn snapshot_with_trash(repo_id: &str, trash_count: i64) -> RepositorySnapshot {
     RepositorySnapshot {
         repository: RepositorySummary {
+            synced: false,
             repo_id: repo_id.into(),
             name: "默认资源库".into(),
             path: "C:/acceptance".into(),

@@ -306,7 +306,7 @@ pub(in super::super) struct ThumbnailRecord {
     pub(in super::super) custom: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in super::super) struct DirectoryRecord {
     pub(in super::super) path: String,
     pub(in super::super) parent_path: String,
@@ -364,6 +364,11 @@ pub(in super::super) struct ExistingAssetRecord {
     pub(in super::super) local_absolute_path: Option<String>,
     /// 同步什么时候发现它不见了；在程序里删掉的没有。
     pub(in super::super) missing_since: Option<String>,
+    pub(in super::super) filename: String,
+    pub(in super::super) extension: String,
+    pub(in super::super) version: i64,
+    /// 默认元数据补齐到哪里，见 `sync_unchanged.rs`。
+    pub(in super::super) defaults_from: Option<String>,
 }
 
 #[derive(Debug, Clone)]

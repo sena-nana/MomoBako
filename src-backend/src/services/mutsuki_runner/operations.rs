@@ -18,7 +18,8 @@ use crate::services::repository::{
     import_eagle_library, CancellationCheck, CoverFrom, DownloaderPlaylistRequest,
     EntryDeleteRequest, EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest,
     Gather, GatherProgress, Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled, Permit,
-    PluginLookupHost, RepositoryMutationResponse, RepositoryState, Take, TakeProgress, TakeRequest,
+    PluginLookupHost, RepositoryMutationResponse, RepositoryState, SyncResult, Take, TakeProgress,
+    TakeRequest,
 };
 use crate::services::runtime::{sync_watched_paths, RepositoryRuntime};
 
@@ -129,13 +130,7 @@ impl<'a> RepositoryTaskExecutor<'a> {
                     state.relocate_repository(decode_request(task)?)
                 }),
             ),
-            PROTOCOL_REPOSITORY_SYNC => finish_operation(
-                task,
-                events,
-                self.write(|state| {
-                    state.sync_repository_cancellable(decode_request(task)?, self.cancellation)
-                }),
-            ),
+            PROTOCOL_REPOSITORY_SYNC => finish_operation(task, events, self.sync(task)),
             PROTOCOL_GATHER => self.gather(task, events, |gather, request| gather.run(request)),
             PROTOCOL_EAGLE_IMPORT => self.gather(task, events, import_eagle_library),
             PROTOCOL_ENTRY_COPY => self.gather(task, events, copy_entries),
@@ -282,6 +277,16 @@ impl<'a> RepositoryTaskExecutor<'a> {
             .checkpoint()
             .map_err(|error| operation_error(task, error))?;
         encode_result(task, response, events)
+    }
+
+    /// 同步：扫描和问插件时不占写锁，每写一段占一次。
+    fn sync(&self, task: &Task) -> Result<SyncResult, String> {
+        let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
+            let _guard = acquire_cancellable_lock(&self.runtime.write_lock, self.cancellation)?;
+            work()
+        };
+        let state = &self.runtime.repository_state;
+        state.sync_repository_in_steps(decode_request(task)?, &locked, self.cancellation)
     }
 
     /// 走收集口的几种：取东西时不占写锁，放进库里时才占一次。

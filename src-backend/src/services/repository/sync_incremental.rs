@@ -65,48 +65,36 @@ pub(super) fn sync_repository_changed_paths(
         .iter()
         .map(|file| file.relative_path.clone())
         .collect::<std::collections::BTreeSet<_>>();
-    let mut existing_by_path = load_existing_asset_records(tx, &repo.library)?;
-    adopt_moved_files(tx, repo, &files, &mut existing_by_path, |path| {
-        missing_paths
-            .iter()
-            .any(|missing| path_matches_changed_root(path, missing))
-    })?;
-    let existing_metadata_by_path = load_metadata_by_path(tx, &existing_by_path)?;
-    let source_metadata_keys =
-        source_metadata_mirror_keys(service_root, &repo.backend_record.plugin_id);
-    let reread = RereadPlan::make(service_root, tx, &files, &existing_by_path, &NeverCancelled)?;
-    let plugin_defaults_by_path = metadata_defaults_for_files(
+    let mirror_keys = source_metadata_mirror_keys(service_root, &repo.backend_record.plugin_id);
+    let store = Within(tx);
+    let run = SyncRun::new(
         service_root,
-        &files,
-        &existing_metadata_by_path,
-        &source_metadata_keys,
-        &reread,
+        repo,
+        &store,
         &NeverCancelled,
-    )
-    .map_err(sync_sql_error)?;
+        "watcher",
+        mirror_keys,
+    );
+    let mut known = run.load_known(tx)?;
+    let moved = adopt_moved_files(
+        tx,
+        repo,
+        &files,
+        &mut known.existing,
+        |path, record| {
+            Ok(record.status == "deleted"
+                || missing_paths
+                    .iter()
+                    .any(|missing| path_matches_changed_root(path, missing)))
+        },
+        |_| Ok(true),
+    )?;
+    let settled = |path: &str| settled.contains_key(path);
+    run.write_changed(&mut files, &known, &moved, &settled)
+        .map_err(sync_sql_error)?;
 
     let now = now_rfc3339();
-    let mut created_assets = 0_i64;
-    let mut updated_assets = 0_i64;
-    let mut deleted_assets = 0_i64;
-    let mut created_events = 0_i64;
-
-    for file in &files {
-        let apply_result = upsert_discovered_asset(
-            tx,
-            repo,
-            file,
-            existing_by_path.remove(&file.relative_path),
-            settled.contains_key(&file.relative_path),
-            reread.update_of(&file.relative_path, &plugin_defaults_by_path),
-            &source_metadata_keys,
-            &now,
-            "watcher",
-        )?;
-        created_assets += apply_result.created_assets;
-        updated_assets += apply_result.updated_assets;
-        created_events += apply_result.created_events;
-    }
+    let mut result = run.finish(files.len());
 
     for path in &missing_paths {
         if found_paths
@@ -116,8 +104,8 @@ pub(super) fn sync_repository_changed_paths(
             continue;
         }
         let deletion = mark_changed_path_assets_deleted(tx, repo, path, &now, "watcher")?;
-        deleted_assets += deletion.deleted_assets;
-        created_events += deletion.created_events;
+        result.deleted_assets += deletion.deleted_assets;
+        result.created_events += deletion.created_events;
         forget_directory_tree(tx, &repo.library, path)?;
     }
 
@@ -130,17 +118,10 @@ pub(super) fn sync_repository_changed_paths(
         &missing_paths,
     )?;
 
-    let hardlink_candidates = count_pending_hardlink_candidates(tx, &repo.library).unwrap_or(0);
-
-    Ok(SyncResult {
-        repo_id: repo.summary.repo_id.clone(),
-        scanned_files: files.len() as i64,
-        created_assets,
-        updated_assets,
-        deleted_assets,
-        created_events,
-        hardlink_candidates,
-    })
+    result.hardlink_candidates = count_pending_hardlink_candidates(tx, &repo.library).unwrap_or(0);
+    // 文件夹的增减在提交以后由监听照发一次更新，这里不另外比。
+    result.changed = true;
+    Ok(result)
 }
 
 fn path_matches_changed_root(path: &str, root: &str) -> bool {
@@ -200,18 +181,7 @@ fn mark_changed_path_assets_deleted(
     let assets = active_assets_for_missing_path(tx, &repo.library, path)?;
     let mut result = AssetDeletionResult::default();
     for (asset_id, asset_path) in assets {
-        asset_store::mark_asset_missing(tx, &asset_id, now)?;
-        mark_hardlink_member_missing(tx, &repo.library, &asset_id)?;
-        insert_event(
-            tx,
-            repo,
-            &asset_id,
-            "asset.deleted",
-            &asset_path,
-            serde_json::json!({
-                "origin": event_origin
-            }),
-        )?;
+        mark_scanned_asset_missing(tx, repo, &asset_id, &asset_path, now, event_origin)?;
         result.deleted_assets += 1;
         result.created_events += 1;
     }

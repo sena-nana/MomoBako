@@ -138,6 +138,7 @@ fn browser(repo_id: &str, path: &str, files: &[&str]) -> FileBrowserSnapshot {
 
 fn snapshot(repo_id: &str, assets: &[(&str, &str, &[&str])]) -> RepositorySnapshot {
     let summary = RepositorySummary {
+        synced: false,
         repo_id: repo_id.into(),
         name: format!("库 {repo_id}"),
         path: format!("C:/{repo_id}"),

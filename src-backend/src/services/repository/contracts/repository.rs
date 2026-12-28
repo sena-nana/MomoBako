@@ -62,6 +62,9 @@ pub struct RepositorySummary {
     /// 是哪一个资源库，删除时原样带回来核对。文件夹里从来没有写过创建时间时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library: Option<LibraryStamp>,
+    /// 整库同步完整做完过一次，可以先显示上次的内容。没接上的、打不开的都算没有。
+    #[serde(default)]
+    pub synced: bool,
 }
 
 /// 是哪一个资源库：文件夹里写着的编号和创建时间。只用来核对，请求里认资源库还是用 `repoId`。

@@ -12,6 +12,7 @@ fn open(model: &mut ShellViewModel) {
 
 fn repo(id: &str, name: &str) -> RepositorySummary {
     RepositorySummary {
+        synced: false,
         repo_id: id.into(),
         name: name.into(),
         path: format!("C:/{id}"),

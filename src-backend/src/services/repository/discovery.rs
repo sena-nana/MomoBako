@@ -181,6 +181,9 @@ pub(super) struct MetadataDefaultsBatchEntry {
     /// 要重读的文件上每个字段是谁填的。
     #[serde(skip)]
     pub(super) origins: Origins,
+    /// 已经问过、不用再问的插件。
+    #[serde(skip)]
+    pub(super) settled: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Deserialize)]

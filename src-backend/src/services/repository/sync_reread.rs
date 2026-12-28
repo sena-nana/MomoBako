@@ -48,54 +48,60 @@ pub(super) struct RereadPlan {
 }
 
 impl RereadPlan {
-    /// 比较扫到的文件和库里的记录，认出内容变了的和还欠着答复的。
-    pub(super) fn make(
-        service_root: &Path,
+    pub(super) fn for_providers(service_root: &Path) -> Self {
+        let providers = plugin_catalog(service_root).metadata_default_providers();
+        Self {
+            providers: providers.into_iter().map(|(plugin, _)| plugin).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// 比较一个扫到的文件和库里的记录，认出内容变了的和还欠着答复（`owed`）的。会读文件，别在写事务里做。
+    pub(super) fn look(
+        &mut self,
+        file: &DiscoveredFile,
+        record: &ExistingAssetRecord,
+        owed: Option<&BTreeSet<String>>,
+    ) -> Result<(), rusqlite::Error> {
+        let resized = record.size_bytes != file.size_bytes;
+        let touched = resized || record.modified_at != file.modified_at;
+        let known = record.hash.as_ref().filter(|hash| is_content_hash(hash));
+        let mut changed = false;
+        // 刚写进来的带着算好的哈希，大小和时间碰巧一样也比得出来。
+        let told = file.known_hash.is_some() && file.known_hash != record.hash;
+        if (touched || told || known.is_none()) && !file.is_virtual {
+            let hash = discovered_file_content_hash(file, None)?;
+            // 旧记录没有内容哈希时，只有大小不同才说得准。
+            changed = match known {
+                Some(known) => *known != hash,
+                None => resized,
+            };
+            self.hashes.insert(file.relative_path.clone(), hash);
+        }
+        let reread = if changed {
+            Some(Reread::Changed)
+        } else {
+            owed.cloned().map(Reread::Owed)
+        };
+        if let Some(reread) = reread {
+            self.files.insert(file.relative_path.clone(), reread);
+        }
+        Ok(())
+    }
+
+    /// 读出要重读的文件上每个字段是谁填的。
+    pub(super) fn load_origins(
+        &mut self,
         tx: &Transaction<'_>,
-        files: &[DiscoveredFile],
         existing: &BTreeMap<String, ExistingAssetRecord>,
-        cancellation: &dyn CancellationCheck,
-    ) -> Result<Self, rusqlite::Error> {
-        let mut owed = load_owed(tx)?;
-        let mut plan = Self::default();
-        for file in files {
-            let Some(record) = existing.get(&file.relative_path) else {
-                continue;
-            };
-            let resized = record.size_bytes != file.size_bytes;
-            let touched = resized || record.modified_at != file.modified_at;
-            let mut changed = false;
-            // 刚写进来的带着算好的哈希，大小和时间碰巧一样也比得出来。
-            let told = file.known_hash.is_some() && file.known_hash != record.hash;
-            if (touched || told) && !file.is_virtual {
-                cancellation.checkpoint().map_err(cancellation_sql_error)?;
-                let hash = discovered_file_content_hash(file, None)?;
-                // 旧记录没有内容哈希时，只有大小不同才说得准。
-                changed = match record.hash.as_ref().filter(|hash| is_content_hash(hash)) {
-                    Some(known) => *known != hash,
-                    None => resized,
-                };
-                plan.hashes.insert(file.relative_path.clone(), hash);
-            }
-            let reread = if changed {
-                Some(Reread::Changed)
-            } else {
-                owed.remove(&record.asset_id).map(Reread::Owed)
-            };
-            if let Some(reread) = reread {
+    ) -> Result<(), rusqlite::Error> {
+        for path in self.files.keys() {
+            if let Some(record) = existing.get(path) {
                 let origins = load_origins(tx, &record.asset_id)?;
-                plan.origins.insert(file.relative_path.clone(), origins);
-                plan.files.insert(file.relative_path.clone(), reread);
+                self.origins.insert(path.clone(), origins);
             }
         }
-        if !plan.files.is_empty() {
-            plan.providers = plugin_catalog(service_root)
-                .metadata_default_providers()
-                .into_iter()
-                .map(|(plugin_id, _)| plugin_id)
-                .collect();
-        }
-        Ok(plan)
+        Ok(())
     }
 
     /// 这条路径要不要重读。
@@ -108,7 +114,7 @@ impl RereadPlan {
         self.origins.get(path).cloned().unwrap_or_default()
     }
 
-    /// 写这个文件的素材时要用的：插件的答复、算好的哈希、怎么重读。
+    /// 写这个文件的素材时要用的：插件的答复、算好的哈希、怎么重读。颜色和补齐到哪里由调用方填上。
     pub(super) fn update_of<'a>(
         &'a self,
         path: &str,
@@ -119,12 +125,16 @@ impl RereadPlan {
             hash: self.hashes.get(path).map(String::as_str),
             reread: self.files.get(path),
             providers: &self.providers,
+            palette: &[],
+            stamp: "",
         }
     }
 }
 
 /// 还欠着答复的素材，和欠着的插件。
-fn load_owed(tx: &Transaction<'_>) -> Result<HashMap<String, BTreeSet<String>>, rusqlite::Error> {
+pub(super) fn load_owed(
+    tx: &Transaction<'_>,
+) -> Result<HashMap<String, BTreeSet<String>>, rusqlite::Error> {
     let mut statement = tx.prepare_cached(
         "SELECT asset_id, filled_by FROM metadata WHERE stale = 1 AND filled_by IS NOT NULL",
     )?;
@@ -143,6 +153,10 @@ pub(super) struct FileUpdate<'a> {
     pub(super) hash: Option<&'a str>,
     pub(super) reread: Option<&'a Reread>,
     providers: &'a BTreeSet<String>,
+    /// 宿主自己从画面里取的颜色。
+    pub(super) palette: &'a [String],
+    /// 默认元数据这次以后算补齐到哪里。
+    pub(super) stamp: &'a str,
 }
 
 impl FileUpdate<'_> {
@@ -151,15 +165,21 @@ impl FileUpdate<'_> {
     }
 
     /// 宿主自己从画面里取的颜色要不要重算，要的话算出来。
-    pub(super) fn palette(&self, file: &DiscoveredFile) -> Vec<String> {
-        if file.is_virtual || !self.reread.is_some_and(|reread| reread.asks(HOST_ORIGIN)) {
+    pub(super) fn take_palette(&self, file: &DiscoveredFile) -> Vec<String> {
+        if !self.reread.is_some_and(|reread| reread.asks(HOST_ORIGIN)) {
             return Vec::new();
         }
-        file.absolute_path
-            .as_deref()
-            .map(|path| extract_image_palette(path, &file.extension))
-            .unwrap_or_default()
+        palette_of(file)
     }
+}
+
+/// 本地文件画面里的颜色，不是图的没有。
+pub(super) fn palette_of(file: &DiscoveredFile) -> Vec<String> {
+    file.absolute_path
+        .as_deref()
+        .filter(|_| !file.is_virtual)
+        .map(|path| extract_image_palette(path, &file.extension))
+        .unwrap_or_default()
 }
 
 /// 一个素材正在重读：记着重读以前的样子。

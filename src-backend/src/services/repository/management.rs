@@ -554,26 +554,48 @@ pub(super) fn configure_netease_repository_cache(
     })
 }
 
+/// 在别的写操作里顺带同步：调用方已经拿着写锁，也就不等别的同步，见 `sync_gate.rs`。
 pub(super) fn sync_repository(
     state: &RepositoryState,
     request: SyncRequest,
 ) -> Result<SyncResult, String> {
-    sync_repository_cancellable(state, request, &NeverCancelled)
+    log_sync_start(&request.repo_id);
+    let result = sync_whole_repository(state, &request.repo_id, None, &NeverCancelled, &|| false)?;
+    log_sync_success(&result);
+    Ok(result)
 }
 
-pub(super) fn sync_repository_cancellable(
+/// 单独的一次同步。扫描时不占写锁，每写一段用 `locked` 占一次；这个资源库已经在同步的话并到那一次里。
+pub(super) fn sync_repository_in_steps(
     state: &RepositoryState,
     request: SyncRequest,
+    locked: Locked<'_>,
     cancellation: &dyn CancellationCheck,
 ) -> Result<SyncResult, String> {
     cancellation.checkpoint()?;
+    let repo_id = request.repo_id.as_str();
+    let pass = match state.sync_gate.enter(repo_id, cancellation)? {
+        Turn::Mine(pass) => pass,
+        Turn::Shared(result) => return Ok(result),
+    };
+    log_sync_start(repo_id);
+    let again = || pass.wanted_again();
+    let result = sync_whole_repository(state, repo_id, Some(locked), cancellation, &again)?;
+    log_sync_success(&result);
+    pass.finish(&result);
+    Ok(result)
+}
+
+fn log_sync_start(repo_id: &str) {
     log_repository_management(
         "info",
         "syncStart",
         "开始同步资源库。",
-        serde_json::json!({ "repoId": request.repo_id.as_str() }),
+        serde_json::json!({ "repoId": repo_id }),
     );
-    let result = sync_whole_repository(state, &request.repo_id, cancellation)?;
+}
+
+fn log_sync_success(result: &SyncResult) {
     log_repository_management(
         "info",
         "syncSuccess",
@@ -583,10 +605,11 @@ pub(super) fn sync_repository_cancellable(
             "scannedFiles": result.scanned_files,
             "createdAssets": result.created_assets,
             "updatedAssets": result.updated_assets,
+            "unchangedAssets": result.unchanged_assets,
             "deletedAssets": result.deleted_assets,
+            "changed": result.changed,
         }),
     );
-    Ok(result)
 }
 
 pub(super) fn sync_repository_changed_paths(
@@ -610,26 +633,23 @@ pub(super) fn sync_repository_changed_paths(
 fn sync_whole_repository(
     state: &RepositoryState,
     repo_id: &str,
+    locked: Option<Locked<'_>>,
     cancellation: &dyn CancellationCheck,
+    wanted_again: &dyn Fn() -> bool,
 ) -> Result<SyncResult, String> {
-    cancellation.checkpoint()?;
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let mut connection = state.open_repository_connection(&repo)?;
-    let tx = connection.transaction().map_err(db_error)?;
-
-    let scan = sync_repository_files(
-        &state.root,
-        &tx,
-        &repo,
-        &HashSet::new(),
-        &std::collections::BTreeSet::new(),
-        cancellation,
-    )
-    .map_err(db_error)?;
-    cancellation.checkpoint()?;
-    tx.commit().map_err(db_error)?;
-    let registry = open_registry_connection(&state.registry_path)?;
-    remember_library(&state.root, &registry, &repo)?;
-    Ok(scan)
+    // 缺了数据库的先在这里建好，后面每一段只管打开。
+    drop(state.open_repository_connection(&repo)?);
+    let store = InSteps::new(state, &repo.library, locked);
+    let result = sync_repository_files(&state.root, &repo, &store, cancellation, wanted_again)?;
+    let mut remember = || {
+        let registry = open_registry_connection(&state.registry_path)?;
+        remember_library(&state.root, &registry, &repo).map(|_| ())
+    };
+    match locked {
+        Some(locked) => locked(&mut remember)?,
+        None => remember()?,
+    }
+    Ok(result)
 }

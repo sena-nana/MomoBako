@@ -3,6 +3,7 @@
 use super::{
     operations::RepositoryTaskExecutor, PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY,
     PROTOCOL_ENTRY_DELETE, PROTOCOL_ENTRY_MOVE, PROTOCOL_GATHER, PROTOCOL_PLAYLIST_DOWNLOAD,
+    PROTOCOL_REPOSITORY_SYNC,
 };
 use crate::services::{
     repository::{
@@ -316,6 +317,36 @@ fn cancellation_while_waiting_for_repository_write_lock_has_no_side_effect() {
     );
     assert!(fixture.repo_root.join("locked.txt").is_file());
     fixture.assert_consistent(&["locked.txt"]);
+}
+
+/// 同步停在哪个检查点都能取消，取消以后没有结果；再同步一次照样完整。
+#[test]
+fn a_cancelled_sync_is_completed_by_the_next_one() {
+    let fixture = RuntimeFixture::new("sync-in-steps");
+    for (at, name) in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"]
+        .into_iter()
+        .enumerate()
+    {
+        fs::write(fixture.repo_root.join(name), name).expect("file");
+        let cancellation = CancellationGate::after_checkpoints(at + 3);
+        let worker = spawn_executor(
+            fixture.runtime().clone(),
+            cancellation.clone(),
+            PROTOCOL_REPOSITORY_SYNC,
+            json!({ "repoId": fixture.repo_id }),
+        );
+        cancellation.wait_until_reached();
+        cancellation.cancel();
+        assert_cancelled_without_result(worker.join().expect("worker should exit"));
+    }
+    let worker = spawn_executor(
+        fixture.runtime().clone(),
+        ManualCancellation::new(),
+        PROTOCOL_REPOSITORY_SYNC,
+        json!({ "repoId": fixture.repo_id }),
+    );
+    worker.join().expect("worker").0.expect("同步");
+    fixture.assert_consistent(&["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"]);
 }
 
 struct DownloadHookGate {

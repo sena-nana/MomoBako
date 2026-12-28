@@ -147,7 +147,7 @@ pub(super) fn sync_sql_error(message: impl Into<String>) -> rusqlite::Error {
     )))
 }
 
-fn sync_file_sample_paths(files: &[DiscoveredFile]) -> Vec<String> {
+pub(super) fn sync_file_sample_paths(files: &[DiscoveredFile]) -> Vec<String> {
     files
         .iter()
         .take(12)
@@ -155,7 +155,7 @@ fn sync_file_sample_paths(files: &[DiscoveredFile]) -> Vec<String> {
         .collect()
 }
 
-fn write_sync_log(
+pub(super) fn write_sync_log(
     repo_id: &str,
     level: &str,
     action: &str,
@@ -180,75 +180,82 @@ fn write_sync_log(
     });
 }
 
+const EXISTING_ASSET_SQL: &str = r#"
+    SELECT
+      asset_id,
+      path,
+      status,
+      thumbnail_path,
+      size_bytes,
+      created_at,
+      modified_at,
+      hash,
+      is_virtual,
+      provider_id,
+      provider_item_id,
+      source_payload_json,
+      local_absolute_path,
+      missing_since,
+      filename,
+      extension,
+      version,
+      defaults_from
+    FROM assets
+    WHERE repo_id = ?1
+"#;
+
+fn existing_asset_from_row(
+    row: &rusqlite::Row<'_>,
+) -> Result<(String, ExistingAssetRecord), rusqlite::Error> {
+    Ok((
+        row.get(1)?,
+        ExistingAssetRecord {
+            asset_id: row.get(0)?,
+            status: row.get(2)?,
+            thumbnail_path: row.get(3)?,
+            size_bytes: row.get(4)?,
+            created_at: row.get(5)?,
+            modified_at: row.get(6)?,
+            hash: row.get(7)?,
+            is_virtual: row.get::<_, i64>(8)? != 0,
+            provider_id: row.get(9)?,
+            provider_item_id: row.get(10)?,
+            source_payload: parse_json_column_nullable(row.get(11)?)?,
+            local_absolute_path: row.get(12)?,
+            missing_since: row.get(13)?,
+            filename: row.get(14)?,
+            extension: row.get(15)?,
+            version: row.get(16)?,
+            defaults_from: row.get(17)?,
+        },
+    ))
+}
+
 /// 库里已有的素材记录，按路径找。删掉的也在里面，文件回来时接着用。
 pub(super) fn load_existing_asset_records(
     tx: &Transaction<'_>,
     repo_id: &LibraryKey,
 ) -> Result<BTreeMap<String, ExistingAssetRecord>, rusqlite::Error> {
-    let mut existing_stmt = tx.prepare(
-        r#"
-        SELECT
-          asset_id,
-          path,
-          status,
-          thumbnail_path,
-          size_bytes,
-          created_at,
-          modified_at,
-          hash,
-          is_virtual,
-          provider_id,
-          provider_item_id,
-          source_payload_json,
-          local_absolute_path,
-          missing_since
-        FROM assets
-        WHERE repo_id = ?1
-        "#,
-    )?;
-    let existing_rows = existing_stmt.query_map([repo_id], |row| {
-        Ok((
-            row.get::<_, String>(1)?,
-            ExistingAssetRecord {
-                asset_id: row.get::<_, String>(0)?,
-                status: row.get::<_, String>(2)?,
-                thumbnail_path: row.get::<_, Option<String>>(3)?,
-                size_bytes: row.get::<_, i64>(4)?,
-                created_at: row.get::<_, String>(5)?,
-                modified_at: row.get::<_, String>(6)?,
-                hash: row.get::<_, Option<String>>(7)?,
-                is_virtual: row.get::<_, i64>(8)? != 0,
-                provider_id: row.get::<_, Option<String>>(9)?,
-                provider_item_id: row.get::<_, Option<String>>(10)?,
-                source_payload: parse_json_column_nullable(row.get::<_, Option<String>>(11)?)?,
-                local_absolute_path: row.get::<_, Option<String>>(12)?,
-                missing_since: row.get::<_, Option<String>>(13)?,
-            },
-        ))
-    })?;
-    existing_rows.collect()
+    tx.prepare_cached(EXISTING_ASSET_SQL)?
+        .query_map([repo_id], existing_asset_from_row)?
+        .collect()
 }
 
-/// 已有素材的元数据，按路径找，给插件算默认值时参考。
-pub(super) fn load_metadata_by_path(
+/// 一条路径上现在的素材记录。
+pub(super) fn load_existing_asset_record(
     tx: &Transaction<'_>,
-    existing: &BTreeMap<String, ExistingAssetRecord>,
-) -> Result<BTreeMap<String, BTreeMap<String, serde_json::Value>>, rusqlite::Error> {
-    let asset_ids = existing
-        .values()
-        .map(|record| record.asset_id.clone())
-        .collect::<Vec<_>>();
-    let mut by_asset_id = load_known_metadata(tx, &asset_ids)?;
-    Ok(existing
-        .iter()
-        .filter_map(|(path, record)| Some((path.clone(), by_asset_id.remove(&record.asset_id)?)))
-        .collect())
+    repo_id: &LibraryKey,
+    path: &str,
+) -> Result<Option<ExistingAssetRecord>, rusqlite::Error> {
+    tx.prepare_cached(&format!("{EXISTING_ASSET_SQL} AND path = ?2"))?
+        .query_row([repo_id.as_str(), path], existing_asset_from_row)
+        .optional()
+        .map(|row| row.map(|(_, record)| record))
 }
 
-fn discovered_file_absolute_path(file: &DiscoveredFile) -> Result<&Path, rusqlite::Error> {
-    file.absolute_path
-        .as_deref()
-        .ok_or_else(|| sync_sql_error("missing absolute path for non-virtual file"))
+/// 来源自己管封面：报了封面的，和有共用编号的。
+pub(super) fn source_manages_thumbnail(file: &DiscoveredFile) -> bool {
+    file.thumbnail_local_absolute_path.is_some() || file.shared_asset_id.is_some()
 }
 
 /// 文件的内容哈希。大小和修改时间都和 `existing_record` 一样时用它记着的。
@@ -273,7 +280,7 @@ pub(super) fn discovered_file_content_hash(
     file.content_hash().map_err(sync_sql_error)
 }
 
-fn merged_discovered_source_payload(
+pub(super) fn merged_discovered_source_payload(
     file: &DiscoveredFile,
     existing_record: Option<&ExistingAssetRecord>,
 ) -> Option<serde_json::Value> {
@@ -466,8 +473,7 @@ pub(super) fn upsert_discovered_asset(
             .and_then(|record| record.thumbnail_path.clone())
     });
     let local_absolute_path = file.local_absolute_path.as_deref();
-    let source_manages_thumbnail =
-        file.thumbnail_local_absolute_path.is_some() || file.shared_asset_id.is_some();
+    let source_manages_thumbnail = source_manages_thumbnail(file);
 
     if let Some(existing_record) = existing_record {
         let asset_id = existing_record.asset_id.clone();
@@ -506,7 +512,7 @@ pub(super) fn upsert_discovered_asset(
                 &content_hash,
             )?;
         }
-        let palette = update.palette(file);
+        let palette = update.palette;
         let rereading = update
             .reread
             .map(|_| {
@@ -516,7 +522,7 @@ pub(super) fn upsert_discovered_asset(
                     &asset_id,
                     &repo.backend_record.plugin_id,
                     &update,
-                    &palette,
+                    palette,
                     now,
                 )
             })
@@ -529,7 +535,7 @@ pub(super) fn upsert_discovered_asset(
             &file.extension,
             &asset_created_at,
             file.created_at.as_deref(),
-            &palette,
+            palette,
             update.answer,
             false,
         )?;
@@ -557,6 +563,7 @@ pub(super) fn upsert_discovered_asset(
             }
             rereading.finish(tx, now)?;
         }
+        asset_store::note_defaults(tx, &asset_id, update.stamp)?;
         insert_event(
             tx,
             repo,
@@ -607,11 +614,6 @@ pub(super) fn upsert_discovered_asset(
             file.size_bytes,
         )?;
     }
-    let palette = if file.is_virtual {
-        Vec::new()
-    } else {
-        extract_image_palette(discovered_file_absolute_path(file)?, &file.extension)
-    };
     insert_default_metadata(
         tx,
         &asset_id,
@@ -620,7 +622,7 @@ pub(super) fn upsert_discovered_asset(
         &file.extension,
         now,
         file.created_at.as_deref(),
-        &palette,
+        update.palette,
         update.answer,
     )?;
     sync_mirrored_source_metadata(
@@ -641,6 +643,7 @@ pub(super) fn upsert_discovered_asset(
         thumbnail_path.as_deref(),
         source_manages_thumbnail,
     )?;
+    asset_store::note_defaults(tx, &asset_id, update.stamp)?;
     insert_event(
         tx,
         repo,
@@ -656,242 +659,25 @@ pub(super) fn upsert_discovered_asset(
     Ok(result)
 }
 
-pub(super) fn sync_repository_files(
-    service_root: &Path,
+/// 扫描发现素材的文件不见了。
+pub(super) fn mark_scanned_asset_missing(
     tx: &Transaction<'_>,
     repo: &RepositoryRecord,
-    skip_hardlink_candidate_paths: &HashSet<String>,
-    hint_paths: &std::collections::BTreeSet<String>,
-    cancellation: &dyn CancellationCheck,
-) -> Result<SyncResult, rusqlite::Error> {
-    cancellation.checkpoint().map_err(cancellation_sql_error)?;
-    let repo_root = PathBuf::from(&repo.summary.path);
-    operation::settle_interrupted_steps(tx, service_root, repo).map_err(sync_sql_error)?;
-    write_sync_log(
-        &repo.summary.repo_id,
-        "info",
-        "scanStart",
-        "开始扫描资源库文件。",
-        serde_json::json!({
-            "repoPath": repo.summary.path.as_str(),
-            "backendPluginId": repo.backend_record.plugin_id.as_str(),
-            "hintPathCount": hint_paths.len(),
-        }),
-    );
-    let files = list_backend_files(service_root, repo, &repo_root).map_err(|error| {
-        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            error,
-        )))
-    })?;
-    cancellation.checkpoint().map_err(cancellation_sql_error)?;
-    let files = supplement_discovered_files_with_hint_paths(
-        service_root,
+    asset_id: &str,
+    path: &str,
+    now: &str,
+    event_origin: &str,
+) -> Result<(), rusqlite::Error> {
+    asset_store::mark_asset_missing(tx, asset_id, now)?;
+    mark_hardlink_member_missing(tx, &repo.library, asset_id)?;
+    insert_event(
+        tx,
         repo,
-        &repo_root,
-        files,
-        hint_paths,
+        asset_id,
+        "asset.deleted",
+        path,
+        serde_json::json!({ "origin": event_origin }),
     )
-    .map_err(|error| {
-        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            error,
-        )))
-    })?;
-    write_sync_log(
-        &repo.summary.repo_id,
-        "info",
-        "scanFilesDiscovered",
-        "资源库文件扫描完成。",
-        serde_json::json!({
-            "scannedFiles": files.len(),
-            "samplePaths": sync_file_sample_paths(&files),
-        }),
-    );
-
-    let mut existing_by_path = load_existing_asset_records(tx, &repo.library)?;
-    adopt_moved_files(tx, repo, &files, &mut existing_by_path, |_| true)?;
-    let existing_metadata_by_path = load_metadata_by_path(tx, &existing_by_path)?;
-    write_sync_log(
-        &repo.summary.repo_id,
-        "info",
-        "metadataDefaultsStart",
-        "开始计算默认元数据。",
-        serde_json::json!({
-            "scannedFiles": files.len(),
-            "existingAssets": existing_metadata_by_path.len(),
-        }),
-    );
-    let source_metadata_keys =
-        source_metadata_mirror_keys(service_root, &repo.backend_record.plugin_id);
-    let reread = RereadPlan::make(service_root, tx, &files, &existing_by_path, cancellation)?;
-    let plugin_defaults_by_path = metadata_defaults_for_files(
-        service_root,
-        &files,
-        &existing_metadata_by_path,
-        &source_metadata_keys,
-        &reread,
-        cancellation,
-    )
-    .map_err(|error| {
-        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            error,
-        )))
-    })?;
-    cancellation.checkpoint().map_err(cancellation_sql_error)?;
-    write_sync_log(
-        &repo.summary.repo_id,
-        "info",
-        "metadataDefaultsSuccess",
-        "默认元数据计算完成。",
-        serde_json::json!({
-            "defaultPathCount": plugin_defaults_by_path.len(),
-        }),
-    );
-    let tree = list_backend_tree(service_root, repo, &repo_root).map_err(|error| {
-        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            error,
-        )))
-    })?;
-    cancellation.checkpoint().map_err(cancellation_sql_error)?;
-    let directory_records =
-        build_directory_records_from_tree(&repo_root, &tree, &files).map_err(|error| {
-            rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                error,
-            )))
-        })?;
-
-    let now = now_rfc3339();
-    let mut created_assets = 0_i64;
-    let mut updated_assets = 0_i64;
-    let mut deleted_assets = 0_i64;
-    let mut created_events = 0_i64;
-    write_sync_log(
-        &repo.summary.repo_id,
-        "info",
-        "writeIndexStart",
-        "开始写入资源索引。",
-        serde_json::json!({
-            "scannedFiles": files.len(),
-            "directoryCount": directory_records.len(),
-        }),
-    );
-
-    for file in &files {
-        cancellation.checkpoint().map_err(cancellation_sql_error)?;
-        let apply_result = upsert_discovered_asset(
-            tx,
-            repo,
-            file,
-            existing_by_path.remove(&file.relative_path),
-            skip_hardlink_candidate_paths.contains(&file.relative_path),
-            reread.update_of(&file.relative_path, &plugin_defaults_by_path),
-            &source_metadata_keys,
-            &now,
-            "scan",
-        )?;
-        created_assets += apply_result.created_assets;
-        updated_assets += apply_result.updated_assets;
-        created_events += apply_result.created_events;
-    }
-
-    for (path, record) in existing_by_path {
-        cancellation.checkpoint().map_err(cancellation_sql_error)?;
-        if record.status == "deleted" {
-            continue;
-        }
-        asset_store::mark_asset_missing(tx, &record.asset_id, &now)?;
-        mark_hardlink_member_missing(tx, &repo.library, &record.asset_id)?;
-        insert_event(
-            tx,
-            repo,
-            &record.asset_id,
-            "asset.deleted",
-            &path,
-            serde_json::json!({
-                "origin": "scan"
-            }),
-        )?;
-        deleted_assets += 1;
-        created_events += 1;
-    }
-
-    let hardlink_candidates = count_pending_hardlink_candidates(tx, &repo.library).unwrap_or(0);
-    replace_directory_records(tx, &repo.library, &directory_records)?;
-    rebuild_source_shared_asset_relations(tx, &repo.library, &files, &now)?;
-    if let Some(repository_state) =
-        describe_backend_repository_state(service_root, repo, &repo_root).map_err(sync_sql_error)?
-    {
-        replace_source_repository_state(tx, &repo.library, &repository_state)?;
-    }
-    rebuild_netease_directory_cache(tx, &repo.library, &files)?;
-    write_sync_log(
-        &repo.summary.repo_id,
-        "info",
-        "syncComplete",
-        "资源库同步写入完成。",
-        serde_json::json!({
-            "scannedFiles": files.len(),
-            "createdAssets": created_assets,
-            "updatedAssets": updated_assets,
-            "deletedAssets": deleted_assets,
-            "createdEvents": created_events,
-            "hardlinkCandidates": hardlink_candidates,
-            "samplePaths": sync_file_sample_paths(&files),
-        }),
-    );
-
-    Ok(SyncResult {
-        repo_id: repo.summary.repo_id.clone(),
-        scanned_files: files.len() as i64,
-        created_assets,
-        updated_assets,
-        deleted_assets,
-        created_events,
-        hardlink_candidates,
-    })
-}
-
-pub(super) fn cancellation_sql_error(error: String) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
-        std::io::ErrorKind::Interrupted,
-        error,
-    )))
-}
-
-/// 用 watcher 捕获到的变更路径补齐索引检索的短暂漏报，保证新增文件能立即入库。
-pub(super) fn supplement_discovered_files_with_hint_paths(
-    service_root: &Path,
-    repo: &RepositoryRecord,
-    repo_root: &Path,
-    mut files: Vec<DiscoveredFile>,
-    hint_paths: &std::collections::BTreeSet<String>,
-) -> Result<Vec<DiscoveredFile>, String> {
-    if hint_paths.is_empty() {
-        return Ok(files);
-    }
-
-    let mut existing_paths = files
-        .iter()
-        .map(|file| file.relative_path.clone())
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut visited_directories = std::collections::BTreeSet::new();
-    for path in hint_paths {
-        supplement_hint_path_files(
-            service_root,
-            repo,
-            repo_root,
-            path,
-            &mut existing_paths,
-            &mut visited_directories,
-            &mut files,
-        )?;
-    }
-    files.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
-    Ok(files)
 }
 
 /// 将 watcher 提供的路径提示补偿为可入库的文件结果，支持目录递归展开。

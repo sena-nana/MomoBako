@@ -1,31 +1,107 @@
 //! 文件夹记录和文件夹编号，两张表只在这里改。
 //!
-//! `directories` 是扫描结果，每次全量同步都整份重写。说明、规则、条件、顺序这些用户加上去的东西不能
+//! `directories` 是扫描结果，全量同步照扫到的改。说明、规则、条件、顺序这些用户加上去的东西不能
 //! 跟着丢，所以认 `folder_ids` 里的编号，不认路径。在程序里改名、移动，或者同步器认出整个文件夹
 //! 换了地方时，编号跟着走；文件夹不见了，编号留着并记下时间，同一条路径回来时还是它。
 
 use super::*;
 
-/// 用扫描结果整份换掉文件夹记录，再对一遍编号。
-pub(super) fn replace_directory_records(
-    tx: &Transaction<'_>,
-    repo_id: &LibraryKey,
-    directories: &[DirectoryRecord],
-) -> Result<(), rusqlite::Error> {
-    tx.execute("DELETE FROM directories WHERE repo_id = ?1", [repo_id])?;
-    for directory in directories {
-        write_directory(tx, repo_id, directory)?;
-    }
-    reconcile_folder_ids(tx, repo_id)
+/// 扫到的文件夹和库里记着的差在哪里。
+pub(super) struct FolderChanges<'a> {
+    /// 新的、修改时间变了的，和库里原来的样子。
+    written: Vec<(&'a DirectoryRecord, Option<&'a DirectoryRecord>)>,
+    /// 没扫到的。
+    gone: Vec<&'a DirectoryRecord>,
+    /// 扫到的，不分大小写。
+    spelled: HashSet<String>,
 }
 
-/// 记下一个文件夹，没有编号的给一个。
+/// 写完以后：有没有动过，几个因为别人同时在改先留着。
+#[derive(Default)]
+pub(super) struct FolderOutcome {
+    pub(super) changed: bool,
+    pub(super) contested: usize,
+}
+
+impl<'a> FolderChanges<'a> {
+    /// `known` 是扫描以前库里的。不在磁盘上的（`has_time` 为假）没有自己的修改时间，扫一次给一次现在的时间，
+    /// 只差时间不算变。
+    pub(super) fn between(
+        known: &'a [DirectoryRecord],
+        found: &'a [DirectoryRecord],
+        has_time: impl Fn(&str) -> bool,
+    ) -> Self {
+        let mut left = known
+            .iter()
+            .map(|folder| (folder.path.as_str(), folder))
+            .collect::<BTreeMap<_, _>>();
+        let mut written = Vec::new();
+        for folder in found {
+            let before = left.remove(folder.path.as_str());
+            let same = before.is_some_and(|before| {
+                (&before.parent_path, &before.name) == (&folder.parent_path, &folder.name)
+                    && (before.updated_at == folder.updated_at || !has_time(&folder.path))
+            });
+            if !same {
+                written.push((folder, before));
+            }
+        }
+        let spelled = found.iter().map(|folder| folder.path.to_lowercase());
+        Self {
+            written,
+            gone: left.into_values().collect(),
+            spelled: spelled.collect(),
+        }
+    }
+
+    /// 写进库里，只写变了的。`is_dir` 说磁盘上现在有没有它，路径不对应磁盘的资源库答不上来。
+    ///
+    /// 库里那一行已经不是扫描以前的样子，或者和磁盘现在的对不上，都是扫描以后有人动过，先留着。
+    pub(super) fn apply(
+        &self,
+        tx: &Transaction<'_>,
+        repo_id: &LibraryKey,
+        is_dir: impl Fn(&str) -> Option<bool>,
+    ) -> Result<FolderOutcome, rusqlite::Error> {
+        let mut outcome = FolderOutcome::default();
+        let gone = self.gone.iter().map(|folder| (*folder, Some(*folder)));
+        let written = self.written.iter().copied();
+        let marked = written.map(|(folder, before)| (folder, before, true));
+        for (folder, before, there) in marked.chain(gone.map(|(f, b)| (f, b, false))) {
+            let now = is_dir(&folder.path).filter(|now| {
+                // 本来就不收的，和只改了大小写、旧写法也打得开的，磁盘上有也当没有。
+                !*now
+                    || there
+                    || !(is_unlisted_path(&folder.path)
+                        || self.spelled.contains(&folder.path.to_lowercase()))
+            });
+            let row = load_directory_record(tx, repo_id, &folder.path)?;
+            if row.as_ref() != before || now.is_some_and(|now| now != there) {
+                outcome.contested += 1;
+                continue;
+            }
+            if there {
+                write_directory(tx, repo_id, folder)?;
+            } else {
+                tx.prepare_cached("DELETE FROM directories WHERE repo_id = ?1 AND path = ?2")?
+                    .execute([repo_id.as_str(), &folder.path])?;
+            }
+            outcome.changed = true;
+        }
+        reconcile_folder_ids(tx, repo_id)?;
+        Ok(outcome)
+    }
+}
+
+/// 记下一个文件夹，没有编号的给一个。和记着的一样就不写。
 pub(super) fn upsert_directory_record(
     connection: &Connection,
     repo_id: &LibraryKey,
     directory: &DirectoryRecord,
 ) -> Result<(), rusqlite::Error> {
-    write_directory(connection, repo_id, directory)?;
+    if load_directory_record(connection, repo_id, &directory.path)?.as_ref() != Some(directory) {
+        write_directory(connection, repo_id, directory)?;
+    }
     ensure_folder_id(connection, repo_id, &directory.path)?;
     Ok(())
 }
