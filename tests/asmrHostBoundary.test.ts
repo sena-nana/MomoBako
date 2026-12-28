@@ -39,9 +39,9 @@ const kindFields = /\b(work(Root|Id|Title)|circle|voiceActors|asmrEntryKind|lyri
 /** 写死的量词：`"首"`、`"张专辑"`、`"{count} 首"`、`"{count} 部作品"`。「本机」「集合」「位置」这些不算。 */
 const countingWords = /["'][首张位台套部本集话轨卷册](["']|作品|专辑|系列)|\}\s*[首张位台套部本集话轨卷册](?![地机页分次置身周件合数题])/;
 
-/** 写在文件末尾的测试拿真的清单当样本，不算实现。 */
+/** 写在文件末尾的测试拿真的清单当样本，不算实现。Windows 上检出的文件换行是 `\r\n`。 */
 function implementation(file: string): string {
-  return readFileSync(file, "utf-8").split(/#\[cfg\(test\)\]\nmod \w+ \{/)[0];
+  return readFileSync(file, "utf-8").split(/#\[cfg\(test\)\]\r?\nmod \w+ \{/)[0];
 }
 
 /** `library-*` 插件声明的全部类型编号。 */

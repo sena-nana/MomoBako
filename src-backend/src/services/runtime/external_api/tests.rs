@@ -640,6 +640,12 @@ fn an_unreadable_book_is_set_aside() {
         let aside = aside.filter(|one| one.path().extension() == Some("unreadable".as_ref()));
         assert_eq!(aside.count(), kept, "后一份不盖掉前一份");
     }
+    // 只改了一个字节的也是坏了。
+    let key = fixture.pair();
+    let mut bytes = fs::read(&file).expect("book");
+    *bytes.last_mut().expect("not empty") ^= 1;
+    fs::write(&file, bytes).expect("break");
+    assert_eq!(fixture.status(&key), 401);
     fixture.pair();
 }
 
