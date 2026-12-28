@@ -257,7 +257,8 @@ fn a_state_is_split_by_bytes_and_items_and_comes_back_whole() {
     });
     let parts = state_parts(&small).expect("拆得开");
     assert_eq!(parts.len(), 1);
-    let mut back = gather_state(parts.into_iter().flatten().collect());
+    let back = gather_state(parts.into_iter().flatten().collect());
+    let mut back = back.expect("拼得回");
     // 空的列表不出现，读回来就是空的。
     back["quickAccess"] = json!([]);
     assert_eq!(back, small);
@@ -273,10 +274,23 @@ fn a_state_is_split_by_bytes_and_items_and_comes_back_whole() {
     for part in &parts {
         assert!(serde_json::to_vec(part).expect("编码").len() < PAGE_BYTES + 200_000);
     }
-    assert_eq!(gather_state(parts.into_iter().flatten().collect()), many);
+    let back = gather_state(parts.into_iter().flatten().collect());
+    assert_eq!(back, Ok(many));
     let many = json!({ "tagGroups": vec![json!(1); PAGE_ITEMS + 1] });
     assert_eq!(state_parts(&many).map(|parts| parts.len()), Some(2));
 
     let one = json!({ "tagGroups": [{ "name": "a".repeat(5 * 1024 * 1024) }] });
     assert!(state_parts(&one).is_none(), "有一条自己就装不下");
+}
+
+/// 同一个列表里有的带键、有的不带：哪种先来都报错，不崩，也不悄悄少几条。
+#[test]
+fn a_state_list_with_mixed_keys_is_an_error() {
+    let plain = json!({ "list": "tagGroups", "value": 1 });
+    let keyed = json!({ "list": "tagGroups", "key": "甲", "value": 2 });
+    for mixed in [json!([plain, keyed]), json!([keyed, plain])] {
+        let entries = serde_json::from_value(mixed).expect("条目");
+        let error = gather_state(entries).expect_err("混着的");
+        assert!(error.contains("tagGroups"), "{error}");
+    }
 }

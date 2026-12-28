@@ -374,3 +374,28 @@ fn a_listing_lost_halfway_starts_over() {
     assert_eq!(active(&library), 3, "没收齐的不拿来标丢失");
     library.finish();
 }
+
+/// 列文件时用户取消了：交回的是取消，不当成列文件出错再扫一遍；没取消的照旧。
+#[test]
+fn a_cancelled_listing_is_not_listed_again() {
+    struct Cancelled(bool);
+    impl CancellationCheck for Cancelled {
+        fn is_cancelled(&self) -> bool {
+            self.0
+        }
+    }
+    let library = Library::new("on-disk-cancelled-listing", &[("a.png", body(1))]);
+    let repo = library.state.load_repository_record(&library.repo_id);
+    let repo = repo.expect("record");
+    let store = InSteps::new(&library.state, &repo.library, None);
+    for (cancelled, error) in [(true, CANCELLED), (true, "列不出来"), (false, "列不出来")] {
+        let stop = Cancelled(cancelled);
+        let root = &library.state.root;
+        let run = SyncRun::new(root, &repo, &store, &stop, "scan", Vec::new());
+        let answer = run.listing(Err::<(), _>(error.to_string()));
+        let expected = if cancelled { CANCELLED } else { error };
+        assert_eq!(answer.unwrap_err(), expected);
+        assert_eq!(run.listing_failed.get(), !cancelled);
+    }
+    library.finish();
+}

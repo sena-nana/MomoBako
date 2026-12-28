@@ -242,7 +242,7 @@ pub(super) struct SyncRun<'a> {
     /// 写到第几段了。
     slices: Cell<usize>,
     /// 这一遍是列文件时出的错，再扫一遍也许就好。
-    listing_failed: Cell<bool>,
+    pub(super) listing_failed: Cell<bool>,
     /// 这一遍里碰上别人同时在改、先留着的。
     contested: Cell<usize>,
     total: RefCell<SyncResult>,
@@ -337,8 +337,12 @@ impl<'a> SyncRun<'a> {
     }
 
     /// 问来源要文件。本机的资源库还在、来源却报错的，多半是列到一半有人删了或移走了什么，记下来好再扫一遍；
-    /// 宿主自己拒绝的（没有权限、进程坏了）再问也一样。分批的列表途中丢了的，什么来源都从头再列。
-    fn listing<T>(&self, answer: Result<T, String>) -> Result<T, String> {
+    /// 宿主自己拒绝的（没有权限、进程坏了）再问也一样。分批的列表途中丢了的，什么来源都从头再列。用户取消了的
+    /// 不算列文件出错，当场停下。
+    pub(super) fn listing<T>(&self, answer: Result<T, String>) -> Result<T, String> {
+        if answer.is_err() {
+            self.cancellation.checkpoint()?;
+        }
         answer.inspect_err(|error| {
             let moving =
                 self.disk.is_there() && !crate::services::plugin_error::is_host_error(error);

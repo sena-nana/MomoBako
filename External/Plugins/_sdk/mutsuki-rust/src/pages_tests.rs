@@ -153,6 +153,24 @@ fn a_cursor_is_lost_when_its_listing_is() {
     lost("/lost", &again);
 }
 
+/// 八处轮着取各自的列表，谁也不挤掉谁。
+#[test]
+fn eight_listings_can_be_taken_side_by_side() {
+    let _turn = my_turn();
+    kept().clear();
+    let start = |at: usize| page(&format!("/side-{at}"), None, 1, 1).answer(|| Ok(items(3, 0)));
+    let mut cursors = (0..8)
+        .map(|at| start(at).expect("第一批")["nextCursor"].clone())
+        .collect::<Vec<_>>();
+    for _ in 0..2 {
+        for (at, cursor) in cursors.iter_mut().enumerate() {
+            let next = page(&format!("/side-{at}"), Some(cursor), 1, 1).answer(nobody_lists);
+            *cursor = next.expect("还在")["nextCursor"].clone();
+        }
+    }
+    assert!(cursors.iter().all(Value::is_null), "都取完了");
+}
+
 #[test]
 fn directory_pages_stop_when_full_and_say_where_to_go_on() {
     let page = directory_page(items(5, 0), 10, 40).expect("一页");
@@ -195,7 +213,18 @@ fn only_a_few_listings_are_kept_and_not_for_long() {
             items: Box::new(items(2, 0)),
         });
         assert!(kept().len() <= KEEP_AT_MOST);
+        std::thread::sleep(Duration::from_millis(1));
+        // 第一份一直有人取，挤掉的是别的。
+        let first = kept().iter().position(|listing| listing.id == "crowd-0");
+        kept()[first.expect("还在")].touched = Instant::now();
     }
+    let left = kept()
+        .iter()
+        .map(|kept| kept.id.clone())
+        .collect::<Vec<_>>();
+    let newest = (4..KEEP_AT_MOST + 3).map(|at| format!("crowd-{at}"));
+    let expected = std::iter::once("crowd-0".to_string()).chain(newest);
+    assert_eq!(left, expected.collect::<Vec<_>>());
     let mut aside = vec![Listing {
         id: "old".into(),
         subject: 0,

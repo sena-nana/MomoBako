@@ -140,22 +140,25 @@ pub(super) fn tree_from_flat(flat: Vec<FileTreeNode>) -> Result<Vec<FileTreeNode
     Ok(roots)
 }
 
-/// 把一条条仓库状态拼回整份。
-pub(super) fn gather_state(entries: Vec<StateEntry>) -> serde_json::Value {
-    let mut state = serde_json::json!({});
+/// 把一条条仓库状态拼回整份。同一个列表里有的带键、有的不带，是插件出了错，整份不用。
+pub(super) fn gather_state(entries: Vec<StateEntry>) -> Result<serde_json::Value, String> {
+    let mut state = serde_json::Map::new();
     for StateEntry { list, key, value } in entries {
-        let values = &mut state[list];
-        match key {
-            Some(key) => values[key] = value,
-            None if values.is_null() => *values = serde_json::json!([value]),
-            None => {
-                if let Some(values) = values.as_array_mut() {
-                    values.push(value);
-                }
-            }
-        }
+        let fits = match key {
+            Some(key) => state
+                .entry(&list)
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+                .map(|values| drop(values.insert(key, value))),
+            None => state
+                .entry(&list)
+                .or_insert_with(|| serde_json::json!([]))
+                .as_array_mut()
+                .map(|values| values.push(value)),
+        };
+        fits.ok_or_else(|| format!("来源交回的仓库状态里，{list} 有的带 key，有的没带"))?;
     }
-    state
+    Ok(serde_json::Value::Object(state))
 }
 
 /// 仓库状态里的一条：属于哪个字段，字段是表的还有键。
