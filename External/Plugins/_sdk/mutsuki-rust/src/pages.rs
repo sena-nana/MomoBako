@@ -27,7 +27,7 @@ const MAX_PAGE_BYTES: usize = 7 * 512 * 1024;
 const MAX_PAGE_ITEMS: usize = 60_000;
 /// 留着的一份多久没人取就丢，最多同时留几份。
 pub(crate) const KEEP_FOR: Duration = Duration::from_secs(5 * 60);
-pub(crate) const KEEP_AT_MOST: usize = 4;
+pub(crate) const KEEP_AT_MOST: usize = 8;
 
 /// 请求里的 `page`，和这是哪一次列表。
 #[derive(Debug, Clone)]

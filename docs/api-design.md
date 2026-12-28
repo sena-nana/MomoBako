@@ -1076,10 +1076,10 @@ A result may hold a hundred thousand files, so listing and reading are two calls
 - `filesystem.listFiles`、`listTree`、`listDirectory` 和 `describeRepositoryState` 的请求可以带 `page: { cursor?, maxBytes, limit }`。宿主每次都带，第一次没有 `cursor`；`maxBytes` 是 2 MiB，按序列化后的字节算，`limit` 是 20000 项。
 - 插件看到 `page` 时答复 `{ entries, nextCursor? }`，没有 `nextCursor` 就是交完了。单独一项就超过 `maxBytes` 的自己占一批；连一次收发都装不下的，插件报错并写明是哪一项。
 - 分批的 `listTree` 交平的列表：每项是 `{ path, label, fileCount?, children: [] }`，上级在下级以前，同级按显示的顺序；上级是 `path` 去掉最后一段。宿主拼成树。上级没有列出来就报错。
-- 分批的 `describeRepositoryState` 每项是 `{ list, key?, value }`：`list` 是不分批时的字段名，`key` 只有 `directoryMetadataByPath` 用（文件夹路径）。同一个 `list` 里按原来的顺序。
-- `cursor` 只对这个插件有意义。第一次请求时插件列完整份留在内存里，后面的批从这一份里取，所以途中有增删也不会错位。交完、同一个请求又从头开始、放了 5 分钟没人取、或者留着的超过 4 份，这一份就丢掉。游标认不出来时错误以 `momobako.page_lost` 开头，宿主从头再列：同步计入一次同步最多三遍的上限；别的地方最多也是三次。
+- 分批的 `describeRepositoryState` 每项是 `{ list, key?, value }`：`list` 是不分批时的字段名，`key` 只有 `directoryMetadataByPath` 用（文件夹路径）；同一个 `list` 里有的带、有的不带就报错。同一个 `list` 里按原来的顺序。
+- `cursor` 只对这个插件有意义。第一次请求时插件列完整份留在内存里，后面的批从这一份里取，所以途中有增删也不会错位。交完、同一个请求又从头开始、放了 5 分钟没人取、或者留着的超过 8 份时它最久没人取，这一份就丢掉。游标认不出来时错误以 `momobako.page_lost` 开头，宿主从头再列：同步计入一次同步最多三遍的上限；别的地方最多也是三次。
 - 旧写法照样能用。请求没有 `page` 的，插件整份交回，形状和以前一样；插件不认识 `page`、整份交回的，宿主照收。
-- 宿主同一时间只让一处取同一份列表。取的途中能取消。按路径去重，留先到的；游标没有前进、有下一批却没带来新内容、或者超过 10000 批，都报错。整份收齐以前不拿来判断文件丢没丢。
+- 宿主同一时间只让一处取同一份列表。取的途中能取消。已知情况：占着写锁的同步碰上别处正在取同一份列表时，要等那一份全部取完才轮到，这段时间别的写操作也跟着等。按路径去重，留先到的；游标没有前进、有下一批却没带来新内容、或者超过 10000 批，都报错。整份收齐以前不拿来判断文件丢没丢。
 - `filesystem.listDirectoryPage` 不用 `page`，仍然按 `offset`、`limit`。插件装到 2 MiB 就停，`totalEntries` 照实报，并带 `nextOffset`；宿主接着取，直到凑满 `limit` 条。
 - 写仓库状态时，装得进一次请求（2 MiB、每个列表 20000 项以内）的仍然整份发 `filesystem.writeRepositoryState`。装不下的发 `filesystem.writeRepositoryStatePart`：`writeId` 每次写都不同，`index` 从 0 起连续，`entries` 和分批的 `describeRepositoryState` 同形（没有 `trashEntries`），最后一批 `last` 是 `true`。插件把前面的放在内存里，收到最后一批才写文件；中途断了什么都没写。缺了批次、放了 5 分钟的报错。插件不支持这个方法时，宿主改为整份发一次，还是超限就把原因报给用户，这次修改不保存。
 - Rust SDK 的 `pages` 和 `state` 模块做完了上面插件这边的事。任何方法的答复超过一次收发的上限时，SDK 交回写明方法和原因的错误，不会交一个空的答复。

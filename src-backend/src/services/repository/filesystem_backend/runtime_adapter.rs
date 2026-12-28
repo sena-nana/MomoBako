@@ -280,7 +280,7 @@ impl FileSystemBackendAdapter for RuntimeFileSystemBackendAdapter {
         let method = "filesystem.describeRepositoryState";
         let state = match self.list(method, request, cancellation, |_: &StateEntry| None)? {
             Listed::Whole(state) => state,
-            Listed::Pages(entries) => paging::gather_state(entries),
+            Listed::Pages(entries) => paging::gather_state(entries)?,
         };
         serde_json::from_value(state).map_err(json_error)
     }
