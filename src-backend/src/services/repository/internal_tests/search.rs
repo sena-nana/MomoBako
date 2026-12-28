@@ -444,6 +444,29 @@ fn search_and_smart_folders_apply_exclude_filters_after_include_filters() {
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 
+/// 写错类型的整份清单不收；不写就是只看自己。里面不认得的字段照样收，以后加新的旧宿主也读得进来。
+#[test]
+fn same_folder_must_be_a_boolean() {
+    use serde_json::json;
+    let parse = |defaults: serde_json::Value| {
+        let extra = json!({ "contributes": { "metadataDefaults": defaults } });
+        let manifest = test_plugin_manifest_json("user.beside", "Beside", extra);
+        parse_plugin_manifest(&manifest.to_string())
+            .and_then(|manifest| defaults_need_same_folder(&manifest))
+    };
+    assert_eq!(parse(json!({ "action": "a" })), Ok(false));
+    assert_eq!(parse(json!({ "sameFolder": true })), Ok(true));
+    let unknown = json!({ "sameFolder": false, "later": [1], "samefolder": 1 });
+    assert_eq!(parse(unknown), Ok(false));
+    for wrong in [json!("true"), json!(1), json!(null), json!(["a"])] {
+        let error = parse(json!({ "sameFolder": wrong })).expect_err("写错类型");
+        assert!(
+            error.contains("sameFolder must be true or false"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn plugin_manifest_infers_category_for_legacy_kind() {
     let manifest = parse_plugin_manifest(

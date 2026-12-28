@@ -16,6 +16,7 @@ pub(in super::super) fn parse_plugin_manifest_with_source(
     let mut manifest = serde_json::from_str::<PluginManifest>(raw).map_err(json_error)?;
     manifest.plugin_id = normalized_builtin_plugin_id(&manifest.plugin_id).to_string();
     ensure_backend_plugin_form(&manifest)?;
+    defaults_need_same_folder(&manifest)?;
     if manifest.category.trim().is_empty() {
         manifest.category = plugin_category_for_kind(&manifest.kind).to_string();
     }
@@ -67,6 +68,30 @@ pub(in super::super) fn plugin_legacy_ids(manifest: &PluginManifest) -> Vec<Stri
     values.sort();
     values.dedup();
     values
+}
+
+/// 清单 `contributes.metadataDefaults.sameFolder`：默认字段还取决于同一个文件夹里有哪些别的文件。
+/// 不写就是只看文件自己；写成别的类型的整份清单都不收，不然插件作者以为声明了，旧素材却一直不重问。
+pub(in super::super) fn defaults_need_same_folder(
+    manifest: &PluginManifest,
+) -> Result<bool, String> {
+    let declared = manifest.contributes.pointer("/metadataDefaults/sameFolder");
+    let Some(declared) = declared else {
+        return Ok(false);
+    };
+    declared.as_bool().ok_or_else(|| {
+        crate::app_log!(
+            "warn",
+            "plugin.runtime",
+            "invalidPluginManifest",
+            "插件清单的 metadataDefaults.sameFolder 不是 true 或 false，不加载。",
+            serde_json::json!({ "pluginId": manifest.plugin_id, "sameFolder": declared })
+        );
+        format!(
+            "invalid plugin manifest: {}: contributes.metadataDefaults.sameFolder must be true or false",
+            manifest.plugin_id
+        )
+    })
 }
 
 /// 清单有没有声明读取资源库。没有声明的插件，宿主不把文件路径交给它。

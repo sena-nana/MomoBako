@@ -232,7 +232,10 @@ fn default_fields(path: &Path, deadline: Instant) -> Result<Map<String, Value>, 
             let container = Container::peek(path, &Ticket::until(deadline)).map_err(unread)?;
             fields.extend(fields::defaults(&container));
         }
-        Err(Refusal::Failed(reason)) if set.is_some() && reason != job::OUT_OF_TIME => {
+        // 也可能是分卷里的一个，别的卷还没放进来；当成坏的会记住，补齐了也不再读。
+        Err(Refusal::Failed(reason))
+            if (set.is_some() || volumes::may_be_one(path)) && reason != job::OUT_OF_TIME =>
+        {
             eprintln!("{} 的目录读不出来：{reason}", path.display());
         }
         Err(Refusal::Failed(reason)) => return Err(unread(reason)),

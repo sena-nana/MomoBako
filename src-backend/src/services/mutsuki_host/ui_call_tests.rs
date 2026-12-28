@@ -13,7 +13,7 @@ use crate::services::repository::test_support::{
 use crate::services::repository::{
     runtime_plugins_dir, NeverCancelled, OperationAction, OperationRequest, PluginCallRequest,
     PluginInstallRequest, PluginUiCallKind, PluginUiCallRequest, PluginUiCallResponse,
-    PluginUiEvent, SyncRequest, PLUGIN_UI_REQUEST_LIMIT,
+    PluginUiEvent, RepositoryState, SyncRequest, PLUGIN_UI_REQUEST_LIMIT,
 };
 use crate::services::runtime::external_api::ExternalApi;
 use crate::services::runtime::watcher::RepositoryWatcher;
@@ -70,13 +70,7 @@ impl Fixture {
             "author",
             r#"{"name":"a","account":[{"cookie":"x"}]}"#,
         );
-        let package = root.join("sample.momoplug");
-        write(&package);
-        state
-            .install_plugin_from_archive(PluginInstallRequest {
-                package_path: package.to_string_lossy().to_string(),
-            })
-            .unwrap();
+        install_package(&state, &root, write);
         let repository_state = Arc::new(state);
         let write_lock = Arc::default();
         let runtime = RepositoryRuntime {
@@ -106,6 +100,13 @@ impl Fixture {
             root,
             repo_id,
         }
+    }
+
+    /// 再装一个假插件。
+    pub(super) fn install(&self, manifest: &Value) {
+        let write = |package: &Path| write_package(package, manifest);
+        install_package(&self.runtime.repository_state, &self.root, write);
+        self.host.reload().expect("插件重新加载");
     }
 
     fn data(&self, state: Value) -> PluginUiCallRequest {
@@ -210,13 +211,25 @@ pub(super) fn manifest(permissions: &[&str], handler: Value) -> Value {
     })
 }
 
+/// 按正常安装流程装上，`write` 把安装包写到给它的路径。
+fn install_package(state: &RepositoryState, root: &Path, write: impl FnOnce(&Path)) {
+    let package = root.join("sample.momoplug");
+    write(&package);
+    state
+        .install_plugin_from_archive(PluginInstallRequest {
+            package_path: package.to_string_lossy().to_string(),
+        })
+        .unwrap();
+}
+
 /// 写一个合法的 v2 进程插件包，两份清单里的运行文件都是编好的假插件。
 fn write_package(path: &Path, manifest: &Value) {
     let source = include_str!("../../../../External/Plugins/service-archive-preview/plugin.toml");
     let plugin_id = manifest["pluginId"].as_str().unwrap();
     let guest = plugin_permissions::tests::single_line_tables(source)
         .replace("momobako.service.archive-preview", plugin_id)
-        .replace("momobako_service_archive_preview_runner.exe", "runner");
+        .replace("momobako_service_archive_preview_runner.exe", "runner")
+        .replace("0.1.0", manifest["version"].as_str().unwrap());
     write_package_files(path, manifest, "runner", &guest);
 }
 
@@ -227,7 +240,7 @@ pub(super) fn write_package_files(path: &Path, manifest: &Value, executable: &st
     let digest = format!("sha256:{}", hex::encode(Sha256::digest(&runner)));
     let guest = guest.replace("sha256:build", &digest);
     let envelope = json!({
-        "formatVersion": 2, "pluginId": plugin_id, "version": "0.1.0",
+        "formatVersion": 2, "pluginId": plugin_id, "version": manifest["version"],
         "targetTriple": env!("MOMO_TARGET_TRIPLE"), "deployment": "process",
         "productManifest": "manifest.json", "runtimeManifest": "plugin.toml",
         "artifacts": [

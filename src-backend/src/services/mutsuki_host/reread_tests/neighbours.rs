@@ -5,14 +5,16 @@ use super::*;
 const TRACK: &str = "作品/看旁边.mp3";
 
 fn album(label: &str) -> Library {
-    let library = library(label, TRACK, b"track");
+    let defaults = json!({ "action": "metadata.defaults.batch", "sameFolder": true });
+    let plugin = defaults_plugin(PLUGIN_ID, defaults);
+    let library = Library::with_plugin(label, &plugin, &[(TRACK, b"track")]);
     library.rewrite("作品/别的.txt", b"other", 0);
     library.sync();
     library
 }
 
 impl Library {
-    fn lyrics(&self, path: &str) -> bool {
+    pub(super) fn lyrics(&self, path: &str) -> bool {
         let mut fields = self.fields(path);
         fields.remove("lyricStatus") == Some(by_plugin(json!("local")))
     }
@@ -25,7 +27,7 @@ impl Library {
             .expect("记录")
     }
 
-    fn count(&self, table: &str) -> i64 {
+    pub(super) fn count(&self, table: &str) -> i64 {
         let sql = format!("SELECT COUNT(*) FROM {table}");
         let database = self.database();
         database

@@ -299,7 +299,10 @@ fn download(line: &str) -> String {
 
 /// 默认元数据：一批里有名字带 `crash` 的就退出，名字带「看旁边」的看有没有同名的歌词，名字带「拼图」的说有哪几张图能拼，`.gif` 和 `.facts` 看内容，
 /// 别的都填上歌手。
-fn defaults(line: &str) -> String {
+///
+/// 资源库的 `.momo` 里有 `asked` 时，每个文件往里记一行「方法 路径」；有和方法同名的文件时整批答不上来。
+fn defaults(line: &str) -> Result<String, String> {
+    let method = value(line, "method").unwrap();
     let mut filled = Vec::new();
     let mut unread = Vec::new();
     let mut old = false;
@@ -308,6 +311,17 @@ fn defaults(line: &str) -> String {
         let path = value(&entry, "path").unwrap();
         if path.contains("crash") {
             std::process::exit(6);
+        }
+        let source = value(&entry, "absolutePath").unwrap().replace("\\\\", "\\");
+        for folder in std::path::Path::new(&source).ancestors() {
+            let state = folder.join(".momo");
+            if state.join("asked").exists() {
+                let asked = std::fs::OpenOptions::new().append(true).open(state.join("asked"));
+                writeln!(asked.unwrap(), "{method} {path}").unwrap();
+            }
+            if state.join(method).exists() {
+                return Err("答不上来".into());
+            }
         }
         let fields = if path.ends_with(".gif") || path.ends_with(".facts") {
             let source = value(&entry, "absolutePath").unwrap().replace("\\\\", "\\");
@@ -333,10 +347,10 @@ fn defaults(line: &str) -> String {
     }
     let filled = filled.join(",");
     if old {
-        return format!("{{\"defaultsByPath\":{{{filled}}}}}");
+        return Ok(format!("{{\"defaultsByPath\":{{{filled}}}}}"));
     }
     let unread = unread.join(",");
-    format!("{{\"defaultsByPath\":{{{filled}}},\"unreadPaths\":[{unread}]}}")
+    Ok(format!("{{\"defaultsByPath\":{{{filled}}},\"unreadPaths\":[{unread}]}}"))
 }
 
 /// 看内容的默认元数据，读过的（已经有 `format`）不再读，每读一次在同目录的 `calls` 里记一行。
@@ -413,8 +427,11 @@ fn main() {
             reply(format!("\"ok\":true,\"output\":{}", frames(&line)));
             continue;
         }
-        if value(&line, "method") == Some("metadata.defaults.batch") {
-            reply(format!("\"ok\":true,\"output\":{}", defaults(&line)));
+        if value(&line, "method").is_some_and(|method| method.starts_with("metadata.defaults.")) {
+            reply(match defaults(&line) {
+                Ok(output) => format!("\"ok\":true,\"output\":{output}"),
+                Err(error) => format!("\"ok\":false,\"error\":\"{error}\""),
+            });
             continue;
         }
         if let Some(method @ ("book.list" | "book.extract")) = value(&line, "method") {

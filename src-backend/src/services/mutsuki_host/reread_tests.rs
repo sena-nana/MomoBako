@@ -23,18 +23,24 @@ fn library(label: &str, file: &str, content: &[u8]) -> Library {
 }
 
 fn library_of(plugin_id: &str, label: &str, file: &str, content: &[u8]) -> Library {
+    let defaults = json!({ "action": "metadata.defaults.batch" });
+    let plugin = defaults_plugin(plugin_id, defaults);
+    Library::with_plugin(label, &plugin, &[(file, content)])
+}
+
+/// 只给默认值的假插件的清单，`defaults` 是 `contributes.metadataDefaults`。
+fn defaults_plugin(plugin_id: &str, defaults: Value) -> Value {
     let mut manifest = manifest(
         &["readRepository", "readMetadata", "writeCandidates"],
         Value::Null,
     );
     manifest["pluginId"] = json!(plugin_id);
-    manifest["contributes"] = json!({
-        "metadataDefaults": { "action": "metadata.defaults.batch" },
-    });
-    Library::with_plugin(label, &manifest, &[(file, content)])
+    manifest["contributes"] = json!({ "metadataDefaults": defaults });
+    manifest
 }
 
 mod neighbours;
+mod same_folder;
 
 /// 一个字段的值和填它的插件。
 type Field = (Value, Option<String>);

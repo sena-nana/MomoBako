@@ -89,6 +89,16 @@ impl VolumeSet {
     }
 }
 
+/// 名字上看不出卷号，也可能是一套里的一个：老式分卷的 `包.rar` 和 `包.zip`。
+pub fn may_be_one(path: &Path) -> bool {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    extension.is_some_and(|extension| {
+        ["rar", "zip"]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    })
+}
+
 /// 这个文件属于哪一套。旁边没有别的卷、名字也不带卷号的交回空。
 pub fn volumes_of(path: &Path) -> Option<VolumeSet> {
     let name = path.file_name()?.to_str()?;
