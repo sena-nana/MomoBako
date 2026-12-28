@@ -249,6 +249,7 @@ fn audio_labels(view: &support::AudioView) -> Vec<String> {
 fn attach_repository(model: &mut ShellViewModel, capabilities: Vec<String>) {
     model.workspace.active_repo_id = Some("repo".into());
     model.workspace.repositories = vec![WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "资料库".into(),
         path: "C:/repo".into(),

@@ -687,6 +687,7 @@ fn running_task(task_id: &str) -> TaskProgressSnapshot {
 
 fn repository(status: &str) -> WorkspaceRepository {
     WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "动画素材".into(),
         path: "D:/Libraries/Anime".into(),

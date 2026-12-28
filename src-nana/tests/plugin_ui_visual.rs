@@ -107,6 +107,7 @@ fn directory() -> PathBuf {
 fn model(mode: DisplayMode, uis: &PluginUis, selected: &str) -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.present_repository(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "我的资源库".into(),
         path: "D:/Libraries".into(),

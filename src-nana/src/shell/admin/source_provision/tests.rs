@@ -89,6 +89,7 @@ fn model() -> ShellViewModel {
 /// 已登录的网易云仓库，缓存在 `D:/cache/old`。
 fn with_repository(model: &mut ShellViewModel) {
     model.workspace.repositories.push(WorkspaceRepository {
+        synced: false,
         repo_id: REPO.into(),
         name: "桃子的网易云".into(),
         path: "netease-cloud-music://account/10086".into(),

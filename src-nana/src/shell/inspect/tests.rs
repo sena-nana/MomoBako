@@ -77,6 +77,7 @@ fn meta(key: &str, value: Value) -> MetadataEntry {
 fn writable_shell() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.repositories.push(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "库".into(),
         path: "C:/repo".into(),

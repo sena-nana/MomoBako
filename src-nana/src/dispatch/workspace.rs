@@ -85,6 +85,15 @@ pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
                     },
                 );
             }
+            WorkspaceEffect::SyncQuietly { repo_id, token } => {
+                dispatch_quiet_sync(app, context, repo_id, token)
+            }
+            WorkspaceEffect::StopQuietSync { token } => {
+                let services = app.services.as_ref();
+                if !services.is_some_and(|services| services.tasks.cancel(&quiet_sync_id(token))) {
+                    eprintln!("Nana 第 {token} 次后台同步已经结束，不用取消");
+                }
+            }
             WorkspaceEffect::LoadSnapshot {
                 repo_id,
                 generation,
@@ -170,6 +179,37 @@ pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
             }
         }
     }
+}
+
+/// 后台同步任务编号的开头，退出时照它找出来停下（`services.rs`）。
+pub(crate) const QUIET_SYNC_PREFIX: &str = "quiet-sync-";
+
+fn quiet_sync_id(token: u64) -> String {
+    format!("{QUIET_SYNC_PREFIX}{token}")
+}
+
+/// 首屏出来以后在后台同步。当场占好编号，还在排队时换走也取消得掉。
+fn dispatch_quiet_sync(
+    app: &MomoBakoApplication,
+    context: &impl TaskHost,
+    repo_id: String,
+    token: u64,
+) {
+    let synced = move |result| ShellMessage::QuietSynced { token, result };
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "后台同步",
+        move |error| synced(Err(error)),
+        |services| {
+            let reserved = services.tasks.reserve(quiet_sync_id(token));
+            move || {
+                let run =
+                    reserved.and_then(|task| task.run::<RepositorySync>(SyncRequest { repo_id }));
+                synced(run.map(|output| output.result.changed))
+            }
+        },
+    );
 }
 
 /// 启动和换仓库的第 4 步：读根目录首屏。服务没起来、任务排不进去或 panic 时按失败写回，启动不会停在第 4 步。

@@ -2,8 +2,8 @@
 //!
 //! 两条路径：
 //! - **换到别的仓库**：回到启动页（[`StartupMode::Switch`]），走「扫描资源库文件 → 读取仓库摘要 →
-//!   读取首屏目录」，失败停在启动页给「重试」；目标缺失时直接结束，主区是缺失页。任务弹层是
-//!   「加载资源库 · 读取资源库快照」，扫描时 28%，读完摘要 46%，首屏读完以后完成。上一个仓库的内容由
+//!   读取首屏目录」，完整同步过的跳过第一步、首屏出来以后到后台同步（`shell/workspace/quiet_sync.rs`），失败停在启动页给「重试」；目标缺失时直接结束，主区是缺失页。任务弹层是
+//!   「加载资源库 · 读取资源库快照」，扫描时 28%（要先同步才有），读完摘要 46%，首屏读完以后完成。上一个仓库的内容由
 //!   壳层在活动仓库变了的那次归约里清掉（`workspace_flow.rs`）。
 //! - **同一个仓库**：先同步，再读摘要、重读当前目录（读失败退回根目录）。从「刷新」进来
 //!   时先重读资源库列表，任务弹层是「加载资源库 · 读取已注册资源库」，列表到了走到
@@ -106,6 +106,12 @@ impl WorkspaceState {
             return;
         }
         let target = self.refresh.as_ref().and_then(|run| run.target.clone());
+        if let Some(target) = &target {
+            // 指定要切过去的是刚接上的，先同步完再看。
+            for item in &mut self.repositories {
+                item.synced &= item.repo_id != *target;
+            }
+        }
         let replacement = self.replacement();
         if target.is_none() && replacement.is_some() && self.holding {
             eprintln!("Nana 当前仓库的位置上换成了别的资源库，手上的改动还没存好，先不切");
@@ -164,7 +170,7 @@ impl WorkspaceState {
             return;
         }
         self.presence = RepositoryPresence::Ready;
-        self.begin_sync(repository.repo_id);
+        self.open_contents(repository.repo_id);
     }
 
     /// 换到别的仓库。
@@ -196,9 +202,7 @@ impl WorkspaceState {
             return;
         }
         self.presence = RepositoryPresence::Ready;
-        self.operation
-            .update(OperationPatch::step("扫描资源库文件", 28.0));
-        self.begin_sync(repository.repo_id);
+        self.open_contents(repository.repo_id);
     }
 
     /// 同一个仓库：缺失时回到缺失页；否则先同步，再读摘要、重读当前目录。
@@ -218,6 +222,7 @@ impl WorkspaceState {
         if !target_listing {
             self.refresh = None;
         }
+        self.forget_quiet_sync();
         self.presence = RepositoryPresence::Ready;
         self.snapshot_loading = true;
         let run = self.refresh.get_or_insert_with(|| RefreshRun {
@@ -349,7 +354,9 @@ impl WorkspaceState {
 
     /// 把附加、新建或重定向返回的仓库摘要放进列表，按名称排序。
     pub fn upsert_repository(&mut self, summary: &RepositorySummary) {
-        let repository = WorkspaceRepository::from_summary(summary);
+        let mut repository = WorkspaceRepository::from_summary(summary);
+        // 刚接上、刚新建或者刚挪了位置的，先同步完再看。
+        repository.synced = false;
         self.repositories
             .retain(|item| item.repo_id != repository.repo_id);
         self.repositories.push(repository);

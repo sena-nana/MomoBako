@@ -67,6 +67,7 @@ fn model(mode: DisplayMode) -> ShellViewModel {
     model
         .workspace
         .present_repository(momobako_nana::shell::WorkspaceRepository {
+            synced: false,
             repo_id: "repo".into(),
             name: "我的资源库".into(),
             path: "D:/Libraries".into(),

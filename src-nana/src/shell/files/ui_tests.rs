@@ -125,6 +125,7 @@ fn single_click_keeps_the_list_and_double_click_opens_the_preview() {
 fn preview_back_keeps_the_directory_and_the_selected_file() {
     let mut model = ShellViewModel::default();
     model.workspace.repositories.push(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "库".into(),
         path: "C:/repo".into(),
@@ -323,6 +324,7 @@ fn list_width_ignores_subpixel_jitter_and_invalid_values() {
 fn library() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.present_repository(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "动画素材".into(),
         path: "D:/Libraries/Anime".into(),

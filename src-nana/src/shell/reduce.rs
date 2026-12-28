@@ -118,6 +118,9 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         ShellMessage::RepositorySynced { generation, result } => {
             model.note_repository_synced(generation, result)
         }
+        ShellMessage::QuietSynced { token, result } => {
+            super::workspace::quiet_sync::note_finished(model, token, result)
+        }
         ShellMessage::SelectWorkspaceRepository(repo_id) => {
             admin::follow_repository(model, &repo_id);
             model.select_workspace_repository(&repo_id);

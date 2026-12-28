@@ -324,6 +324,7 @@ fn login_settings() -> ShellViewModel {
 fn ready_library() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.present_repository(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "动画素材".into(),
         path: "D:/Libraries/Anime".into(),

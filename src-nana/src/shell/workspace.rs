@@ -30,6 +30,8 @@ mod remember;
 pub use remember::last_repository_path;
 mod launch;
 mod missing;
+pub(in crate::shell) mod quiet_sync;
+pub use quiet_sync::QuietSync;
 pub(in crate::shell) mod replaced;
 
 /// 工作台主面板，对应 `WorkspacePanelKey`。
@@ -100,6 +102,8 @@ pub struct WorkspaceRepository {
     pub logged_out: bool,
     /// 是哪一个资源库，删除时原样交回去核对。
     pub library: Option<LibraryStamp>,
+    /// 完整同步过，打开时先显示上次的内容、同步放到后台。
+    pub synced: bool,
 }
 
 impl WorkspaceRepository {
@@ -133,6 +137,7 @@ impl WorkspaceRepository {
                 .as_ref()
                 .is_some_and(|auth| !auth.logged_in),
             library: summary.library.clone(),
+            synced: summary.synced,
         }
     }
 
@@ -199,6 +204,15 @@ pub enum WorkspaceEffect {
         repo_id: String,
         generation: u64,
     },
+    /// 首屏出来以后在后台同步。
+    SyncQuietly {
+        repo_id: String,
+        token: u64,
+    },
+    /// 停下第几次后台同步。
+    StopQuietSync {
+        token: u64,
+    },
     LoadSnapshot {
         repo_id: String,
         generation: u64,
@@ -254,6 +268,12 @@ pub struct WorkspaceState {
     pub snapshot_loading: bool,
     /// 进行中的同仓库刷新，见 `shell/workspace/switch.rs`。
     pub refresh: Option<RefreshRun>,
+    /// 首屏出来以后要补一次后台同步。
+    sync_owed: bool,
+    /// 在跑的后台同步，见 `shell/workspace/quiet_sync.rs`。
+    pub quiet_sync: Option<QuietSync>,
+    /// 一共开始过几次后台同步。
+    quiet_syncs: u64,
     /// 当前仓库从列表里没了以前在哪，见 `shell/workspace/replaced.rs`。
     vanished_from: Option<String>,
     /// 手上有没存好的，当前仓库的位置上换成别的资源库时先不切。每次归约以前照现在的写。
@@ -286,6 +306,9 @@ impl Default for WorkspaceState {
             list_loading: false,
             snapshot_loading: false,
             refresh: None,
+            sync_owed: false,
+            quiet_sync: None,
+            quiet_syncs: 0,
             vanished_from: None,
             holding: false,
             operation: OperationRequests::default(),
@@ -403,6 +426,7 @@ impl WorkspaceState {
     fn assign_active(&mut self, next: Option<String>) {
         let previous = self.active_repo_id.clone();
         if previous != next {
+            self.stop_quiet_sync();
             self.missing_error.clear();
             self.path_prompt = false;
             self.path_draft.clear();

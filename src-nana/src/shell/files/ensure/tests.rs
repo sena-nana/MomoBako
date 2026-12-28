@@ -94,6 +94,7 @@ fn browsing(entries: Vec<FileBrowserEntry>) -> ShellViewModel {
         .workspace
         .repositories
         .push(crate::shell::WorkspaceRepository {
+            synced: false,
             repo_id: REPO.into(),
             name: "库".into(),
             path: "C:/repo".into(),

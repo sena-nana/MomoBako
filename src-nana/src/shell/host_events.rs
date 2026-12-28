@@ -76,8 +76,10 @@ fn note_log(model: &mut ShellViewModel, record: SystemLogRecord) {
         .append_sync_log(&level, message, &context);
 }
 
+/// 资源库的内容变了：监听报来的，或者打开以后的后台同步（`workspace/quiet_sync.rs`）。
+///
 /// 只在工作区内容读好以后（启动完成，或首屏启动只在等设置包）刷新当前仓库。缺失仓库和别的仓库直接返回。
-fn refresh_structure(model: &mut ShellViewModel, repo_id: &str, reason: &str) {
+pub(super) fn refresh_structure(model: &mut ShellViewModel, repo_id: &str, reason: &str) {
     if !model.workspace.content_loaded() {
         eprintln!("Nana 启动未完成，忽略结构更新：{repo_id}");
         return;
@@ -189,6 +191,7 @@ mod tests {
 
     fn repository(status: &str) -> WorkspaceRepository {
         WorkspaceRepository {
+            synced: false,
             repo_id: "repo".into(),
             name: "库".into(),
             path: "C:/lib".into(),

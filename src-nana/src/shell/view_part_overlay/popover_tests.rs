@@ -436,6 +436,7 @@ fn repository_switcher_adds_rows_without_rebuilding_the_rest() {
         .workspace
         .repositories
         .push(WorkspaceRepository {
+            synced: false,
             repo_id: "second".into(),
             name: "第二个资源库".into(),
             path: "D:/second".into(),

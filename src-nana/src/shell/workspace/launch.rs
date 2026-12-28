@@ -1,4 +1,5 @@
-//! 首屏启动流程：读资源库列表、同步、读仓库摘要、读首屏目录，再等设置包和播放器类型。
+//! 首屏启动流程：读资源库列表、读仓库摘要、读首屏目录，再等设置包和播放器类型。没有完整同步过的资源库读摘要以前先同步，
+//! 同步过的首屏出来以后再到后台同步（`shell/workspace/quiet_sync.rs`）。
 //!
 //! 步骤条和加载日志的数据在 `shell/workspace/startup.rs`，换仓库和同一个仓库的刷新在 `shell/workspace/switch.rs`；这里是
 //! 把服务结果一步步推进成启动状态的那段状态机。换仓库借用其中的同步、读摘要和首屏目录三步。
@@ -151,17 +152,7 @@ impl WorkspaceState {
                             ("hardlinkCandidates", Some(numbers[5].as_str())),
                         ],
                     );
-                    self.startup.set_progress(
-                        3,
-                        "读取仓库摘要",
-                        "读取资源库摘要、素材索引和默认预览对象。",
-                    );
-                    self.startup.log(
-                        "info",
-                        "首屏启动开始读取资源库摘要。",
-                        &[("step", Some("3"))],
-                    );
-                    self.load_snapshot(repo_id);
+                    self.begin_snapshot(repo_id);
                 } else {
                     self.fail_startup("同步完成时没有活动资源库");
                 }
@@ -228,10 +219,14 @@ impl WorkspaceState {
     /// 首屏目录到了：换仓库到这里结束、任务弹层的「加载资源库」完成；首屏启动接着等设置包（[`Self::finish_loading_run`]）。
     /// 失败停在第 4 步。已经在等设置包时再来的目录不算。
     pub fn note_first_screen_finished(&mut self, result: Result<(), String>) {
-        if self.startup.status != StartupStatus::Loading
-            || self.startup.current_step < 4
-            || self.startup.settings != SettingsWait::None
-        {
+        if self.startup.status != StartupStatus::Loading || self.startup.current_step < 4 {
+            return;
+        }
+        if self.startup.settings != SettingsWait::None {
+            // 等设置包时又换过资源库的，欠着的后台同步从这里开始。
+            if result.is_ok() {
+                self.begin_quiet_sync();
+            }
             return;
         }
         match result {
@@ -252,6 +247,7 @@ impl WorkspaceState {
                 );
                 self.presence = RepositoryPresence::Ready;
                 self.finish_loading_run();
+                self.begin_quiet_sync();
             }
             Err(error) => {
                 eprintln!("Nana 读取首屏目录失败：{error}");
@@ -399,11 +395,44 @@ impl WorkspaceState {
             return;
         }
         self.presence = RepositoryPresence::Ready;
-        self.begin_sync(next_id);
+        self.open_contents(next_id);
+    }
+
+    /// 启动和换仓库选定以后：完整同步过的先读上次的内容，首屏出来再到后台同步；没有的先同步。
+    pub(super) fn open_contents(&mut self, repo_id: String) {
+        let mut listed = self.repositories.iter();
+        let synced = listed.any(|item| item.repo_id == repo_id && item.synced);
+        if synced {
+            self.forget_quiet_sync();
+            self.sync_owed = true;
+            self.begin_snapshot(repo_id);
+        } else {
+            self.begin_sync(repo_id);
+        }
+    }
+
+    /// 启动和换仓库进入第 3 步：读仓库摘要。
+    fn begin_snapshot(&mut self, repo_id: String) {
+        self.startup.set_progress(
+            3,
+            "读取仓库摘要",
+            "读取资源库摘要、素材索引和默认预览对象。",
+        );
+        self.startup.log(
+            "info",
+            "首屏启动开始读取资源库摘要。",
+            &[("step", Some("3"))],
+        );
+        self.load_snapshot(repo_id);
     }
 
     /// 启动和换仓库进入第 2 步：记下「开始同步文件变化」并发出同步请求。
     pub(super) fn begin_sync(&mut self, repo_id: String) {
+        self.forget_quiet_sync();
+        if self.startup.mode == StartupMode::Switch {
+            self.operation
+                .update(OperationPatch::step("扫描资源库文件", 28.0));
+        }
         self.startup.set_progress(
             2,
             "扫描资源库文件",

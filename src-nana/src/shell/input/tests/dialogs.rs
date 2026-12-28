@@ -602,6 +602,7 @@ fn live_import_picker_submits_only_a_chosen_path() {
     let mut model = ShellViewModel::default();
     model.workspace.active_repo_id = Some("repo".into());
     model.workspace.repositories = vec![WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "资料库".into(),
         path: "C:/repo".into(),

@@ -24,7 +24,7 @@ use crate::backend::services::repository::{
 use crate::dispatch::task_guard::TaskHost;
 use crate::services::NativeServices;
 use crate::shell::{
-    BatchMessage, FileRow, FilesMessage, ShellMessage, SidebarMessage, WorkspaceEffect,
+    BatchMessage, FileRow, FilesMessage, MainRegion, ShellMessage, SidebarMessage, WorkspaceEffect,
 };
 
 const FILES: usize = 600;
@@ -133,6 +133,7 @@ impl Flow {
         });
         flow.select("first");
         flow.settle();
+        crate::shell::data_load_tests::answer_settings(&mut flow.app.shell);
         flow
     }
 
@@ -229,6 +230,7 @@ fn search_results_follow_the_library() {
     let mut flow = Flow::start("search-flow");
     follows_scrolling_edits_and_deletes(&mut flow);
     drops_late_answers_of_another_library(&mut flow);
+    shows_the_last_contents_and_catches_up(&mut flow);
 }
 
 /// 打开、滚动取内容、改评分后重查、别处删了文件。
@@ -301,4 +303,38 @@ fn drops_late_answers_of_another_library(flow: &mut Flow) {
     flow.settle();
     assert!(flow.rows().is_empty());
     assert!(flow.app.shell.status.failure().is_none());
+}
+
+/// 换回同步过的资源库：先看到上次的内容，不等同步；这时外面加了一个文件，后台同步做完它自己出现，选中的还选着。
+fn shows_the_last_contents_and_catches_up(flow: &mut Flow) {
+    let added = "000-新来的.txt";
+    flow.select("first");
+    while flow.app.shell.workspace.quiet_sync.is_none() {
+        let message = flow.host.messages.borrow_mut().pop_front();
+        match message {
+            Some(message) => flow.send(message),
+            None => assert!(flow.run_one(), "没有开始后台同步"),
+        }
+    }
+    let shell = &flow.app.shell;
+    assert_eq!(shell.workspace.main_region(), MainRegion::HasRepository);
+    assert_eq!(shell.files.rows.len(), 200, "同步以前已经有内容");
+    assert!(shell.files.rows.iter().all(|row| row.path != added));
+    let selected = shell.files.rows[3].path.clone();
+    flow.send(ShellMessage::Files(FilesMessage::ActivateRow(
+        selected.clone(),
+    )));
+    std::fs::write(flow.root.join("first").join(added), "新来的").expect("外面加文件");
+    flow.settle();
+    let shell = &flow.app.shell;
+    assert_eq!(shell.workspace.quiet_sync, None);
+    assert!(shell.files.rows.iter().any(|row| row.path == added));
+    assert_eq!(shell.files.selected_paths(), [selected]);
+    assert!(shell.status.failure().is_none());
+
+    // 再打开一次没有变化，不重读。
+    flow.select("second");
+    flow.settle();
+    assert_eq!(flow.app.shell.workspace.quiet_sync, None);
+    assert_eq!(flow.app.shell.files.rows.len(), 200);
 }

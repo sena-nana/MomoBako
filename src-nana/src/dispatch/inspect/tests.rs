@@ -59,6 +59,7 @@ impl ImagePreviewSource for Backend {
 fn shell() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.repositories.push(WorkspaceRepository {
+        synced: false,
         repo_id: REPO_ID.into(),
         name: "库".into(),
         path: "C:/repo".into(),

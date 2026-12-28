@@ -57,6 +57,7 @@ fn repository_actions_follow_selection_and_refuse_when_not_runnable() {
     ));
     // 执行完重读摘要和当前目录，任务弹层出「读取目录」。
     model.workspace.present_repository(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "库".into(),
         path: "C:/repo".into(),
@@ -661,6 +662,7 @@ fn cache_card_reloads_when_switching_repositories_on_settings_page() {
     model.workspace.repositories = ["repo-a", "repo-b"]
         .into_iter()
         .map(|id| crate::shell::WorkspaceRepository {
+            synced: false,
             repo_id: id.into(),
             name: id.into(),
             path: format!("C:/{id}"),

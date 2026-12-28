@@ -143,6 +143,7 @@ fn ready(repo: &str) -> ShellViewModel {
 fn source_repo() -> ShellViewModel {
     let mut model = ready("netease");
     model.workspace.repositories.push(WorkspaceRepository {
+        synced: false,
         repo_id: "netease".into(),
         name: "网易云".into(),
         path: "netease".into(),
@@ -161,6 +162,7 @@ fn source_repo() -> ShellViewModel {
 
 fn filesystem_repo(id: &str) -> WorkspaceRepository {
     WorkspaceRepository {
+        synced: false,
         repo_id: id.into(),
         name: id.into(),
         path: "C:/repo".into(),

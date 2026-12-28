@@ -62,6 +62,7 @@ fn begin(path: &str, selected: &[&str], x: f32) -> InputMessage {
 
 fn missing_repository(id: &str) -> WorkspaceRepository {
     WorkspaceRepository {
+        synced: false,
         repo_id: id.into(),
         name: id.into(),
         path: format!("C:/{id}"),

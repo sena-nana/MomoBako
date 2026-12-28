@@ -288,7 +288,7 @@ pub(crate) enum StatusLine {
     Failure(String),
     /// 警告色的提醒条：最近一次要提醒的结果，例如来源下载一项也没有下载到。
     Warning(String),
-    /// 「正在同步仓库状态」：读资源库列表、读仓库摘要或读素材详情时。
+    /// 「正在同步仓库状态」：读资源库列表、读仓库摘要、后台同步或读素材详情时。
     Busy,
     /// 同步进度：这一步的文案和百分比（扫描、写入、刷新三档）。
     Progress {
@@ -341,11 +341,14 @@ fn shown_in_place(model: &ShellViewModel, source: FailureSource) -> bool {
     }
 }
 
-/// 在刷新资源库（从读列表到选完仓库）、选仓库（同步、读摘要到重读目录）或读素材详情。
+/// 在刷新资源库（从读列表到选完仓库）、选仓库（同步、读摘要到重读目录）、打开以后在后台同步或读素材详情。
 /// 启动和换仓库由启动页显示进度，侧栏收着，不显示这一行。
 pub(crate) fn busy(model: &ShellViewModel) -> bool {
     let workspace = &model.workspace;
-    workspace.list_loading || workspace.snapshot_loading || model.inspect.detail_loading()
+    workspace.list_loading
+        || workspace.snapshot_loading
+        || workspace.quiet_sync.is_some()
+        || model.inspect.detail_loading()
 }
 
 #[cfg(test)]

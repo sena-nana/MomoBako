@@ -17,6 +17,7 @@ use crate::shell::conditions::items_of;
 fn shell() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.present_repository(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "默认资源库".into(),
         path: "C:/repo".into(),

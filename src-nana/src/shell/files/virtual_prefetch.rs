@@ -242,6 +242,7 @@ mod tests {
             .workspace
             .repositories
             .push(crate::shell::WorkspaceRepository {
+                synced: false,
                 repo_id: REPO.into(),
                 name: "库".into(),
                 path: "C:/repo".into(),

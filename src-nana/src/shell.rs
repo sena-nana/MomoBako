@@ -233,6 +233,11 @@ pub enum ShellMessage {
         generation: u64,
         result: Result<workspace::SyncCounts, String>,
     },
+    /// 打开以后的后台同步做完了，成功时带内容有没有变。
+    QuietSynced {
+        token: u64,
+        result: Result<bool, String>,
+    },
     ToggleSidebar,
     StartupRetry,
     MissingRefresh,

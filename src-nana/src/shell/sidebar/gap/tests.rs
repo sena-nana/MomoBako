@@ -13,6 +13,7 @@ fn shell() -> ShellViewModel {
     model.repository_id = Some("repo".into());
     model.workspace.active_repo_id = Some("repo".into());
     model.workspace.repositories.push(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "库".into(),
         path: "C:/repo".into(),

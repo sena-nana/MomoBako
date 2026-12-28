@@ -31,6 +31,7 @@ fn shell(writable: bool) -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.repository_id = Some("repo".into());
     model.workspace.repositories.push(WorkspaceRepository {
+        synced: false,
         repo_id: "repo".into(),
         name: "库".into(),
         path: "C:/repo".into(),

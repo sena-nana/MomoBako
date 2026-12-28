@@ -38,6 +38,7 @@ fn row(repo_id: &str, asset_id: &str, path: &str) -> SearchRow {
 
 fn repository(repo_id: &str, writable: bool) -> WorkspaceRepository {
     WorkspaceRepository {
+        synced: false,
         repo_id: repo_id.into(),
         name: format!("库 {repo_id}"),
         path: format!("C:/{repo_id}"),
