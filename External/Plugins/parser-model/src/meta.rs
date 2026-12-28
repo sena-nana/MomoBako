@@ -1,9 +1,12 @@
 //! 同步时填的资料：数出来的情况换成元数据字段。
 
-use std::path::Path;
-use std::time::Instant;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Instant, SystemTime};
 
 use momobako_mutsuki_plugin_sdk::candidates::{put_list, put_number, put_text, read_once, Unread};
+use momobako_mutsuki_plugin_sdk::disk;
 use serde_json::{json, Map, Value};
 
 use crate::model::{Facts, Up};
@@ -17,13 +20,69 @@ pub fn read(format: Format, path: &Path) -> Result<Map<String, Value>, Unread> {
     read_once(path, || read_file(format, path))
 }
 
+/// 这种格式里要靠旁边的文件才说得出的字段：glTF 的大小有时要读 `.bin`，OBJ 的贴图写在 MTL 里。
+/// 别的格式没有：FBX 和 PLY 的贴图数按文件里写的数，图在不在旁边都一样。
+pub fn from_beside(format: Format) -> Option<&'static str> {
+    match format {
+        Format::Gltf | Format::Glb | Format::Vrm => Some("dimensions"),
+        Format::Obj => Some("textures"),
+        Format::Fbx | Format::Stl | Format::Ply | Format::ThreeMf => None,
+    }
+}
+
+/// 读过的模型，旁边增减了文件以后再看能不能补上 [`from_beside`] 那一项。只交回那一项：别的字段空着，
+/// 是用户清掉的。旁边补不了什么的不重读几何。
+pub fn complete(format: Format, path: &Path) -> Result<Map<String, Value>, Unread> {
+    let nothing = match format {
+        Format::Obj => looked_through().contains(&mark(path)),
+        // 只读开头的 JSON 就知道。
+        _ => gltf::Document::read(path, false).is_ok_and(|it| !it.has_outside_buffers()),
+    };
+    if nothing {
+        return Ok(Map::new());
+    }
+    let mut fields = read(format, path)?;
+    fields.retain(|key, _| Some(key.as_str()) == from_beside(format));
+    Ok(fields)
+}
+
+/// 一个文件当时的样子。
+type Mark = (PathBuf, Option<(u64, Option<SystemTime>)>);
+
+/// 要用的材质库都读到了的 OBJ：贴图数不会再变，文件没变就不用整个重读。插件重启后会再看一次。
+fn looked_through() -> std::sync::MutexGuard<'static, HashSet<Mark>> {
+    static KNOWN: LazyLock<Mutex<HashSet<Mark>>> = LazyLock::new(Mutex::default);
+    KNOWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn mark(path: &Path) -> Mark {
+    let info = disk::metadata(path).ok();
+    let seen = info.map(|info| (info.len(), info.modified().ok()));
+    (path.to_path_buf(), seen)
+}
+
+fn obj_facts(path: &Path) -> Result<Facts, String> {
+    /// 记这么多就清空重来。
+    const MOST: usize = 50_000;
+    let mark = mark(path);
+    let facts = obj::read(path, false, None, Instant::now())?.facts;
+    if !facts.waiting && mark.1.is_some() {
+        let mut known = looked_through();
+        if known.len() >= MOST {
+            known.clear();
+        }
+        known.insert(mark);
+    }
+    Ok(facts)
+}
+
 /// 能只读头的只读头。
 fn read_file(format: Format, path: &Path) -> Result<Map<String, Value>, String> {
     let now = Instant::now();
     let facts = match format {
         Format::Gltf | Format::Glb | Format::Vrm => scene_facts(path)?,
         Format::Fbx => fbx::read(path, None, now)?.facts,
-        Format::Obj => obj::read(path, false, None, now)?.facts,
+        Format::Obj => obj_facts(path)?,
         Format::Stl => stl::count(path)?,
         Format::Ply => ply::read(path, false, None, now)?.facts,
         Format::ThreeMf => threemf::read(path)?.facts,
@@ -51,7 +110,7 @@ fn fields(format: Format, facts: &Facts) -> Map<String, Value> {
     put_text(&mut fields, "title", &facts.title);
     put_text(&mut fields, "license", &facts.license);
     put_text(&mut fields, "format", format.name());
-    // 没有面也写零：有这个字段就不会每次同步再读一遍。
+    // 没有面也写零：有这个字段就是读过了。
     fields.insert("polygonCount".into(), json!(facts.triangles));
     fields.insert("vertexCount".into(), json!(facts.vertices));
     let textures = facts.textures.len() + facts.embedded_textures;

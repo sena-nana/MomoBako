@@ -97,6 +97,13 @@ impl Document {
         needed("EXT_mesh_gpu_instancing").then_some("实例化扩展")
     }
 
+    /// 有没有几何数据放在旁边的文件里。
+    pub fn has_outside_buffers(&self) -> bool {
+        let buffers = list(&self.json, "buffers").iter();
+        let mut written = buffers.filter_map(|buffer| buffer["uri"].as_str());
+        written.any(|uri| !uri.starts_with("data:"))
+    }
+
     /// 一个缓冲区的字节：GLB 自带的、写在网址里的，或旁边的文件。
     fn buffer(&self, at: usize) -> Result<Cow<'_, [u8]>, String> {
         let buffer = list(&self.json, "buffers")
@@ -203,6 +210,7 @@ impl Document {
             metres: Some(1.0),
             unit: "米",
             size: bounds.and_then(|bounds| bounds.size()),
+            waiting: false,
         })
     }
 

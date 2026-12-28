@@ -55,6 +55,8 @@ pub struct Facts {
     pub unit: &'static str,
     /// 三个轴向的大小，用文件自己的单位。
     pub size: Option<V3>,
+    /// 写着要用的材质库有没找到、没读成的，贴图数还说不准。
+    pub waiting: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

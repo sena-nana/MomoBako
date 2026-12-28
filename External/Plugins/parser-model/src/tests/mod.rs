@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use crate::handle_call;
 
 mod attacks;
+mod beside;
 mod builder;
 mod drawing;
 mod fbx_files;

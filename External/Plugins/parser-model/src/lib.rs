@@ -117,7 +117,10 @@ pub fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
             return defaults_batch_with_entry(request, wanted, |entry, path| {
                 let format =
                     Format::of(&entry.extension).ok_or_else(|| "不认得这种模型".to_string())?;
-                meta::read(format, path)
+                match unread(entry) {
+                    true => meta::read(format, path),
+                    false => meta::complete(format, path),
+                }
             });
         }
         "model.open" => open,
@@ -136,9 +139,19 @@ pub fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
     })
 }
 
-/// 有面数就是读过了：每次同步都会把全部文件再交来一遍。
+/// 有面数就是读过了。读过的只有还缺着旁边的文件能补上的字段时才再看，宿主在文件夹里增减了文件时才会再问。
 fn wanted(entry: &DefaultsEntry) -> bool {
-    !entry.metadata.contains_key("polygonCount") && Format::of(&entry.extension).is_some()
+    let has = |key: &str| entry.metadata.contains_key(key);
+    Format::of(&entry.extension).is_some_and(|format| {
+        // 没有用到材质的 OBJ，旁边放什么都没有贴图。
+        unread(entry)
+            || meta::from_beside(format)
+                .is_some_and(|key| !has(key) && (format != Format::Obj || has("materials")))
+    })
+}
+
+fn unread(entry: &DefaultsEntry) -> bool {
+    !entry.metadata.contains_key("polygonCount")
 }
 
 /// 读出几何和贴图。

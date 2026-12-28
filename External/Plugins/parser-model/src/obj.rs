@@ -249,8 +249,12 @@ impl Reader {
             Some(path) => vec![(names, path)],
             None => {
                 let each = names.split_whitespace();
-                each.filter_map(|name| Some((name, self.folder.find(name)?)))
-                    .collect()
+                let found = each
+                    .clone()
+                    .filter_map(|name| Some((name, self.folder.find(name)?)))
+                    .collect::<Vec<_>>();
+                self.model.facts.waiting |= found.len() < each.count();
+                found
             }
         };
         if found.is_empty() {
@@ -264,7 +268,10 @@ impl Reader {
                 .to_string();
             match files::read(&path, MAX_MTL_BYTES) {
                 Ok(bytes) => self.describe(&files::decode(&bytes), &base),
-                Err(error) => eprintln!("obj material library not read: {error}"),
+                Err(error) => {
+                    self.model.facts.waiting = true;
+                    eprintln!("obj material library not read: {error}");
+                }
             }
         }
     }
