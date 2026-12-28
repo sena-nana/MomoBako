@@ -251,13 +251,13 @@ pub(super) struct SyncRun<'a> {
 pub(super) struct Adopted {
     /// 刚认出搬了家的，现在的路径。
     moved: HashSet<String>,
-    /// 认出来了、但是有人同时在改没有写的：这一遍不能当成新文件收，不然下一遍就认不出了。
-    held: HashSet<String>,
+    /// 认出来了、但是有人同时在改没有写的。
+    held: HeldMoves,
 }
 
 impl Adopted {
     pub(super) fn moved(moved: HashSet<String>) -> Self {
-        let held = HashSet::new();
+        let held = HeldMoves::default();
         Self { moved, held }
     }
 }
@@ -433,9 +433,10 @@ impl<'a> SyncRun<'a> {
                 .reading(|tx| load_directory_records(tx, repo_id).map_err(db_error))?
         };
         self.write_changed(&mut files, &known, &adopted, &|_| false)?;
-        self.mark_missing(&known, &Scanned::new(&files))?;
+        self.mark_missing(&known, &Scanned::new(&files), &adopted.held)?;
         let folders = (&folders[..], &directories[..]);
-        self.finish_round(&files, folders, &known.reask, &source, source_state)?;
+        let (asked, held) = (&known.reask, &adopted.held);
+        self.finish_round(&files, folders, asked, held, &source, source_state)?;
         self.finish(files.len());
         Ok(sync_file_sample_paths(&files))
     }
@@ -453,8 +454,9 @@ impl<'a> SyncRun<'a> {
 
     /// 认出在程序外搬了家的，按文件夹分段写。
     ///
-    /// 要比内容的先在外面把哈希算好，占着写锁时不读文件。写以前再核对一遍，一组里有一个被人动过的整组留着：
-    /// 文件夹只搬一半就认不出来了。
+    /// 要比内容的先在外面把哈希算好，占着写锁时不读文件。写以前再核对一遍：旧位置上又有了文件、新位置上的
+    /// 没了、记录换过的，整组留到下一遍（[`HeldMoves`]），文件夹只搬一半就认不出来了。只是贴了标签、改了
+    /// 评分的照搬，这些跟着素材编号走。
     fn adopt(&self, files: &mut [DiscoveredFile], known: &mut Known) -> Result<Adopted, String> {
         hash_arrivals(files, &known.existing, self.cancellation)?;
         let mut adopted = Adopted::default();
@@ -481,12 +483,15 @@ impl<'a> SyncRun<'a> {
                 let row = load_existing_asset_record(tx, &self.repo.library, path)?;
                 Ok::<_, rusqlite::Error>(same_row(known.existing.get(path), row.as_ref()))
             };
+            let same = |path: &str| {
+                let row = load_existing_asset_record(tx, &self.repo.library, path)?;
+                Ok::<_, rusqlite::Error>(same_asset(known.existing.get(path), row.as_ref()))
+            };
             for (source, file) in &group.files {
-                if is_gone(file) || !fresh(source)? || !fresh(&file.relative_path)? {
+                let moved = !is_gone(file) && self.disk.lost(source, &found);
+                if !moved || !same(source)? || !fresh(&file.relative_path)? {
                     self.contest();
-                    let files = group.files.iter();
-                    let held = files.map(|(_, file)| file.relative_path.clone());
-                    adopted.held.extend(held);
+                    adopted.held.hold(group);
                     return Ok(());
                 }
             }
@@ -498,6 +503,13 @@ impl<'a> SyncRun<'a> {
             adopted.moved.extend(moved);
             Ok(())
         })?;
+        if !adopted.held.is_empty() {
+            self.log(
+                "movesHeld",
+                "认出了搬家，但是有人同时在改，先留着。",
+                serde_json::json!({ "held": adopted.held }),
+            );
+        }
         Ok(adopted)
     }
 
@@ -514,7 +526,7 @@ impl<'a> SyncRun<'a> {
         let waiting = files
             .iter()
             .enumerate()
-            .filter(|(_, file)| !adopted.held.contains(&file.relative_path))
+            .filter(|(_, file)| !adopted.held.arrives_at(&file.relative_path))
             .filter_map(|(index, file)| {
                 let moved = adopted.moved.contains(&file.relative_path);
                 match known.need(file, moved, &sources) {
@@ -696,8 +708,13 @@ impl<'a> SyncRun<'a> {
         Ok(())
     }
 
-    /// 库里有、这次没扫到的标成不见了。又在磁盘上的，和开头看到的不是同一行的，都不标。
-    fn mark_missing(&self, known: &Known, found: &Scanned<'_>) -> Result<(), String> {
+    /// 库里有、这次没扫到的标成不见了。又在磁盘上的，和开头看到的不是同一行的，等着搬家的，都不标。
+    fn mark_missing(
+        &self,
+        known: &Known,
+        found: &Scanned<'_>,
+        held: &HeldMoves,
+    ) -> Result<(), String> {
         let lost = |path: &str| {
             let lost = self.disk.lost(path, found);
             if !lost {
@@ -709,7 +726,7 @@ impl<'a> SyncRun<'a> {
             .existing
             .iter()
             .filter(|(path, record)| record.status != "deleted" && !found.contains(path))
-            .filter(|(path, _)| lost(path))
+            .filter(|(path, _)| !held.leaves(path) && lost(path))
             .collect::<Vec<_>>();
         self.write_in_slices(&missing, |tx, (path, record)| {
             let row = load_existing_asset_record(tx, &self.repo.library, path)?;
@@ -731,20 +748,22 @@ impl<'a> SyncRun<'a> {
     }
 
     /// 文件夹、互为别名的素材、来源管理的那些和网易云目录缓存，不一样才写。`asked` 是这一遍把里面都重新问过
-    /// 一遍的文件夹，有文件先留着没写的不划掉。
+    /// 一遍的文件夹，有文件先留着没写的不划掉。`held` 里的文件夹不动；有等着搬的不算完整同步过一次。
     fn finish_round(
         &self,
         files: &[DiscoveredFile],
         (folders, directories): (&[DirectoryRecord], &[DirectoryRecord]),
         asked: &HashMap<String, String>,
+        held: &HeldMoves,
         source: &SourceTables,
         source_state: Option<SourceRepositoryStateSnapshot>,
     ) -> Result<(), String> {
         self.cancellation.checkpoint()?;
         let repo_id = &self.repo.library;
         let asked = Some(asked).filter(|_| self.contested.get() == 0);
-        let changes =
+        let mut changes =
             FolderChanges::between(folders, directories, |path| self.disk.has_folder(path));
+        changes.leave(|path| held.holds_folder(path));
         let candidates = self.store.writing(|tx| {
             let now = now_rfc3339();
             let mut changed = false;
@@ -778,7 +797,9 @@ impl<'a> SyncRun<'a> {
                 if let Some(asked) = asked {
                     settle_folders(tx, repo_id, asked)?;
                 }
-                note_first_sync(tx, repo_id, &now)?;
+                if held.is_empty() {
+                    note_first_sync(tx, repo_id, &now)?;
+                }
                 Ok(count_pending_hardlink_candidates(tx, repo_id).unwrap_or(0))
             };
             let candidates = rewrite().map_err(db_error)?;
@@ -810,6 +831,16 @@ fn same_row(seen: Option<&ExistingAssetRecord>, now: Option<&ExistingAssetRecord
                 && seen.size_bytes == now.size_bytes
                 && seen.modified_at == now.modified_at
                 && seen.hash == now.hash
+        }
+        _ => false,
+    }
+}
+
+/// 还是同一个素材、同一份内容。元数据改过不要紧。
+fn same_asset(seen: Option<&ExistingAssetRecord>, now: Option<&ExistingAssetRecord>) -> bool {
+    match (seen, now) {
+        (Some(seen), Some(now)) => {
+            (&seen.asset_id, &seen.hash, &seen.status) == (&now.asset_id, &now.hash, &now.status)
         }
         _ => false,
     }

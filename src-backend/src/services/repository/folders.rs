@@ -54,6 +54,12 @@ impl<'a> FolderChanges<'a> {
         }
     }
 
+    /// `held` 说的文件夹这次不动，新旧都是。
+    pub(super) fn leave(&mut self, held: impl Fn(&str) -> bool) {
+        self.written.retain(|(folder, _)| !held(&folder.path));
+        self.gone.retain(|folder| !held(&folder.path));
+    }
+
     /// 写进库里，只写变了的。`is_dir` 说磁盘上现在有没有它，第二个参数是这次扫到了没有；路径不对应磁盘的
     /// 资源库答不上来。
     ///

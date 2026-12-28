@@ -21,6 +21,7 @@ mod external_downloads;
 mod folder_names;
 mod grouping;
 mod hardlink_index;
+mod held_moves;
 mod lifecycle;
 mod lookup;
 mod metadata;

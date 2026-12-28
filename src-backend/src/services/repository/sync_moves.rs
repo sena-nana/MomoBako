@@ -89,6 +89,48 @@ pub(super) struct MoveGroup<'a> {
     folders: Vec<(String, String)>,
 }
 
+/// 认出来了、这一遍先不写的搬家。旧的不标不见，新的不当成新来的，两边的文件夹记录和编号也都不动：改了哪一样，
+/// 下一遍就认不出是整个搬走的了。
+#[derive(Default, Serialize)]
+pub(super) struct HeldMoves {
+    sources: HashSet<String>,
+    targets: HashSet<String>,
+    /// 旧的和新的文件夹，里面的都算。
+    folders: HashSet<String>,
+}
+
+impl HeldMoves {
+    pub(super) fn hold(&mut self, group: &MoveGroup<'_>) {
+        for (source, file) in &group.files {
+            self.sources.insert(source.clone());
+            self.targets.insert(file.relative_path.clone());
+        }
+        for (source, target) in &group.folders {
+            self.folders.extend([source.clone(), target.clone()]);
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.sources.is_empty() && self.folders.is_empty()
+    }
+
+    /// 这个文件是搬家的目的地，不能当成新文件收。
+    pub(super) fn arrives_at(&self, path: &str) -> bool {
+        self.targets.contains(path)
+    }
+
+    /// 库里这条路径上的素材在等着搬走，不能标成不见。
+    pub(super) fn leaves(&self, path: &str) -> bool {
+        self.sources.contains(path) || self.holds_folder(path)
+    }
+
+    /// 这个文件夹是等着搬的那些里的，或者在它们里面。
+    pub(super) fn holds_folder(&self, path: &str) -> bool {
+        let mut above = Path::new(path).ancestors().filter_map(Path::to_str);
+        !self.folders.is_empty() && above.any(|folder| self.folders.contains(folder))
+    }
+}
+
 /// 只认不写。`is_missing` 说库里一条路径上的文件是不是确实没了。
 pub(super) fn find_moves<'a>(
     tx: &Transaction<'_>,
