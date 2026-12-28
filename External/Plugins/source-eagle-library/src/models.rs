@@ -2,8 +2,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use momobako_backend::EagleSourceEntry;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
 #[derive(Debug, Deserialize)]
@@ -50,13 +49,6 @@ pub(crate) struct PluginPayload {
     pub(crate) smart_folders: Option<Vec<SmartFolderPayload>>,
     #[serde(default)]
     pub(crate) repository_actions: Option<Vec<RepositoryActionPayload>>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DirectoryPageResult {
-    pub(crate) entries: Vec<EagleSourceEntry>,
-    pub(crate) total_entries: usize,
 }
 
 #[derive(Debug, Deserialize, Clone)]
