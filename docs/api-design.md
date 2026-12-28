@@ -270,7 +270,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - Folder records, source state, shared-asset relations and the 网易云 directory cache are rewritten only when they differ.
   - **Work is split.** Reading the disk, hashing, asking parsers and taking colours happen without the runtime-wide write lock and outside any transaction. Writes go in short transactions, each taking the lock for itself, so other writes get in between: one is committed after about 200 ms (about 1 s while the library was never synced to the end and nobody is looking at it) or 512 files (8192), whichever comes first. A folder moved outside the program is written together with everything in it, however long that takes. An interrupted sync keeps what is written; the next one does the rest.
     - Before a file is written its row is read again. When someone renamed, moved, deleted, restored, tagged or re-collected it since the sync looked, or the file is no longer there, it is left as it is and the library is scanned again at the end (three rounds at most, the watcher and the next sync do the rest). A file is marked missing only when its row is still the one that was read and it is still not on disk.
-    - A source may skip entries that vanish while it lists them. When `filesystem.listFiles`, `filesystem.listTree` or the source state fails while the library folder is still there, someone is probably moving things: the scan starts over after 200 ms, within the same three rounds, whatever the error says. Refusals by the host itself (`插件调用失败（…）`) and libraries without a local folder are not retried. Files a source skipped but that are still on disk are not marked missing.
+    - A source may skip entries that vanish while it lists them. When `filesystem.listFiles`, `filesystem.listTree` or the source state fails while the library folder is still there, someone is probably moving things: the scan starts over after 200 ms, within the same three rounds, whatever the error says. Refusals by the host itself (`插件调用失败（…）`) and libraries without a local folder are not retried, except when a paged listing was lost halfway (`momobako.page_lost`, see [分批交回](#分批交回)): every library then lists again from the start, within the same three rounds. Files a source skipped but that are still on disk are not marked missing.
     - Every write step checks again that the folder still holds this library; it stops with that error otherwise. Cancelling is possible between steps.
     - A sync that runs inside another write (after creating, importing or relocating a library, or after a file operation of a source) does the same work under the lock its caller holds.
   - One library runs one sync at a time. A second request while one is running makes it scan once more and gets the same result. Changes the watcher reports in the meantime wait until it is done.
@@ -281,7 +281,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - Newly discovered image assets automatically receive `metadata.thumbnailPalette`, up to five dominant `#RRGGBB` colors, primary first. Palette extraction failures are ignored so imports and syncs can continue.
   - Local filesystem scans store real `sha256:<hex>` content hashes on assets. When a newly discovered file has the same content hash as an existing active asset and is not already in a hardlink group, sync records a pending hardlink candidate instead of auto-linking it.
   - Source backends may attach `status`, `sharedAssetId`, `tags`, and `thumbnailLocalAbsolutePath` to discovered files. The host mirrors them into asset status, alias/shared-asset relations, searchable tags, and entry thumbnail caches.
-  - After a source scan, the host may call `filesystem.describeRepositoryState` to refresh source-managed `folder_metadata`, `repository_shortcuts`, `tag_groups`, `smart_folders`, `repository_actions`, and `source_trash_entries`.
+  - After a source scan, the host may call `filesystem.describeRepositoryState` to refresh source-managed `folder_metadata`, `repository_shortcuts`, `tag_groups`, `smart_folders`, `repository_actions`, and `source_trash_entries`. The listing, the tree and this state are fetched in pages (see [分批交回](#分批交回)); the scan can be cancelled between pages, and nothing is marked missing until every page has arrived.
 - File browser requests may include `specialLocation: "trash"` to browse `.momo/trash` without exposing internal repository directories in normal browsing. A deleted entry is stored as `<name>~<id>.<extension>`, so its place is never used again; `name` in the response is the original name and `path` the place in the trash. Older entries without an id keep working.
 - Local filesystem `get_file_browser` responses are cache-first and include `cacheState: "warming" | "ready" | "refreshing"` plus `indexedAt`. Cold-cache reads return immediately and schedule background sync rather than blocking on filesystem tree scans.
 - File browser requests may include optional `offset` and `limit` for incremental directory loading. Desktop首屏默认先请求首批结构，后续滚动再追加更多条目。
@@ -290,7 +290,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - Without `sort` the listing keeps its default order (directories, then files, by name). Names compare case-insensitively with runs of digits by value, so `2.jpg` comes before `10.jpg`. Directories paged by the source plugin (`filesystem.listDirectoryPage`) ignore `sort`.
   - The response echoes the order it used as `sort` (`null` for the default order), so a client can drop a page requested before the user changed the order.
 - File browser responses include `totalEntries`, `loadedCount`, optional `nextOffset`, and `hasMore` so the UI can append later batches without losing current selection or tree state.
-- 网易云歌单目录在请求携带 `offset/limit` 时优先走分页链路：源插件内部方法 `filesystem.listDirectoryPage` 返回 `{ entries, totalEntries }`，仓库层继续输出既有 `FileBrowserSnapshot`。
+- 网易云歌单目录在请求携带 `offset/limit` 时优先走分页链路：源插件内部方法 `filesystem.listDirectoryPage` 返回 `{ entries, totalEntries, nextOffset? }`（一次装不下时少交几条，宿主从 `nextOffset` 接着取），仓库层继续输出既有 `FileBrowserSnapshot`。
 - 网易云分页目录缓存保存在仓库 `metadata.db` 的 `netease_directory_cache` 与 `netease_directory_entries` 表中，TTL 固定为 24 小时。缓存命中直接返回，缓存缺失、过期或当前页缺口会回源当前页并写回缓存。
 - 网易云分页回源与全量同步都会把 `songId`、`songName`、`artists`、`albumName`、`coverUrl`、`durationMs`、`playlistId`、`playlistName`、`playlistCategory`、`provider`、`accountId` 镜像到资产 metadata，并同步更新 `assets.source_payload_json`。用户字段如 `rating`、`comment`、`link`、`tagGroups` 保持原行为。
 - `get_repository_tree(repoId)` returns only `FileTreeNode[]`-style directory structure for background tree sync and does not include directory entries.
@@ -982,6 +982,8 @@ A result may hold a hundred thousand files, so listing and reading are two calls
     - `filesystem.writeRepositoryState`
       - Request: `{ repoRoot, config, quickAccess, tagGroups, smartFolders, repositoryActions, directoryMetadataByPath }`
       - Used by repository-level edits to write source-native top-level objects before the host refreshes its synchronized read model.
+    - `filesystem.writeRepositoryStatePart`
+      - Request: `{ repoRoot, config, writeId, index, last, entries }`; replaces `filesystem.writeRepositoryState` when the state does not fit in one request (see [分批交回](#分批交回)).
   - `momobako.local-filesystem` uses plugin config `fileSearchMode` (`recursive`, `ntfs`, or `everything`) to choose the file-list enumeration strategy for all local filesystem repositories; unavailable indexed modes log a reason and fall back to recursive scanning without changing sync result contracts.
   - `momobako.service.archive-preview` exposes `archive.ensurePrepared`, `archive.listDirectory`, and `archive.prepareEntryPreview`. Payloads use `archivePath` for the local source archive and `directoryPath`/`entryPath` for normalized internal paths; responses are read-only and backed by session temporary extraction cache.
   - `momobako.service.office-convert` exposes:
@@ -1065,6 +1067,21 @@ A result may hold a hundred thousand files, so listing and reading are two calls
   - Each endpoint includes `group`, `transport`, `method`, `path`, `summary`, and optional `pluginId`, `pluginMethod`, `requiresAuth`, and `requestTemplate`
   - `transport` is `external-http` for loopback HTTP APIs or `plugin-call` for plugin-provided API tests. The in-process application service operations are not listed: no client outside the host can call them.
   - `tests/apiDesignContract.test.ts` checks that every route of `external_api/routes.rs` is documented here and that the backend plugins' call methods are declared in their `apiTests`
+
+### 分批交回
+
+进程内插件和宿主之间一次收发最多 4 MiB，一个列表或表最多 65536 项，最多套 64 层（Mutsuki 的线协议）。可能超过的来源方法分批交，进程插件没有这个限制，也用同一套写法。
+
+- `filesystem.listFiles`、`listTree`、`listDirectory` 和 `describeRepositoryState` 的请求可以带 `page: { cursor?, maxBytes, limit }`。宿主每次都带，第一次没有 `cursor`；`maxBytes` 是 2 MiB，按序列化后的字节算，`limit` 是 20000 项。
+- 插件看到 `page` 时答复 `{ entries, nextCursor? }`，没有 `nextCursor` 就是交完了。单独一项就超过 `maxBytes` 的自己占一批；连一次收发都装不下的，插件报错并写明是哪一项。
+- 分批的 `listTree` 交平的列表：每项是 `{ path, label, fileCount?, children: [] }`，上级在下级以前，同级按显示的顺序；上级是 `path` 去掉最后一段。宿主拼成树。上级没有列出来就报错。
+- 分批的 `describeRepositoryState` 每项是 `{ list, key?, value }`：`list` 是不分批时的字段名，`key` 只有 `directoryMetadataByPath` 用（文件夹路径）。同一个 `list` 里按原来的顺序。
+- `cursor` 只对这个插件有意义。第一次请求时插件列完整份留在内存里，后面的批从这一份里取，所以途中有增删也不会错位。交完、同一个请求又从头开始、放了 5 分钟没人取、或者留着的超过 4 份，这一份就丢掉。游标认不出来时错误以 `momobako.page_lost` 开头，宿主从头再列：同步计入一次同步最多三遍的上限；别的地方最多也是三次。
+- 旧写法照样能用。请求没有 `page` 的，插件整份交回，形状和以前一样；插件不认识 `page`、整份交回的，宿主照收。
+- 宿主同一时间只让一处取同一份列表。取的途中能取消。按路径去重，留先到的；游标没有前进、有下一批却没带来新内容、或者超过 10000 批，都报错。整份收齐以前不拿来判断文件丢没丢。
+- `filesystem.listDirectoryPage` 不用 `page`，仍然按 `offset`、`limit`。插件装到 2 MiB 就停，`totalEntries` 照实报，并带 `nextOffset`；宿主接着取，直到凑满 `limit` 条。
+- 写仓库状态时，装得进一次请求（2 MiB、每个列表 20000 项以内）的仍然整份发 `filesystem.writeRepositoryState`。装不下的发 `filesystem.writeRepositoryStatePart`：`writeId` 每次写都不同，`index` 从 0 起连续，`entries` 和分批的 `describeRepositoryState` 同形（没有 `trashEntries`），最后一批 `last` 是 `true`。插件把前面的放在内存里，收到最后一批才写文件；中途断了什么都没写。缺了批次、放了 5 分钟的报错。插件不支持这个方法时，宿主改为整份发一次，还是超限就把原因报给用户，这次修改不保存。
+- Rust SDK 的 `pages` 和 `state` 模块做完了上面插件这边的事。任何方法的答复超过一次收发的上限时，SDK 交回写明方法和原因的错误，不会交一个空的答复。
 
 ### 插件权限
 
