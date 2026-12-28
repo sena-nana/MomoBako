@@ -222,6 +222,7 @@ fn collect_directory_records_for_path(
     Ok(())
 }
 
+/// 记下变化碰到的文件夹。这里只看了其中几个文件，时间只往后改；真变早了的由整库同步改。
 pub(super) fn upsert_changed_directory_records(
     tx: &Transaction<'_>,
     repo_root: &Path,
@@ -232,7 +233,6 @@ pub(super) fn upsert_changed_directory_records(
 ) -> Result<(), rusqlite::Error> {
     let mut directories = BTreeMap::<String, DirectoryRecord>::new();
     insert_directory_record(repo_root, "", &mut directories).map_err(sync_sql_error)?;
-    supplement_directory_records_from_files(&mut directories, files);
     for path in existing_directory_paths {
         collect_directory_records_for_path(repo_root, path, true, &mut directories)
             .map_err(sync_sql_error)?;
@@ -242,7 +242,14 @@ pub(super) fn upsert_changed_directory_records(
             .map_err(sync_sql_error)?;
     }
 
-    for directory in directory_records_from_map(directories).map_err(sync_sql_error)? {
+    // 文件夹的时间看里面最晚的文件，磁盘上文件夹自己的时间写完再比。
+    supplement_directory_records_from_files(&mut directories, files);
+
+    for mut directory in directory_records_from_map(directories).map_err(sync_sql_error)? {
+        let recorded = load_directory_record(tx, repo_id, &directory.path)?;
+        if let Some(recorded) = recorded.filter(|known| known.updated_at > directory.updated_at) {
+            directory.updated_at = recorded.updated_at;
+        }
         upsert_directory_record(tx, repo_id, &directory)?;
     }
     Ok(())

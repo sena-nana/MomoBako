@@ -114,6 +114,29 @@ fn nothing_is_written_when_nothing_changed() {
     library.finish();
 }
 
+/// 文件夹的时间是它自己和里面文件最晚的那个。监听只看了其中几个文件，不能拿它们把时间改早，不然下次整库同步
+/// 又要改回来。
+#[test]
+fn a_partial_look_does_not_turn_a_folder_back() {
+    let files = [("甲/a.txt", body(1)), ("甲/乙/b.txt", body(2))];
+    let library = Library::new("unchanged-folder-time", &files);
+    touch(&library, "甲/乙/b.txt", 60);
+    sync(&library);
+    let watching = open(&library.state, &library.repo_id);
+    let before = data_version(&watching);
+    library.sync_paths(&["甲/a.txt"]);
+    library.sync_paths(&["甲"]);
+    assert_eq!(data_version(&watching), before, "监听报来的写了数据库");
+    assert!(!sync(&library).changed);
+
+    write_later(&library, "甲/a.txt", &body(3));
+    touch(&library, "甲/a.txt", 120);
+    library.sync_paths(&["甲", "甲/a.txt"]);
+    assert!(!sync(&library).changed, "变晚了的监听就记对了");
+    drop(watching);
+    library.finish();
+}
+
 /// 大小一样、换了内容的，靠修改时间认出来重新算哈希；只碰了修改时间的把时间记上，不算换了内容。
 #[test]
 fn a_same_sized_change_is_still_noticed() {
