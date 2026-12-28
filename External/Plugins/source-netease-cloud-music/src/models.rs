@@ -184,13 +184,6 @@ pub(crate) struct FileTreeNode {
     pub children: Vec<FileTreeNode>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DirectoryPageResponse {
-    pub entries: Vec<FileSystemEntry>,
-    pub total_entries: usize,
-}
-
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AccountInfo {
