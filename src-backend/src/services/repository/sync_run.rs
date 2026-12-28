@@ -16,8 +16,11 @@ use std::time::Instant;
 
 use super::*;
 
-/// 一个事务最多写多少个文件。
+/// 一个事务最多写多少个文件：平常同步时用户在用，每段要短。
 const WRITE_BATCH: usize = 512;
+
+/// 从没完整同步过的资源库还没有东西给人看，不用让谁，一段写多些：分得越细，数据库整理得越勤，总共越慢。
+const FIRST_WRITE_BATCH: usize = 8192;
 
 /// 有人同时在改时最多扫几遍，再剩下的交给监听和下一次同步。
 const MAX_ROUNDS: usize = 3;
@@ -200,6 +203,8 @@ pub(super) struct SyncRun<'a> {
     /// 事件里记的来由。
     origin: &'static str,
     mirror_keys: Vec<String>,
+    /// 一段写多少个文件。
+    batch: Cell<usize>,
     /// 这一遍里碰上别人同时在改、先留着的。
     contested: Cell<usize>,
     total: RefCell<SyncResult>,
@@ -233,6 +238,7 @@ impl<'a> SyncRun<'a> {
             cancellation,
             origin,
             mirror_keys,
+            batch: Cell::new(WRITE_BATCH),
             contested: Cell::new(0),
             total: RefCell::new(SyncResult {
                 repo_id: repo.summary.repo_id.clone(),
@@ -281,6 +287,9 @@ impl<'a> SyncRun<'a> {
             }),
         );
         let (mut known, folders, source) = self.store.reading(|tx| {
+            if !was_synced(tx, repo_id)? {
+                self.batch.set(FIRST_WRITE_BATCH);
+            }
             let read = || {
                 Ok((
                     self.load_known(tx)?,
@@ -392,7 +401,7 @@ impl<'a> SyncRun<'a> {
                 serde_json::json!({ "scannedFiles": files.len(), "waiting": waiting.len() }),
             );
         }
-        for batch in waiting.chunks(WRITE_BATCH) {
+        for batch in waiting.chunks(self.batch.get()) {
             self.cancellation.checkpoint()?;
             self.write_batch(files, batch, known, &sources, settled)?;
         }
@@ -610,6 +619,7 @@ impl<'a> SyncRun<'a> {
         source: &SourceTables,
         source_state: Option<SourceRepositoryStateSnapshot>,
     ) -> Result<(), String> {
+        self.cancellation.checkpoint()?;
         let repo_id = &self.repo.library;
         let changes = FolderChanges::between(folders, directories, |path| {
             self.repo_root.join(path).is_dir()

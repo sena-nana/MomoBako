@@ -763,3 +763,31 @@ fn duplicated_entries_are_settled_at_startup() {
         assert_eq!(drives.displaced(), 0);
     }
 }
+
+/// 打开时先读上次的内容，不先同步：位置上换成了别的、或者整个不在了，都读不出来，不会把别的资源库的内容当成它的。
+#[test]
+fn the_last_contents_are_only_read_from_the_same_library() {
+    for other_id in ["b", "a"] {
+        let drives = Drives::new("replaced-contents");
+        let place = drives.library("库", "a", "甲");
+        let mine = drives.attach(&place);
+        let request = SyncRequest {
+            repo_id: mine.repo_id.clone(),
+        };
+        drives.state.sync_repository(request).unwrap();
+        let listed = drives.state.list_repositories().unwrap();
+        assert!(listed[0].synced);
+        let aside = drives.root.join("收起");
+        let newcomer = drives.library("新来的", other_id, "乙乙乙");
+        swap(&place, &aside, &newcomer);
+        let contents = drives.state.load_snapshot(&mine.repo_id);
+        assert!(contents.is_err(), "换成了 {other_id}：{contents:?}");
+
+        fs::rename(&place, &newcomer).unwrap();
+        let listed = drives.state.list_repositories().unwrap();
+        let gone = listed.iter().find(|one| one.repo_id == mine.repo_id);
+        assert!(gone.is_none_or(|one| one.status == "missing" && !one.synced));
+        assert!(drives.state.load_snapshot(&mine.repo_id).is_err());
+        assert!(!place.exists(), "读不到时不建空的");
+    }
+}

@@ -330,7 +330,7 @@ fn whatever_the_source_reports_is_compared() {
     fs::remove_dir_all(root).expect("cleanup");
 }
 
-/// 几百个文件分成几个事务写：中途取消，写好的留着，没做完的不算同步过；再来一次接着写完。
+/// 几百个文件分成几个事务写：中途取消，写好的留着，再来一次接着写完。从没做完过一次的一直不算同步过。
 #[test]
 fn an_interrupted_sync_is_finished_by_the_next_one() {
     struct Enough<'a>(&'a Library);
@@ -343,35 +343,33 @@ fn an_interrupted_sync_is_finished_by_the_next_one() {
                 .expect("count")
         }
     }
-    let library = Library::new("unchanged-interrupted", &[("起.txt", body(1))]);
-    execute(&library, "UPDATE repositories SET first_synced_at = NULL");
-    for index in 0..700 {
-        fs::write(
-            library.folder.join(format!("{index}.txt")),
-            index.to_string(),
-        )
-        .expect("file");
+    for first in [false, true] {
+        let name = format!("unchanged-interrupted-{first}");
+        let library = Library::new(&name, &[("起.txt", body(1))]);
+        if first {
+            execute(&library, "UPDATE repositories SET first_synced_at = NULL");
+        }
+        for index in 0..700 {
+            let file = library.folder.join(format!("{index}.txt"));
+            fs::write(file, index.to_string()).expect("file");
+        }
+        let synced = || library.state.list_repositories().expect("list")[0].synced;
+        let count = || -> i64 {
+            open(&library.state, &library.repo_id)
+                .query_row("SELECT COUNT(*) FROM assets", [], |row| row.get(0))
+                .expect("count")
+        };
+        assert_eq!(synced(), !first);
+        let (stopped, _) = sync_while(&library, 0, &|| {}, &Enough(&library));
+        assert_eq!(stopped.unwrap_err(), "repository operation cancelled");
+        let kept = count();
+        assert!(kept > 1 && (first || kept < 701), "{kept}");
+        assert_eq!(synced(), !first);
+        assert_eq!(sync(&library).created_assets, 701 - kept);
+        assert_eq!(count(), 701);
+        assert!(synced());
+        library.finish();
     }
-    let synced = || {
-        let listed = library.state.list_repositories().expect("list");
-        listed[0].synced
-    };
-    let count = || -> i64 {
-        open(&library.state, &library.repo_id)
-            .query_row("SELECT COUNT(*) FROM assets", [], |row| row.get(0))
-            .expect("count")
-    };
-    assert!(!synced());
-    let (stopped, _) = sync_while(&library, 0, &|| {}, &Enough(&library));
-    assert_eq!(stopped.unwrap_err(), "repository operation cancelled");
-    let kept = count();
-    assert!(kept > 1 && kept < 701, "{kept}");
-    assert!(!synced());
-    let result = sync(&library);
-    assert_eq!(result.created_assets, 701 - kept);
-    assert_eq!(count(), 701);
-    assert!(synced());
-    library.finish();
 }
 
 /// 不管在哪一段之前插进来：用户刚改的名、移的位置、写的字段、删的文件、建的文件夹都留着，没有被当成丢失的。
