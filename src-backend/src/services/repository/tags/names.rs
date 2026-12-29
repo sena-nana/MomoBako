@@ -29,6 +29,31 @@ pub(super) fn pointing(
         })
 }
 
+/// `since` 以后才有的指向。
+pub(super) fn pointing_since(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+    since: &str,
+) -> Result<Vec<(String, String)>, String> {
+    // 存着的时间末尾的零是去掉的，不能照文字比。
+    let read = |time: &str| OffsetDateTime::parse(time, &Rfc3339).ok();
+    let since = read(since);
+    let rows = connection
+        .prepare_cached(
+            "SELECT normalized, merged_into, updated_at FROM tag_info
+             WHERE repo_id = ?1 AND merged_into IS NOT NULL ORDER BY 1",
+        )
+        .and_then(|mut statement| {
+            let rows = statement.query_map([repo_id], |row| {
+                Ok(((row.get(0)?, row.get(1)?), row.get::<_, String>(2)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(db_error)?;
+    let newer = rows.into_iter().filter(|(_, at)| read(at) > since);
+    Ok(newer.map(|(pointer, _)| pointer).collect())
+}
+
 /// 用户打的名字是不是并过的旧名字。
 pub(in super::super) fn resolve_tag(
     state: &RepositoryState,

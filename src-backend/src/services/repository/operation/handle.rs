@@ -185,7 +185,41 @@ impl<'a> Operation<'a> {
     }
 
     /// 登记几项，等磁盘确认写好了才返回：之后不管断在哪，都知道原来要做什么。
-    fn register(&mut self, mut items: Vec<Item>) -> Result<std::ops::Range<usize>, String> {
+    fn register(&mut self, items: Vec<Item>) -> Result<std::ops::Range<usize>, String> {
+        self.register_with(items, |_| Ok(()))
+    }
+
+    /// 接下来就要写来源的几项：记成「在做」。没写成时用 [`Self::retract`] 收回。
+    pub(super) fn announce(
+        &mut self,
+        mut items: Vec<Item>,
+        note: impl FnOnce(&Transaction<'_>) -> Result<(), String>,
+    ) -> Result<std::ops::Range<usize>, String> {
+        for item in &mut items {
+            item.state = ItemState::Moving;
+        }
+        self.register_with(items, note)
+    }
+
+    /// 从第 `start` 项起都没做成，去掉登记，像没有开始过。
+    pub(super) fn retract(&mut self, start: usize) -> Result<(), String> {
+        let position = (self.earlier + start) as i64;
+        self.connection
+            .execute(
+                "DELETE FROM operation_items WHERE operation_id = ?1 AND position >= ?2",
+                params![self.header.operation_id, position],
+            )
+            .map_err(db_error)?;
+        self.items.truncate(start);
+        self.edited.retain(|_, index| *index < start);
+        Ok(())
+    }
+
+    fn register_with(
+        &mut self,
+        mut items: Vec<Item>,
+        note: impl FnOnce(&Transaction<'_>) -> Result<(), String>,
+    ) -> Result<std::ops::Range<usize>, String> {
         let start = self.items.len();
         let position = self.next_position();
         for (offset, item) in items.iter_mut().enumerate() {
@@ -200,17 +234,17 @@ impl<'a> Operation<'a> {
             self.header.summary = (self.describe)(counted(items.iter()));
         }
         set_durable(&self.connection, true)?;
-        let saved = self
-            .connection
-            .transaction()
-            .and_then(|tx| {
-                if !self.recorded {
-                    insert_header(&tx, &self.header)?;
-                }
-                items.iter().try_for_each(|item| insert_item(&tx, item))?;
-                tx.commit()
-            })
-            .map_err(db_error);
+        let saved = (|| {
+            let tx = self.connection.transaction().map_err(db_error)?;
+            if !self.recorded {
+                insert_header(&tx, &self.header).map_err(db_error)?;
+            }
+            for item in &items {
+                insert_item(&tx, item).map_err(db_error)?;
+            }
+            note(&tx)?;
+            tx.commit().map_err(db_error)
+        })();
         set_durable(&self.connection, false)?;
         saved?;
         self.recorded = true;
@@ -559,6 +593,30 @@ impl<'a> Operation<'a> {
         Ok(result)
     }
 
+    /// 挂载的资源库里改一个素材的标签：先把原来的和要改成的标签记成「在做」，再写来源、提交。
+    ///
+    /// 断在来源写好、这边还没提交时，下次照着登记的做完，撤销也找得回原来的标签。`note` 和登记写在同一个事务里。
+    pub(in super::super) fn change_tags_in_source<T>(
+        &mut self,
+        asset_id: &str,
+        source: &str,
+        (before, after): (&[String], &[String]),
+        note: impl FnOnce(&Transaction<'_>) -> Result<(), String>,
+        change: impl FnOnce(&Transaction<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let place = |tags: &[String]| Some(metadata::tags_place(tags));
+        let item = Item::new(What::Metadata, asset_id, place(before), place(after));
+        let start = self.announce(vec![item], note)?.start;
+        let earlier = self.edited.insert(asset_id.to_string(), start);
+        let result = self.change_metadata(asset_id, source, change);
+        if self.items[start].state == ItemState::Moving {
+            self.retract(start)?;
+            self.edited
+                .extend(earlier.map(|index| (asset_id.to_string(), index)));
+        }
+        result
+    }
+
     /// 在一个事务里改好几个素材的元数据，不写回来源，每个素材记一项。
     pub(in super::super) fn change_many<T>(
         &mut self,
@@ -733,6 +791,11 @@ impl Ledger<'_> {
             let last = Some(Place::Revision { id: last });
             if let Some(known) = self.edited.get(*asset_id) {
                 let mut item = self.items[*known].clone();
+                if item.state == ItemState::Moving {
+                    // 登记时只记了标签，换成修订号。
+                    item.before = Some(Place::Revision { id: first });
+                    item.state = ItemState::Done;
+                }
                 item.after = last;
                 save_item(tx, &item).map_err(db_error)?;
                 items.push(item);

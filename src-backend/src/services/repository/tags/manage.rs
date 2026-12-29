@@ -1,7 +1,7 @@
 //! 标签的颜色和分组。改名、合并、删除见 `change`。
 
 use super::names::refuse_busy;
-use super::records::{member_id, member_row, put, tag_row, write_back};
+use super::records::{member_id, member_row, put, tag_row};
 use super::*;
 use crate::services::repository::operation::{Row, Touched};
 use serde_json::json;
@@ -11,16 +11,18 @@ fn edit(
     state: &RepositoryState,
     repo_id: &str,
     sentence: String,
-    change: impl FnOnce(&Transaction<'_>, &mut Touched<'_>, &LibraryKey) -> Result<(), String>,
+    change: impl Fn(&Transaction<'_>, &mut Touched<'_>, &LibraryKey) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
     let origin = state.desktop_origin();
     let describe = move |_| sentence.clone();
     let mut operation = Operation::begin(state, repo_id, origin, OperationKind::Tag, describe)?;
-    operation.change_records(|tx, touched| {
-        let site = touched.site();
-        change(tx, touched, site.library())?;
-        write_back(site, tx)
-    })?;
+    operation.change_records_in_source(
+        |_| Ok(()),
+        |tx, touched| {
+            let library = touched.site().library();
+            change(tx, touched, library)
+        },
+    )?;
     operation.finish(None)
 }
 
@@ -45,10 +47,10 @@ pub(in super::super) fn save_tag(
     let operation_id = edit(state, &request.repo_id, sentence, |tx, touched, library| {
         refuse_busy(tx, library, &[&name], None)?;
         let key = tag_key(&name);
-        if let Some(color) = color {
+        if let Some(color) = &color {
             let mut row = tag_row(tx, library, &key)?.unwrap_or_default();
             row.name = name.clone();
-            row.color = color;
+            row.color = color.clone();
             put(tx, touched, &TAG_INFO, &key, row.into_row())?;
         }
         match &request.group_id {

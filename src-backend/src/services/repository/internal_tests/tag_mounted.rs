@@ -8,6 +8,7 @@ use super::*;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
 /// 来源里的内容，和这会儿写不进去的地方。
@@ -19,7 +20,12 @@ struct Source {
     refused: BTreeSet<String>,
     refuses_state: bool,
     writes: usize,
+    state_writes: usize,
+    /// 写完这一处就断电：素材的路径，或者整份内容（`STATE`）。
+    crash: Option<&'static str>,
 }
+
+const STATE: &str = "metadata.json";
 
 const NOW: &str = "2026-01-01T00:00:00Z";
 
@@ -53,6 +59,10 @@ impl Source {
                 self.writes += 1;
                 let tags = metadata_tags_from_tag_groups(request["metadata"].get("tagGroups"));
                 self.items.insert(path.to_string(), tags);
+                if self.crash.is_some_and(|crash| crash == path) {
+                    self.crash = None;
+                    panic!("写完「{path}」断电");
+                }
                 json!({})
             }
             "filesystem.writeRepositoryState" => {
@@ -68,6 +78,11 @@ impl Source {
                     })
                     .collect();
                 self.smart_folder = request["smartFolders"].get(0).cloned();
+                self.state_writes += 1;
+                if self.crash == Some(STATE) {
+                    self.crash = None;
+                    panic!("写完整份内容断电");
+                }
                 json!({})
             }
             _ => json!({}),
@@ -353,4 +368,99 @@ fn changing_a_rating_keeps_the_tags_of_the_source() {
     assert_eq!(mounted.source.borrow().tags("a.png"), ["蓝", "角色"]);
     edit(None, Some("红"));
     assert_eq!(mounted.source.borrow().tags("a.png"), ["红", "蓝", "角色"]);
+}
+
+/// 来源写好了、这边还没提交就断电：不管先同步还是直接接着做，都认得那一处改过，整个撤得干净。
+#[test]
+fn a_crash_after_the_source_is_written_loses_nothing() {
+    for crash in ["b.png", STATE] {
+        for (synced, go_on) in [(false, true), (true, true), (false, false), (true, false)] {
+            let mounted = Mounted::new("tags-mounted-crash");
+            let before = mounted.here();
+            let shown = |mounted: &Mounted| {
+                let source = mounted.source.borrow();
+                let smart = source.smart_folder.as_ref().expect("smart")["query"].to_string();
+                (source.groups.clone(), smart)
+            };
+            let state_before = shown(&mounted);
+            mounted.source.borrow_mut().crash = Some(crash);
+            let crashed =
+                catch_unwind(AssertUnwindSafe(|| mounted.change(&["角色"], Some("人物"))));
+            let case = format!("{crash} 同步 {synced} 接着做 {go_on}");
+            assert!(crashed.is_err(), "{case}");
+            if synced {
+                mounted.sync();
+            }
+            let list = mounted.desk.state().list_tags(&mounted.repo_id);
+            let left = list.expect("list").unfinished.remove(0);
+            if go_on {
+                let done = mounted.resume(&left.change_id);
+                assert_eq!(
+                    (done.failures, done.change_id),
+                    (Vec::new(), None),
+                    "{case}"
+                );
+                for (path, tags) in mounted.here() {
+                    assert!(!tags.contains(&"角色".to_string()), "{case} {path}");
+                }
+                mounted.same_as_source();
+                assert!(shown(&mounted).1.contains("人物"), "{case}");
+            }
+            let outcome = mounted.undo(&left.operation_id);
+            assert_eq!(outcome.failures, [], "{case}");
+            assert_eq!(mounted.here(), before, "{case}");
+            mounted.same_as_source();
+            assert_eq!(shown(&mounted), state_before, "{case}");
+        }
+    }
+}
+
+/// 断电以后那一处一时写不进去：说不准写没写成的留着，不当成没动过，写得进去了照样撤得回来。
+#[test]
+fn a_place_that_can_not_be_settled_is_still_undone_later() {
+    let mounted = Mounted::new("tags-mounted-crash-refused");
+    let before = mounted.here();
+    mounted.source.borrow_mut().crash = Some("b.png");
+    let crashed = catch_unwind(AssertUnwindSafe(|| mounted.change(&["角色"], Some("人物"))));
+    assert!(crashed.is_err());
+    mounted.sync();
+    let refuse = |on: bool| {
+        let mut source = mounted.source.borrow_mut();
+        source.refused = on.then(|| "b.png".to_string()).into_iter().collect();
+    };
+    refuse(true);
+    let list = mounted.desk.state().list_tags(&mounted.repo_id);
+    let left = list.expect("list").unfinished.remove(0);
+    let done = mounted.resume(&left.change_id);
+    assert_eq!((done.failures, done.change_id), (Vec::new(), None));
+    refuse(false);
+    assert_eq!(mounted.undo(&left.operation_id).failures, []);
+    assert_eq!(mounted.here(), before);
+    mounted.same_as_source();
+}
+
+/// 撤销时连着的几处标签组、条件一起退，来源只写一次；写不成就都算没退，再撤一次还能退。
+#[test]
+fn records_are_undone_together_and_written_once() {
+    let mounted = Mounted::new("tags-mounted-undo-once");
+    let done = mounted.change(&["角色"], Some("人物"));
+    let operation = done.operation_id.expect("operation");
+    mounted.source.borrow_mut().refuses_state = true;
+    let outcome = mounted.undo(&operation);
+    let failed = outcome.failures.iter();
+    let failed = failed.filter(|failure| failure.error.contains("写不进去"));
+    assert_eq!(failed.count(), 4, "{:?}", outcome.failures);
+    let resolved = mounted
+        .desk
+        .state()
+        .resolve_tag(&mounted.repo_id, "角色")
+        .expect("resolve");
+    assert_eq!(resolved.merged_into.as_deref(), Some("人物"), "指向也没退");
+
+    mounted.source.borrow_mut().refuses_state = false;
+    let writes = mounted.source.borrow().state_writes;
+    let outcome = mounted.undo(&operation);
+    assert_eq!(outcome.failures, []);
+    assert_eq!(mounted.source.borrow().state_writes, writes + 1);
+    assert_eq!(mounted.source.borrow().groups[0].1, ["街景", "角色"]);
 }

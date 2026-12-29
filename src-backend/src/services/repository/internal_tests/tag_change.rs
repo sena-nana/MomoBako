@@ -374,7 +374,7 @@ fn an_undo_that_stops_at_a_watch_rule_is_carried_on() {
     }
 }
 
-/// 监视规则后来不在这台电脑上了，不算没做成；后来又改过的不动，报出来。
+/// 监视规则后来不在这台电脑上了，不算没做成；后来自己换掉标签的不动，旧名字也不加回来。
 #[test]
 fn a_watch_rule_that_changed_since_is_left_alone() {
     let desk = Desk::new("tags-watch");
@@ -386,7 +386,7 @@ fn a_watch_rule_that_changed_since_is_left_alone() {
         .expect("edit");
     let operation = done.operation_id.expect("operation");
     let outcome = undo_operation(desk.state(), &desk.bench.repo_id, &operation);
-    assert_eq!(outcome.failures.len(), 1);
+    assert_eq!(outcome.failures, []);
     assert!(everything(&desk).contains(&format!("watch {rule} [\"新的\"]")));
 
     let desk = Desk::new("tags-watch-gone");
@@ -554,22 +554,6 @@ fn colours_and_groups_are_saved_and_undone() {
         desk.bench.undo();
     }
     assert_eq!(everything(&desk), before);
-}
-
-/// 组没了的时候标签改了名，组撤回来时放的是新名字。
-#[test]
-fn a_group_that_comes_back_holds_the_new_name() {
-    let desk = Desk::new("tags-group-back");
-    desk.group("题材", &["蓝", "街景"]);
-    let state = desk.state();
-    let deleted = state.delete_tag_group(&desk.repo_id(), "题材");
-    change(&desk, &["蓝"], Some("青"));
-    undone(
-        &desk,
-        &deleted.expect("delete").operation_id.expect("operation"),
-    );
-    let list = state.list_tags(&desk.repo_id()).expect("list");
-    assert_eq!(list.groups[0].tags, ["青", "街景"]);
 }
 
 /// 导入 Eagle 资源库时，标签组、智能文件夹和动作里的旧名字也换掉。

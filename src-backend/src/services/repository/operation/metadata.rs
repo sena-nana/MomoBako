@@ -2,11 +2,17 @@
 //!
 //! 一项只存修订号：第一次修订之前、最后一次修订之后各是什么样，都从 `revisions` 里读。恢复时只碰这件事改过
 //! 的字段，而且现在的值得还是当时留下的那个；恢复本身是一条新修订，不动以前的。标签例外：只收回当时增减的那几个，
-//! 后来另外加的、去掉的都留着，不挡着撤销。
+//! 后来另外加的、去掉的都留着，不挡着撤销，见 [`tags::TagStep`]。
 
 use super::*;
 
 const TAGS: &str = "tagGroups";
+
+/// 登记「在做」时写下的一串标签。
+pub(super) fn tags_place(tags: &[String]) -> Place {
+    let value = Row::from([(TAGS.to_string(), serde_json::json!(tags))]);
+    Place::Record { value: Some(value) }
+}
 
 /// 这件事改过的字段，做之前和做之后各是什么。
 struct Changed {
@@ -59,6 +65,22 @@ pub(in super::super) fn latest_revision(
 }
 
 fn load_changes(tx: &Transaction<'_>, item: &Item) -> Result<Changes, String> {
+    // 断在写来源以后、照登记补做的，只有前后的标签。
+    if let (Some(Place::Record { value: before }), Some(Place::Record { value: after })) =
+        (&item.before, &item.after)
+    {
+        let value = |row: &Option<Row>| row.as_ref().and_then(|row| row.get(TAGS)).cloned();
+        let tags = Changed {
+            key: TAGS.to_string(),
+            before: value(before),
+            after: value(after),
+        };
+        return Ok(Changes {
+            fields: vec![tags],
+            before: None,
+            after: None,
+        });
+    }
     let snapshot = |place: &Option<Place>| {
         let Some(Place::Revision { id }) = place else {
             return Err("操作记录里少了修订号".to_string());
@@ -131,43 +153,37 @@ pub(super) fn restore(
                 Direction::Back => changes.before,
             }
             .unwrap_or_default();
-            // 后来并过、改过名的标签按新名字算，旧名字不会跟着回来。撤合并自己时指向已经先撤了。
-            let renames = tags::pointers(tx, site.library()).map_err(db_error)?;
+            let list = metadata_tags_from_tag_groups;
             for change in changes.fields {
-                let (mut expected, mut wanted) = match direction {
+                let (expected, mut wanted) = match direction {
                     Direction::Forward => (change.before, change.after),
                     Direction::Back => (change.after, change.before),
                 };
-                if change.key == TAGS {
-                    for tags in [&mut expected, &mut wanted].into_iter().flatten() {
-                        if let Some(next) = renames.value(tags) {
-                            *tags = next;
-                        }
-                    }
-                }
                 let current = fields.get(&change.key);
-                if current == wanted.as_ref() {
-                    continue;
-                }
-                if current != expected.as_ref() {
-                    if change.key != TAGS {
-                        return Err("后来又改过，没有动它".to_string());
+                let mut whole = current == expected.as_ref();
+                if change.key == TAGS {
+                    let step = tags::TagStep::load(tx, site.library(), &item.operation_id)?;
+                    let (now, to) = (list(current), list(wanted.as_ref()));
+                    let next = step.tags(&now, &list(expected.as_ref()), &to)?;
+                    if next == now {
+                        continue;
                     }
-                    let list = metadata_tags_from_tag_groups;
-                    let current = list(current);
-                    let tags =
-                        stepped_tags(&current, &list(expected.as_ref()), &list(wanted.as_ref()));
-                    if tags != current {
-                        touched = true;
-                        fields.insert(change.key, serde_json::json!(tags));
+                    if next != to {
+                        whole = false;
+                        wanted = Some(serde_json::json!(next));
                     }
+                } else if current == wanted.as_ref() {
                     continue;
+                } else if !whole {
+                    return Err(CHANGED_SINCE.to_string());
                 }
                 touched = true;
-                match recorded.get(&change.key) {
-                    Some(by) => origins.insert(change.key.clone(), by.clone()),
-                    None => origins.remove(&change.key),
-                };
+                if whole {
+                    match recorded.get(&change.key) {
+                        Some(by) => origins.insert(change.key.clone(), by.clone()),
+                        None => origins.remove(&change.key),
+                    };
+                }
                 match wanted {
                     Some(value) => fields.insert(change.key, value),
                     None => fields.remove(&change.key),
@@ -189,58 +205,4 @@ pub(super) fn restore(
             save_item(tx, item).map_err(db_error)
         },
     )
-}
-
-/// 后来又改过的标签照当时从 `from` 到 `to` 的增减走一步：当时多出来的加上，少掉的拿掉，别的不动。
-///
-/// 加上的站在 `to` 里排在它前面、现在也有的那个后面；只换了大小写的换写法。
-fn stepped_tags(current: &[String], from: &[String], to: &[String]) -> Vec<String> {
-    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
-    let find = |tags: &[String], tag: &str| tags.iter().position(|known| same(known, tag));
-    let mut tags = current.to_vec();
-    tags.retain(|tag| find(from, tag).is_none() || find(to, tag).is_some());
-    for (index, tag) in to.iter().enumerate() {
-        match (find(from, tag), find(&tags, tag)) {
-            (Some(old), Some(at)) if tags[at] == from[old] => tags[at] = tag.clone(),
-            (None, None) => {
-                let before = to[..index].iter().rev();
-                let after = before.filter_map(|known| find(&tags, known)).next();
-                tags.insert(after.map_or(0, |at| at + 1), tag.clone());
-            }
-            _ => {}
-        }
-    }
-    tags
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_tags_of_the_change_are_taken_back() {
-        let list = |tags: &str| {
-            tags.split_whitespace()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        };
-        for (current, from, to, expected) in [
-            // 合并以后又加了一个：旧名字回到原来的位置，后加的留着。
-            ("甲 人物 乙 新", "甲 人物 乙", "甲 角色 乙", "甲 角色 乙 新"),
-            // 两个都有的合成一个，退回时两个都在。
-            ("人物 新", "人物", "角色 人物", "角色 人物 新"),
-            // 后来去掉的别的标签不回来。
-            ("人物", "甲 人物", "甲 角色", "角色"),
-            // 加标签退回：拿掉当时加的，留着后来加的。
-            ("甲 新", "甲", "", "新"),
-            // 当时加的已经自己去掉了。
-            ("新", "甲", "", "新"),
-            ("Hero 新", "Hero", "hero", "hero 新"),
-            // 写法后来又改过的不动。
-            ("HERO", "Hero", "hero", "HERO"),
-        ] {
-            let got = stepped_tags(&list(current), &list(from), &list(to));
-            assert_eq!(got, list(expected), "{current}: {from} -> {to}");
-        }
-    }
 }

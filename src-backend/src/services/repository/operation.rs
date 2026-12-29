@@ -60,7 +60,7 @@ pub(super) use self::disk::{
 pub(super) use self::handle::{journeys, Expected, Operation};
 pub(super) use self::metadata::latest_revision;
 pub(super) use self::place::Site;
-pub(super) use self::records::{RecordKind, Row, Touched};
+pub(super) use self::records::{RecordKind, Row, Touched, CHANGED_SINCE};
 pub(super) use self::recover::{recover_operations, settle_interrupted_steps};
 pub(super) use self::store::{find_headers, load_items, Header, Item, ItemState, Place, What};
 pub(super) use self::summary::{list_operations, peek_operation, Named};

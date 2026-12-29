@@ -1,6 +1,7 @@
 //! 素材以外写着标签的地方，在操作记录里各是什么样子，怎么读、怎么写回去。
 //!
-//! 挂载的资源库里，标签组、条件和动作归来源管：改完当场写回，写不回去的就不算改成。
+//! 挂载的资源库里，标签组、条件和动作归来源管（[`kept_in_source`]）：改完由操作记录整份写回一次，写不回去的
+//! 就不算改成。
 
 use super::*;
 use crate::services::repository::operation::{Named, RecordKind, Row, Site, Touched};
@@ -25,7 +26,7 @@ fn missing(what: &str) -> String {
     format!("{what}已经不在了")
 }
 
-/// 报上来再把一行改成 `after`，只写库；挂载的资源库由调用的人最后写回一次。
+/// 报上来再把一行改成 `after`，只写库；写回来源由操作记录最后做一次。
 pub(super) fn put(
     tx: &Transaction<'_>,
     touched: &mut Touched<'_>,
@@ -34,6 +35,10 @@ pub(super) fn put(
     after: Option<Row>,
 ) -> Result<(), String> {
     touched.touch(tx, kind, id)?;
+    if (kind.read)(touched.site(), tx, id)? == after {
+        // 没有变的不写：指向的时间要留着，撤销靠它认哪些名字是后来改的。
+        return Ok(());
+    }
     let library = touched.site().library();
     let row = after.as_ref();
     match kind.name {
@@ -47,8 +52,14 @@ pub(super) fn put(
     }
 }
 
-/// 把标签组、智能文件夹和动作写回来源。本地资源库没有来源。
-pub(super) fn write_back(site: &Site<'_>, tx: &Transaction<'_>) -> Result<(), String> {
+/// 这一类归来源管，改完要写回去。
+pub(in super::super) fn kept_in_source(kind: &str) -> bool {
+    let kinds = [&TAG_GROUP, &TAG_GROUP_MEMBER, &SMART_FOLDER, &ACTION];
+    kinds.iter().any(|known| known.name == kind)
+}
+
+/// 把标签组、智能文件夹和动作整份写回来源。本地资源库没有来源。
+pub(in super::super) fn write_back(site: &Site<'_>, tx: &Transaction<'_>) -> Result<(), String> {
     if repository_supports_local_root_access(&site.repo) {
         return Ok(());
     }
@@ -155,10 +166,7 @@ pub(in super::super) static TAG_GROUP: RecordKind = RecordKind {
     name: "tagGroup",
     sparse: false,
     read: |site, connection, id| read_group(site.library(), connection, id),
-    write: |site, tx, id, _, row| {
-        write_group(site.library(), tx, id, row)?;
-        write_back(site, tx)
-    },
+    write: |site, tx, id, _, row| write_group(site.library(), tx, id, row),
     named: |site, connection, id, row| {
         let found = read_group(site.library(), connection, id)?;
         let mut rows = [found.as_ref(), row].into_iter().flatten();
@@ -253,40 +261,13 @@ pub(in super::super) static TAG_GROUP_MEMBER: RecordKind = RecordKind {
     name: "tagGroupMember",
     sparse: false,
     read: |site, connection, id| read_member(site.library(), connection, id),
-    write: |site, tx, id, before, row| {
-        restore_member(site.library(), tx, id, before, row)?;
-        write_back(site, tx)
-    },
+    write: |site, tx, id, _, row| write_member(site.library(), tx, id, row),
     named: |_, _, id, row| {
         let name = row.and_then(|row| text(row, "tag"));
         let (_, key) = id.split_once('/').unwrap_or_default();
         Ok(named_tag(&name.unwrap_or_else(|| key.to_string())))
     },
 };
-
-/// 撤销时放回组里：名字后来并给了别的，就放新名字，组里已经有新名字的不用再放。
-fn restore_member(
-    repo_id: &LibraryKey,
-    tx: &Transaction<'_>,
-    id: &str,
-    before: Option<&Row>,
-    row: Option<&Row>,
-) -> Result<(), String> {
-    let (group_id, key) = split_member(id)?;
-    let new = match (before, row) {
-        (None, Some(_)) => pointers(tx, repo_id).map_err(db_error)?.points_at(key),
-        _ => None,
-    };
-    let (Some(new), Some(row)) = (new, row) else {
-        return write_member(repo_id, tx, id, row);
-    };
-    let id = member_id(group_id, &tag_key(&new));
-    if read_member(repo_id, tx, &id)?.is_some() {
-        return Ok(());
-    }
-    let order = row.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
-    write_member(repo_id, tx, &id, Some(&member_row(&new, order)))
-}
 
 /// 组里的一个标签怎么称呼。
 pub(super) fn member_id(group_id: &str, key: &str) -> String {
@@ -359,7 +340,7 @@ fn write_member(
     .map_err(db_error)
 }
 
-/// 智能文件夹的条件。名字、上级这些不归它管。
+/// 智能文件夹的条件。名字、上级、排序和条数这些不归它管。
 pub(in super::super) static SMART_FOLDER: RecordKind = RecordKind {
     name: "smartFolder",
     sparse: false,
@@ -367,10 +348,7 @@ pub(in super::super) static SMART_FOLDER: RecordKind = RecordKind {
         let folder = load_smart_folder(connection, site.library(), id).map_err(db_error)?;
         folder.map(|folder| smart_folder_row(&folder)).transpose()
     },
-    write: |site, tx, id, _, row| {
-        write_smart_folder(site.library(), tx, id, row)?;
-        write_back(site, tx)
-    },
+    write: |site, tx, id, _, row| write_smart_folder(site.library(), tx, id, row),
     named: |site, connection, id, _| {
         let folder = load_smart_folder(connection, site.library(), id).map_err(db_error)?;
         let name = folder.map(|folder| folder.name).unwrap_or_default();
@@ -379,8 +357,8 @@ pub(in super::super) static SMART_FOLDER: RecordKind = RecordKind {
 };
 
 pub(super) fn smart_folder_row(folder: &SmartFolder) -> Result<Row, String> {
-    let query = serde_json::to_value(&folder.query).map_err(json_error)?;
-    Ok(row_of([("query", query)]))
+    let condition = serde_json::to_value(&folder.query.condition).map_err(json_error)?;
+    Ok(row_of([("condition", condition)]))
 }
 
 fn write_smart_folder(
@@ -390,14 +368,12 @@ fn write_smart_folder(
     row: Option<&Row>,
 ) -> Result<(), String> {
     let folder = load_smart_folder(tx, repo_id, id).map_err(db_error)?;
-    let (Some(folder), Some(query)) = (folder, row.and_then(|row| row.get("query"))) else {
+    let condition = row.and_then(|row| row.get("condition"));
+    let (Some(mut folder), Some(condition)) = (folder, condition) else {
         return Err(missing("智能文件夹"));
     };
-    let folder = SmartFolder {
-        query: serde_json::from_value(query.clone()).map_err(json_error)?,
-        updated_at: now_rfc3339(),
-        ..folder
-    };
+    folder.query.condition = serde_json::from_value(condition.clone()).map_err(json_error)?;
+    folder.updated_at = now_rfc3339();
     save_smart_folder(tx, repo_id, &folder).map_err(db_error)
 }
 
@@ -454,10 +430,7 @@ pub(in super::super) static ACTION: RecordKind = RecordKind {
         let action = load_repository_action(connection, site.library(), id).map_err(db_error)?;
         Ok(action.as_ref().map(action_row))
     },
-    write: |site, tx, id, _, row| {
-        write_action(site.library(), tx, id, row)?;
-        write_back(site, tx)
-    },
+    write: |site, tx, id, _, row| write_action(site.library(), tx, id, row),
     named: |site, connection, id, _| {
         let action = load_repository_action(connection, site.library(), id).map_err(db_error)?;
         let name = action.map(|action| action.name).unwrap_or_default();

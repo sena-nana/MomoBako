@@ -4,6 +4,9 @@
 
 use super::*;
 
+/// 用户在桌面上批量编辑时的 `source`，没给时就是它。
+const USER_BATCH: &str = "desktop.batch";
+
 /// 在一个事务里改一个素材的元数据，再把结果写回来源。`change` 或写回失败时事务不提交，元数据不变。
 pub(super) fn change_metadata<T>(
     service_root: &Path,
@@ -133,7 +136,7 @@ pub(super) fn update_metadata_batch(
     let source = request
         .source
         .take()
-        .unwrap_or_else(|| "desktop.batch".to_string());
+        .unwrap_or_else(|| USER_BATCH.to_string());
     let writable = CandidateFields::load(state)?;
     // 先整批查一遍再动手，不留下只写了一半的一批。
     for (key, value) in request.patches.iter().flat_map(|patch| &patch.metadata) {
@@ -151,6 +154,14 @@ pub(super) fn update_metadata_batch(
         OperationKind::Metadata,
         describe,
     )?;
+    // 用户自己打的旧名字照写，程序写的换成现在的名字。
+    let written_tags = if source == USER_BATCH {
+        add_tags.clone()
+    } else {
+        let library = operation.repo().library.clone();
+        let renames = tags::pointers(operation.connection(), &library).map_err(db_error)?;
+        renames.tags(&add_tags).unwrap_or_else(|| add_tags.clone())
+    };
     let group = request
         .group
         .take()
@@ -201,7 +212,7 @@ pub(super) fn update_metadata_batch(
                 }
             }
             let tags = metadata_tags_from_tag_groups(current.get("tagGroups"));
-            let next = edited_tags(&tags, &add_tags, &remove_tags);
+            let next = edited_tags(&tags, &written_tags, &remove_tags);
             if next != tags {
                 patch.insert("tagGroups".to_string(), serde_json::json!(next));
             }

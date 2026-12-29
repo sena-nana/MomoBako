@@ -13,8 +13,9 @@ use super::names::{pointing, refuse_busy, unfinished};
 use super::query::wanted;
 use super::records::{
     action_row, folder_tag_rows, member_id, member_row, put, smart_folder_row, tag_row, tags_row,
-    write_back, TagRow,
+    TagRow,
 };
+use super::step::Renamed;
 use super::*;
 use crate::services::repository::gather::Locked;
 use crate::services::repository::operation::{progress, Item, ItemState, Place, Touched, What};
@@ -26,6 +27,8 @@ const SLICE: Duration = Duration::from_millis(150);
 const BREATH: Duration = Duration::from_millis(2);
 /// 写进修改历史的来源。
 const SOURCE: &str = "tags";
+/// 改过的一件途中又被加上旧名字，最多再改几次：有东西一直在写时不会没完没了。
+const TRIES: usize = 5;
 const UNFINISHED: &str = "还没做完";
 
 /// 跑一次要用的东西。
@@ -52,9 +55,8 @@ impl TagChange<'_> {
             let Some(job) = &job else {
                 return Err("标签的改动没有开始".to_string());
             };
-            let done = job.tried.len();
-            let total = done + job.queue.len();
-            (self.report)(progress("tags", "正在改标签", done, total));
+            let total = job.done + job.queue.len();
+            (self.report)(progress("tags", "正在改标签", job.done, total));
             if !more {
                 return Ok(job.response());
             }
@@ -75,8 +77,11 @@ struct Job {
     sentence: String,
     /// 等着改的素材。
     queue: VecDeque<String>,
-    /// 这一次试过的，没改成的也在里面，不再试第二遍。
-    tried: HashSet<String>,
+    /// 这一次每件试过几次。没改成的不再试，改过的又被加上旧名字就再改。
+    tried: HashMap<String, usize>,
+    skipped: HashSet<String>,
+    /// 做过几件次，报进度用。
+    done: usize,
     changed: usize,
     failures: Vec<TagChangeFailure>,
 }
@@ -121,7 +126,9 @@ impl Job {
             from,
             into,
             queue: VecDeque::new(),
-            tried: HashSet::new(),
+            tried: HashMap::new(),
+            skipped: HashSet::new(),
+            done: 0,
             changed: 0,
             failures: Vec::new(),
         })
@@ -155,9 +162,19 @@ impl Job {
         }
         if self.queue.is_empty() {
             // 改的时候别处又写进来的也要改，所以做完一遍再找一遍。
-            let waiting = self.waiting(&connection)?.into_iter();
-            self.queue
-                .extend(waiting.filter(|id| !self.tried.contains(id)));
+            for id in self.waiting(&connection)? {
+                if self.skipped.contains(&id) {
+                    continue;
+                }
+                if self.tried.get(&id).is_some_and(|tried| *tried >= TRIES) {
+                    let (path, _) = asset_place(&connection, &id)?.unwrap_or_default();
+                    let error = "旧名字一直有别处写进来".to_string();
+                    self.skipped.insert(id.clone());
+                    self.fail(id, path, error);
+                    continue;
+                }
+                self.queue.push_back(id);
+            }
         }
         if self.queue.is_empty() {
             self.settle(state, &connection)?;
@@ -208,7 +225,24 @@ impl Job {
         let sentence = self.sentence.clone();
         let describe = move |_| sentence.clone();
         let origin = state.desktop_origin();
-        Operation::begin(state, repo_id, origin, OperationKind::Tag, describe)
+        let renamed = Renamed {
+            from: self.from.clone(),
+            into: self.into.clone(),
+        };
+        let renamed = serde_json::to_string(&renamed).map_err(json_error)?;
+        let operation = Operation::begin(state, repo_id, origin, OperationKind::Tag, describe)?;
+        Ok(operation.with_detail(&renamed))
+    }
+
+    /// 试过了一件。没有变的（别处已经改好，或者只有索引里写着）和没改成的不再试。
+    fn tried(&mut self, id: String, changed: bool) {
+        self.done += 1;
+        self.changed += usize::from(changed);
+        if changed {
+            *self.tried.entry(id).or_default() += 1;
+        } else {
+            self.skipped.insert(id);
+        }
     }
 
     /// 本地的一批在一个事务里改。
@@ -221,22 +255,24 @@ impl Job {
         let ids = self.queue.iter().take(BATCH).cloned().collect::<Vec<_>>();
         let operation_id = operation.id().to_string();
         let (tried, changed) = operation.change_many(&ids, |tx| {
-            let (mut tried, mut changed) = (0, 0);
+            let mut tried = Vec::new();
             for id in &ids {
-                if tried > 0 && (cancellation.is_cancelled() || started.elapsed() > SLICE) {
+                if !tried.is_empty() && (cancellation.is_cancelled() || started.elapsed() > SLICE) {
                     break;
                 }
-                tried += 1;
-                changed += usize::from(self.rename(tx, id)?);
+                tried.push(self.rename(tx, id)?);
             }
-            if changed > 0 {
+            let changed = tried.contains(&true);
+            if changed {
                 self.note(tx, &operation_id)?;
             }
             Ok((tried, changed))
         })?;
-        self.stored |= changed > 0;
-        self.changed += changed;
-        self.tried.extend(self.queue.drain(..tried));
+        self.stored |= changed;
+        for (id, changed) in ids.into_iter().zip(tried) {
+            self.queue.pop_front();
+            self.tried(id, changed);
+        }
         Ok(())
     }
 
@@ -254,49 +290,61 @@ impl Job {
                 break;
             }
             done += 1;
-            let asset = connection
-                .query_row(
-                    "SELECT path, missing_since IS NOT NULL FROM assets WHERE asset_id = ?1",
-                    [&id],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
-                )
-                .optional()
-                .map_err(db_error)?;
-            let operation_id = operation.id().to_string();
-            let change = |tx: &Transaction<'_>| {
-                let changed = self.rename(tx, &id)?;
-                if changed {
-                    self.note(tx, &operation_id)?;
-                }
-                Ok(changed)
-            };
-            let changed = match &asset {
-                // 同一件在几个文件夹里，刚才跟着别处那份改过了。
-                _ if !self.waits(connection, &id)? => Ok(false),
-                // 来源里已经没有了，只剩这边的记录。
-                Some((_, true)) => operation.change_many(std::slice::from_ref(&id), change),
-                _ => operation.change_metadata(&id, SOURCE, change),
-            };
-            match changed {
-                Ok(changed) => {
-                    self.stored |= changed;
-                    self.changed += usize::from(changed);
-                }
+            let asset = asset_place(connection, &id)?;
+            let changed = self.change_one(operation, connection, &id, &asset);
+            let changed = match changed {
+                Ok(changed) => changed,
                 Err(error) => {
                     let path = asset.map(|(path, _)| path).unwrap_or_default();
                     self.fail(id.clone(), path, error);
+                    false
                 }
-            }
+            };
             self.queue.pop_front();
-            self.tried.insert(id);
+            self.tried(id, changed);
         }
         Ok(())
     }
 
-    /// 这一件上还有没有旧名字。
-    fn waits(&self, connection: &Connection, asset_id: &str) -> Result<bool, String> {
-        let tags = load_tags(connection, asset_id).map_err(db_error)?;
-        Ok(self.renames.tags(&tags).is_some())
+    /// 改挂载的资源库里的一件，返回改没改。
+    fn change_one(
+        &mut self,
+        operation: &mut Operation<'_>,
+        connection: &Connection,
+        id: &str,
+        asset: &Option<(String, bool)>,
+    ) -> Result<bool, String> {
+        let metadata = load_metadata_map(connection, id).map_err(db_error)?;
+        let mut before = metadata_tags_from_tag_groups(metadata.get("tagGroups"));
+        if self.renames.tags(&before).is_none() {
+            // 以前的版本只写进索引。
+            before = load_tags(connection, id).map_err(db_error)?;
+        }
+        // 同一件在几个文件夹里，刚才跟着别处那份改过了。
+        let Some(after) = self.renames.tags(&before) else {
+            return Ok(false);
+        };
+        let operation_id = operation.id().to_string();
+        let note = |tx: &Transaction<'_>| self.note(tx, &operation_id);
+        let result = match asset {
+            // 来源里已经没有了，只剩这边的记录。
+            Some((_, true)) => operation.change_many(&[id.to_string()], |tx| {
+                let changed = self.rename(tx, id)?;
+                if changed {
+                    note(tx)?;
+                }
+                Ok(changed)
+            }),
+            _ => operation.change_tags_in_source(id, SOURCE, (&before, &after), note, |tx| {
+                self.rename(tx, id)
+            }),
+        };
+        if !self.stored && !matches!(result, Ok(true)) {
+            // 只登记过、没有改成，不算开始了。
+            self.forget(connection)?;
+        }
+        self.stored |= matches!(result, Ok(true));
+        result
     }
 
     /// 换掉一件素材上的旧名字，返回改没改。
@@ -397,18 +445,25 @@ impl Job {
         }
         let mut operation = self.operation(state)?;
         let operation_id = operation.id().to_string();
-        let rewritten = operation.change_records(|tx, touched| {
-            self.rewrite(tx, touched)?;
-            match rules.is_empty() {
-                true => self.forget(tx)?,
-                false => self.note(tx, &operation_id)?,
-            }
-            write_back(touched.site(), tx)
-        });
+        let rewritten = operation.change_records_in_source(
+            |tx| self.note(tx, &operation_id),
+            |tx, touched| {
+                self.rewrite(tx, touched)?;
+                match rules.is_empty() {
+                    true => self.forget(tx),
+                    false => self.note(tx, &operation_id),
+                }
+            },
+        );
         match rewritten {
             Ok(()) => self.stored = !rules.is_empty(),
             // 整个事务退回了，素材已经改好，下次只做这一步。
-            Err(error) => self.fail(String::new(), String::new(), error),
+            Err(error) => {
+                if !self.stored {
+                    self.forget(connection)?;
+                }
+                self.fail(String::new(), String::new(), error);
+            }
         }
         if self.failures.is_empty() && !rules.is_empty() {
             self.change_rules(&mut operation, rules)?;
@@ -564,6 +619,18 @@ impl Job {
         }
         Ok(())
     }
+}
+
+/// 素材在哪，来源里还有没有它（`true` 是已经没有了）。
+fn asset_place(connection: &Connection, id: &str) -> Result<Option<(String, bool)>, String> {
+    connection
+        .prepare_cached("SELECT path, missing_since IS NOT NULL FROM assets WHERE asset_id = ?1")
+        .and_then(|mut statement| {
+            statement
+                .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
+        .map_err(db_error)
 }
 
 /// 「最近做过的事」里的一句。

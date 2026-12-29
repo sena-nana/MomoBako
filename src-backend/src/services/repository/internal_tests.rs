@@ -56,6 +56,7 @@ mod sync_on_disk;
 mod tag_change;
 mod tag_mounted;
 mod tag_scale;
+mod tag_undo;
 mod tags;
 mod thumbnails;
 mod unchanged;
