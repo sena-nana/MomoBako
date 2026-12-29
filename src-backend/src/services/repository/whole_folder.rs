@@ -15,6 +15,8 @@ const LEAD_BATCH: usize = 500;
 pub(super) struct WholeFolders {
     /// 文件夹的路径和它的主文件。
     leads: BTreeMap<String, Lead>,
+    /// 就算在某一件里面也单独列的文件：用户亲手放进合集的。
+    apart: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -32,6 +34,27 @@ enum Place<'a> {
     Lead(&'a str),
     /// 属于某件东西，在这个范围里不单独列出来。
     Within,
+}
+
+/// 直接放在一个文件夹里的：文件自己在那里，或者它代表的整个文件夹在那里。
+pub(super) struct DirectlyIn<'w> {
+    directory: &'w str,
+    leads: HashSet<&'w str>,
+}
+
+impl DirectlyIn<'_> {
+    pub(super) fn directory(&self) -> &str {
+        self.directory
+    }
+
+    /// 代表整个文件夹的那些主文件。
+    pub(super) fn leads(&self) -> impl Iterator<Item = &str> {
+        self.leads.iter().copied()
+    }
+
+    pub(super) fn holds(&self, path: &str) -> bool {
+        parent_of(path) == self.directory || self.leads.contains(path)
+    }
 }
 
 /// 整个文件夹的合计。
@@ -98,7 +121,17 @@ impl WholeFolders {
         }
         let folders = leads.keys().cloned().collect::<HashSet<_>>();
         leads.retain(|folder, _| !ancestors(folder).any(|above| folders.contains(above)));
-        Ok(Self { leads })
+        Ok(Self {
+            leads,
+            apart: HashSet::new(),
+        })
+    }
+
+    /// 这几个文件单独列，不藏在哪一件里面。
+    pub(super) fn set_apart(&mut self, paths: impl IntoIterator<Item = String>) {
+        if !self.is_empty() {
+            self.apart = paths.into_iter().collect();
+        }
     }
 
     /// 各件主文件的编号。它们对外的名字和大小是整个文件夹的，和自己的那行不一样。
@@ -127,6 +160,8 @@ impl WholeFolders {
             Place::Plain
         } else if self.leads[folder].path == path {
             Place::Lead(folder)
+        } else if self.apart.contains(path) {
+            Place::Plain
         } else {
             Place::Within
         }
@@ -135,6 +170,14 @@ impl WholeFolders {
     /// 站在 `scope` 看，这个文件是不是藏在某一件里面。
     pub(super) fn hides(&self, path: &str, scope: &str) -> bool {
         self.place(path, scope) == Place::Within
+    }
+
+    /// 直接放在这个文件夹里的有哪些。
+    pub(super) fn directly_in<'w>(&'w self, directory: &'w str) -> DirectlyIn<'w> {
+        DirectlyIn {
+            directory,
+            leads: self.leads_in(directory),
+        }
     }
 
     /// 直接放在这个目录里的那些件的主文件。

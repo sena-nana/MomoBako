@@ -70,7 +70,8 @@ impl Surface {
             | OverlayKey::FolderDialog
             | OverlayKey::SmartFolderDialog
             | OverlayKey::RepositoryPopover
-            | OverlayKey::FolderMenu => Home::Sidebar,
+            | OverlayKey::FolderMenu
+            | OverlayKey::CollectionMenu => Home::Sidebar,
         }
     }
 }
@@ -394,6 +395,11 @@ fn context_anchor(surface: &Surface, model: &ShellViewModel) -> Option<String> {
             .folder_menu
             .as_ref()
             .map(|menu| super::sidebar_view::folder_row_key(&menu.path)),
+        OverlayKey::CollectionMenu => model
+            .collections
+            .menu
+            .as_ref()
+            .map(|menu| super::sidebar_view::collection_row_key(&menu.collection_id)),
         OverlayKey::ContinueMenu => model
             .continues
             .menu

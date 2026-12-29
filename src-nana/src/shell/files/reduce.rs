@@ -6,6 +6,7 @@
 
 use super::super::archive_page;
 use super::super::asset_key::AssetKey;
+use super::super::collections;
 use super::super::files_view;
 use super::super::gather;
 use super::super::input;
@@ -283,7 +284,9 @@ fn by_library_view(
 ) -> Option<Option<ShellMessage>> {
     let taken = match message {
         FilesMessage::SetSort(sort) => {
-            let taken = model.set_found_sort(sort) || model.library_views.set_sort(sort.clone());
+            let taken = collections::order::choose(model, sort)
+                || model.set_found_sort(sort)
+                || model.library_views.set_sort(sort.clone());
             return taken.then_some(None);
         }
         FilesMessage::RetryLibraryView => LibraryViewMessage::Retry,

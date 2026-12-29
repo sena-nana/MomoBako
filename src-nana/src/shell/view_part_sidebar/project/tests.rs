@@ -45,6 +45,7 @@ fn folder(path: &str, label: &str, depth: u16, has_children: bool) -> FolderRow 
         branch: false,
         count: 0,
         drop_target: false,
+        look: Default::default(),
     }
 }
 
@@ -54,7 +55,7 @@ fn projection_reads_the_sidebar_state() {
     let view = SidebarView::project(&model);
     assert_eq!(view.head.name, "默认资源库");
     assert_eq!(view.status, crate::shell::status::StatusLine::Hidden);
-    assert!(view.head.folders_visible);
+    assert!(view.folders.folders);
     assert!(!view.nav.locked);
     assert_eq!(
         view.nav.shortcuts[0],

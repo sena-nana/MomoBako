@@ -17,6 +17,8 @@ pub(in super::super) enum What {
     EmptyFolder,
     /// 一个素材的元数据；`before`、`after` 是第一次和最后一次修订。
     Metadata,
+    /// 库里素材以外的一行；`target` 是 `<种类>/<编号>`，见 `records`。
+    Record,
 }
 
 /// 一项走到哪了。动手之前先记「在做」「在退」，动完再记结果，所以停在这两种状态的要看磁盘才知道做没做成。
@@ -54,7 +56,8 @@ macro_rules! stored_text {
 
 stored_text!(What, "对象",
     "file" => Self::File, "folder" => Self::Folder,
-    "emptyFolder" => Self::EmptyFolder, "metadata" => Self::Metadata);
+    "emptyFolder" => Self::EmptyFolder, "metadata" => Self::Metadata,
+    "record" => Self::Record);
 stored_text!(ItemState, "步骤状态",
     "pending" => Self::Pending, "moving" => Self::Moving, "done" => Self::Done,
     "failed" => Self::Failed, "undoing" => Self::Undoing, "undone" => Self::Undone,
@@ -66,7 +69,8 @@ stored_text!(OperationKind, "种类",
     "move" => Self::Move, "rename" => Self::Rename, "trash" => Self::Trash,
     "restore" => Self::Restore, "create" => Self::Create, "import" => Self::Import,
     "copy" => Self::Copy, "metadata" => Self::Metadata, "organize" => Self::Organize,
-    "plugin" => Self::Plugin);
+    "plugin" => Self::Plugin, "collection" => Self::Collection, "arrange" => Self::Arrange,
+    "folderInfo" => Self::FolderInfo, "tag" => Self::Tag, "duplicate" => Self::Duplicate);
 
 /// 文件的大小和修改时间。
 pub(super) type Stamp = (i64, String);
@@ -92,6 +96,8 @@ pub(in super::super) enum Place {
     },
     /// 修订号。
     Revision { id: String },
+    /// 库里一行改过的几列；那一行没有时是空的。
+    Record { value: Option<Row> },
 }
 
 impl Place {
@@ -180,7 +186,7 @@ impl Item {
         matches!(self.state, ItemState::Moving | ItemState::Undoing)
     }
 
-    /// 动的是文件或整个文件夹，不是元数据，也不是路上顺手建的空文件夹。
+    /// 动的是文件或整个文件夹，不是元数据和库里的记录，也不是路上顺手建的空文件夹。
     pub(super) fn is_entry(&self) -> bool {
         matches!(self.what, What::File | What::Folder)
     }
@@ -387,7 +393,23 @@ pub(super) fn insert_item(connection: &Connection, item: &Item) -> Result<(), ru
 }
 
 /// 一项的状态、位置和说明都照现在的写回去。
+///
+/// 库里的记录改前改后是什么样，记下以后不会再变，只写状态：一项可能是十万件的名单，不值得来回写。
 pub(super) fn save_item(connection: &Connection, item: &Item) -> Result<(), rusqlite::Error> {
+    if item.what == What::Record {
+        return connection
+            .prepare_cached(
+                "UPDATE operation_items SET state = ?3, error = ?4
+                 WHERE operation_id = ?1 AND position = ?2",
+            )?
+            .execute(params![
+                item.operation_id,
+                item.position,
+                item.state.as_str(),
+                item.error
+            ])
+            .map(|_| ());
+    }
     connection
         .prepare_cached(
             "UPDATE operation_items

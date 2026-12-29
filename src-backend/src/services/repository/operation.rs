@@ -45,6 +45,7 @@ mod handle;
 mod lock;
 mod metadata;
 mod place;
+mod records;
 mod recover;
 mod run;
 mod store;
@@ -58,9 +59,11 @@ pub(super) use self::disk::{
 };
 pub(super) use self::handle::{journeys, Expected, Operation};
 pub(super) use self::metadata::latest_revision;
+pub(super) use self::place::Site;
+pub(super) use self::records::{RecordKind, Row, Touched};
 pub(super) use self::recover::{recover_operations, settle_interrupted_steps};
 pub(super) use self::store::{find_headers, load_items, Header, Item, ItemState, Place, What};
-pub(super) use self::summary::{list_operations, peek_operation};
+pub(super) use self::summary::{list_operations, peek_operation, Named};
 pub(super) use self::undo::{apply_operation, carry_on, load_asset_availability, progress};
 pub(super) use self::upgrade::convert_organize_plans;
 
@@ -71,7 +74,7 @@ use self::contents::{
 use self::disk::occupied_as_spelled;
 use self::handle::counted;
 use self::lock::OperationLock;
-use self::place::{write_folder_record, Site, Whereabouts};
+use self::place::{write_folder_record, Whereabouts};
 pub(super) use self::run::Direction;
 use self::run::{note_added, set_durable, Runner};
 use self::store::{

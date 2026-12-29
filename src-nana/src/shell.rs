@@ -20,6 +20,7 @@ pub(crate) use system_media::{poll as poll_media_keys, sync as sync_media_sessio
 mod admin_fields;
 mod command_palette;
 pub(crate) mod commands;
+mod drag_look;
 mod entry_actions;
 mod focus_ring;
 mod inspect_shortcuts;
@@ -83,6 +84,7 @@ pub use playback_prep::SourcePrep;
 pub(crate) mod archive_page;
 mod beside;
 pub(crate) mod clients;
+pub(crate) mod collections;
 mod context_menu;
 pub(crate) mod continue_list;
 pub(crate) mod design_page;
@@ -299,6 +301,8 @@ pub enum ShellMessage {
     Gather(gather::GatherMessage),
     /// 文件夹自己会做的事，见 `watch.rs`。
     Watch(watch::WatchMessage),
+    /// 合集，和文件夹的说明、图标、颜色，见 `collections.rs`。
+    Collections(collections::CollectionMessage),
     Lookup(lookup::LookupMessage),
     /// 复制、拖出、用什么打开和导出，见 `take.rs`。
     Take(take::TakeMessage),
@@ -428,6 +432,8 @@ pub struct ShellViewModel {
     pub gather: gather::GatherState,
     /// 正看着的文件夹自己会做的事，见 `watch.rs`。
     pub watch: watch::WatchState,
+    /// 合集，和文件夹的说明、图标、颜色，见 `collections.rs`。
+    pub collections: collections::CollectionsState,
     pub files: files::FilesState,
     /// 按库类型浏览当前文件夹：专辑、时间线这些，见 `library_views.rs`。
     pub library_views: library_views::LibraryViewsState,
@@ -521,6 +527,7 @@ impl Default for ShellViewModel {
             operations: operations::OperationsState::default(),
             gather: gather::GatherState::default(),
             watch: watch::WatchState::default(),
+            collections: collections::CollectionsState::default(),
             files: files::FilesState::default(),
             library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),
@@ -671,6 +678,7 @@ impl ShellViewModel {
         page_track::settle(self);
         group_list::settle(self);
         watch::settle(self);
+        collections::settle(self);
         waveform::settle(self);
         motion::settle(self);
         image_view::settle(self);

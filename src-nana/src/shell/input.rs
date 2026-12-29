@@ -18,6 +18,7 @@ use crate::backend::services::repository::ChosenGroups;
 
 mod gesture;
 mod groups;
+mod placing;
 mod reduce;
 mod source_prompt;
 mod support;
@@ -25,6 +26,8 @@ mod thumbnail_prompt;
 mod view;
 
 pub use gesture::{BlankPress, DragSample, LiveGesture};
+pub(crate) use placing::Placing;
+pub use placing::Spot;
 pub(crate) use reduce::{begin_relocate_dialog, note_attach, reduce, request_close};
 pub(crate) use support::{CloseDecision, decide_close};
 pub(crate) use view::close_prompt;
@@ -191,7 +194,6 @@ pub enum InputMessage {
         y: f32,
         writable: bool,
         trash: bool,
-        smart_folder: bool,
         backend_kind: String,
         hover_folder: Option<String>,
         over_browser: bool,
@@ -203,10 +205,13 @@ pub enum InputMessage {
         bounds_height: f32,
         hover_folder: Option<String>,
         over_browser: bool,
+        /// 停在侧栏的合集或列表的哪张卡片上。
+        spot: Option<Spot>,
     },
     EntryDragEnd {
         hover_folder: Option<String>,
         over_browser: bool,
+        spot: Option<Spot>,
         has_pointer: bool,
     },
     WindowPointerLeave {
@@ -330,6 +335,8 @@ struct InternalSession {
     last_x: f32,
     last_y: f32,
     paths: Vec<String>,
+    /// 开始拖时那几件素材的编号。拖着时可能翻到别的文件夹，那时列表里已经找不到它们。
+    assets: Vec<String>,
     delegated: bool,
     /// 能移到资源库里别的文件夹。不能的只能拖出去。
     movable: bool,
@@ -408,8 +415,14 @@ pub struct InputState {
     pub dragging_files: bool,
     pub dragging_repository_folder: bool,
     pub hover_folder: Option<String>,
-    /// 从外面拖东西进来时指针旁边那句话。
-    pub(crate) drop_tip: super::files_view::DropTip,
+    /// 拖着东西时指针旁边那句话。
+    pub(crate) drop_tip: super::drag_look::DropTip,
+    /// 拖着列表里的东西时跟着指针的那一摞图。
+    pub(in crate::shell) drag_pile: super::drag_look::DragPile,
+    /// 列表里会插进去的地方。
+    pub(crate) drop_line: super::drag_look::DropLine,
+    /// 松手会放进哪个合集、排到哪。移到文件夹时看 `hover_folder`。
+    pub(crate) placing: Option<Placing>,
     /// 这次悬停落在侧栏目录树上，不是文件列表里的同名目录。文件列离开时靠它留住目标。
     pub hover_on_sidebar: bool,
     pub dragged_paths: Vec<String>,
@@ -662,6 +675,10 @@ impl InputState {
         self.dragged_paths.clear();
         self.hover_folder = None;
         self.hover_on_sidebar = false;
+        self.drop_tip = Default::default();
+        self.drag_pile = Default::default();
+        self.drop_line = Default::default();
+        self.placing = None;
     }
 
     fn clear_flags(&mut self) {

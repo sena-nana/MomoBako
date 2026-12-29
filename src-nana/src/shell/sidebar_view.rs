@@ -39,11 +39,13 @@ use super::view_part_sidebar::project::{
 };
 use super::{ShellMessage, WorkspacePanel};
 
+mod collections;
 mod dialogs;
 pub(super) mod parts;
 mod popover;
 mod tree;
 
+pub(crate) use collections::{collection_menu, collection_row_key};
 pub use dialogs::{
     folder_delete_dialog, folder_dialog, playlist_create_dialog, repository_delete_dialog,
     smart_delete_dialog, smart_folder_dialog,
@@ -129,7 +131,6 @@ fn sidebar_switcher(signals: &SidebarSignals) -> AnyView {
 /// 整块是一个方向键分组：上下键从快捷方式一直走到智能文件夹，只停在行上。开合三角和行、标题上的
 /// 小按钮各自成组（[`parts::side_controls`]），上下键跳过它们，Tab 照样能到。
 fn sidebar_sections(signals: SidebarSignals) -> AnyView {
-    let head = signals.head;
     widget(
         Stack::column(0.0)
             .gap_step(SpacingStep::Lg)
@@ -144,9 +145,7 @@ fn sidebar_sections(signals: SidebarSignals) -> AnyView {
         quick_access_group(signals.quick, signals.nav),
         actions_group(signals.nav),
         playlist_group(signals.playlists, signals.playlist_rows),
-        tree::folder_group(signals.folders, signals.folder_rows, move || {
-            head.with(|head| head.folders_visible)
-        }),
+        tree::folder_group(signals.folders, signals.folder_rows, signals.collections),
         tree::smart_group(signals.smart, signals.smart_rows),
     ))
     .into_any()

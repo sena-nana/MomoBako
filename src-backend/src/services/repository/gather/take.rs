@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::services::mutsuki_host::sum_sizes;
-use staging::{staged_bytes, Companion, StagedFile};
+use staging::{staged_bytes, StagedFile};
 
 /// 取来的一件。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -230,7 +230,7 @@ impl<'t> Taker<'t> {
         self.finish(wanted, staged, name, is_folder, files)
     }
 
-    /// 取好了，写成一项。同一份内容要放在几处的，另外几份也先备好。
+    /// 取好了，写成一项。
     fn finish(
         &self,
         wanted: Wanted,
@@ -239,18 +239,6 @@ impl<'t> Taker<'t> {
         is_folder: bool,
         files: Vec<StagedFile>,
     ) -> Result<Parcel, Failure> {
-        let mut companions = Vec::with_capacity(wanted.companions.len());
-        for (parent, name) in wanted.companions {
-            let (other, target) = self.staging.slot();
-            let copied = self.bring(&self.staging.path(&staged), &target, true, &|_| {})?;
-            companions.push(Companion {
-                staged: other,
-                parent,
-                name: naming::usable(&name),
-                linked: copied.linked,
-                target: None,
-            });
-        }
         Ok(Parcel {
             index: wanted.index,
             staged,
@@ -261,7 +249,6 @@ impl<'t> Taker<'t> {
             metadata: wanted.metadata,
             origins: wanted.origins,
             tags: wanted.tags,
-            companions,
             compare: !wanted.trashed,
             instead_of: wanted.instead_of,
             trashed: wanted.trashed,

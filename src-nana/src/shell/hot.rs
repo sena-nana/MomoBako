@@ -1,4 +1,4 @@
-//! 每帧会变的显示值：进度条填充、底部入口的悬停、播放进度、动图的帧号和框选矩形，以及标题栏随状态变的字段。
+//! 每帧会变的显示值：进度条填充、底部入口的悬停、播放进度、动图的帧号、框选矩形和拖着的东西，以及标题栏随状态变的字段。
 //!
 //! 投影是从 ViewModel 算出的纯值（实现 `PartialEq`），`ShellView` 同步时只在值变了才写进信号。
 //! 槽位里的现有视图函数挂载期间经 [`prop`] 拿到这些信号，绑到节点自己的字段上：填充过渡、悬停和播放推进
@@ -14,6 +14,7 @@ use std::sync::Arc;
 use nana_ui::runtime::view::{Signal, signal};
 
 use super::ShellViewModel;
+use super::drag_look::{DragPile, DropLine, DropTip};
 use super::finder_view::{FinderSignals, FinderView};
 use super::motion::MotionLook;
 use super::player_view::mini::MiniView;
@@ -35,8 +36,12 @@ pub(crate) struct HotFrame {
     pub motion: Option<MotionLook>,
     /// 正在放动图的卡片。
     pub motion_card: Option<Arc<str>>,
-    /// 从外面拖东西进来时指针旁边那句话。
-    pub drop_tip: super::files_view::DropTip,
+    /// 拖着东西时指针旁边那句话。
+    pub drop_tip: DropTip,
+    /// 拖着列表里的东西时跟着指针的那一摞图。
+    pub drag_pile: DragPile,
+    /// 列表里会插进去的地方。
+    pub drop_line: DropLine,
 }
 
 impl HotFrame {
@@ -54,6 +59,8 @@ impl HotFrame {
             motion: model.motion.look(),
             motion_card: model.motion.card_path(),
             drop_tip: model.input.drop_tip.clone(),
+            drag_pile: model.input.drag_pile.clone(),
+            drop_line: model.input.drop_line,
         }
     }
 }
@@ -104,7 +111,9 @@ pub(crate) struct HotSignals {
     pub selection_box: Signal<super::files_selection_box::SelectionBox>,
     pub motion: Signal<Option<MotionLook>>,
     pub motion_card: Signal<Option<Arc<str>>>,
-    pub drop_tip: Signal<super::files_view::DropTip>,
+    pub drop_tip: Signal<DropTip>,
+    pub drag_pile: Signal<DragPile>,
+    pub drop_line: Signal<DropLine>,
 }
 
 impl HotSignals {
@@ -119,6 +128,8 @@ impl HotSignals {
             motion: signal(frame.motion),
             motion_card: signal(frame.motion_card),
             drop_tip: signal(frame.drop_tip),
+            drag_pile: signal(frame.drag_pile),
+            drop_line: signal(frame.drop_line),
         }
     }
 
@@ -137,6 +148,8 @@ impl HotSignals {
         self.motion.try_set_if_changed(frame.motion);
         self.motion_card.try_set_if_changed(frame.motion_card);
         self.drop_tip.try_set_if_changed(frame.drop_tip);
+        self.drag_pile.try_set_if_changed(frame.drag_pile);
+        self.drop_line.try_set_if_changed(frame.drop_line);
     }
 }
 

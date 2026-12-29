@@ -186,7 +186,6 @@ fn dragging_a_cover_takes_the_group() {
         y: 300.0,
         writable: true,
         trash: false,
-        smart_folder: false,
         backend_kind: "filesystem".into(),
         hover_folder: None,
         over_browser: true,
@@ -199,6 +198,7 @@ fn dragging_a_cover_takes_the_group() {
         bounds_height: 800.0,
         hover_folder: None,
         over_browser: false,
+        spot: None,
     }));
     let effects = model.take.take_effects();
     let [TakeEffect::Prepare { request, .. }] = effects.as_slice() else {

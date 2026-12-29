@@ -53,7 +53,6 @@ fn begin(path: &str, selected: &[&str], x: f32) -> InputMessage {
         y: 10.0,
         writable: true,
         trash: false,
-        smart_folder: false,
         backend_kind: "filesystem".into(),
         hover_folder: None,
         over_browser: true,

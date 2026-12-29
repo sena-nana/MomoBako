@@ -174,11 +174,11 @@ impl ShellViewModel {
         }
     }
 
-    /// 读目录的请求带的排序：默认顺序和按来源顺序分页的资源库都不带。
-    pub(crate) fn browse_sort(&self) -> Option<SearchSort> {
+    /// 读 `path` 的请求带的排序：默认顺序和按来源顺序分页的资源库都不带。
+    pub(crate) fn browse_sort(&self, path: &str, trash: bool) -> Option<SearchSort> {
         FileContext::from_model(self)
             .sortable
-            .then(|| self.files.order().request())
+            .then(|| self.files.order_at(path, trash).request())
             .flatten()
     }
 

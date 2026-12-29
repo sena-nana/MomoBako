@@ -21,7 +21,13 @@ fn read_entry(
     repo_id: &str,
     entry: UnreadEntry,
 ) -> Result<Box<FileRow>, String> {
-    let page = load_content(interaction, repo_id, &entry.folder, vec![entry.asset_id])?;
+    let page = load_content(
+        interaction,
+        repo_id,
+        &entry.folder,
+        None,
+        vec![entry.asset_id],
+    )?;
     let row = page.rows.into_iter().next();
     row.map(Box::new).ok_or_else(|| "它已经不在资源库里".into())
 }

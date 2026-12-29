@@ -203,6 +203,11 @@ fn build_folder_index(
             folder_index,
         )?;
         nodes.push(FolderNode {
+            id: folder_id,
+            name: folder_name,
+            note: first_non_empty_string(folder, &["description"]),
+            icon: first_non_empty_string(folder, &["icon"]),
+            color: first_non_empty_string(folder, &["iconColor"]),
             path,
             protected,
             password_tip,
@@ -298,6 +303,7 @@ fn build_asset_plan(
             ),
         );
         memberships.push(AssetMembership {
+            folder_id: folder_id.clone(),
             target_relative_path: join_relative_path(target_dir, &member_filename),
             target_relative_dir: target_dir.clone(),
             target_filename: member_filename,

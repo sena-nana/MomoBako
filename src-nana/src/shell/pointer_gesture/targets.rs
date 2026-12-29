@@ -24,6 +24,8 @@ pub(crate) enum EntryKind {
     Card { directory: bool },
     /// 侧栏目录树的一行。
     Sidebar,
+    /// 侧栏的一个合集，路径里写的是合集的编号。
+    Collection,
     /// 文件列表框：放在空白处就是放进当前目录。
     Browser,
 }
@@ -46,6 +48,8 @@ impl EntryNode {
                 Some(outside_drops([entry]))
             }
             EntryKind::Browser => Some(DropAccepts::new([entry]).effect(DropEffect::Move)),
+            // 放进合集文件不动，只收列表里的。
+            EntryKind::Collection => Some(DropAccepts::new([entry]).effect(DropEffect::Copy)),
         }
     }
 }
@@ -177,17 +181,12 @@ pub(crate) fn cards(document: &RuntimeDocument) -> Vec<(StableNodeId, String, La
     .collect()
 }
 
-/// 指针底下的文件夹：目录卡片或侧栏文件夹行。拖着的那张目录卡片自己（`exclude`）不算；
+/// 指针底下能放东西的一行或一张：目录卡片、侧栏文件夹行或侧栏合集行。拖着的那张目录卡片自己（`exclude`）不算；
 /// 侧栏上的同一路径仍算目标。
 ///
 /// 放下目标按布局盒匹配，滚动区里的盒子停在滚动前的位置，所以先找到指针命中的节点，
 /// 把窗口坐标换到它的布局坐标里再问 `drop_target_at`。指针不在窗口里的节点上时没有。
-pub(crate) fn folder_at(
-    document: &RuntimeDocument,
-    x: f32,
-    y: f32,
-    exclude: &str,
-) -> Option<FolderHit> {
+pub(crate) fn hit_at(document: &RuntimeDocument, x: f32, y: f32, exclude: &str) -> Option<Hit> {
     let context = document.context();
     let world = context.world();
     let document_id = document.document();
@@ -200,14 +199,15 @@ pub(crate) fn folder_at(
     }
     let entry = entry_of(context, target)?;
     match entry.kind {
-        EntryKind::Card { directory: true } if entry.path != exclude => Some(FolderHit {
+        EntryKind::Card { directory: true } if entry.path != exclude => Some(Hit::Folder {
             path: entry.path,
             sidebar: false,
         }),
-        EntryKind::Sidebar if !entry.path.is_empty() => Some(FolderHit {
+        EntryKind::Sidebar if !entry.path.is_empty() => Some(Hit::Folder {
             path: entry.path,
             sidebar: true,
         }),
+        EntryKind::Collection => Some(Hit::Collection(entry.path)),
         _ => None,
     }
 }
@@ -224,11 +224,23 @@ fn within(world: &nana_ui::runtime::UiWorld, node: StableNodeId, ancestor: Stabl
     false
 }
 
-/// 指针底下的文件夹。`sidebar` 为真时是目录树的行，否则是文件列表里的目录卡片。
+/// 指针底下能放东西的地方。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FolderHit {
-    pub path: String,
-    pub sidebar: bool,
+pub(crate) enum Hit {
+    /// 文件夹。`sidebar` 为真时是目录树的行，否则是文件列表里的目录卡片。
+    Folder { path: String, sidebar: bool },
+    /// 侧栏的合集。
+    Collection(String),
+}
+
+impl Hit {
+    /// 文件夹的路径和在不在侧栏。
+    pub(crate) fn folder(self) -> Option<(String, bool)> {
+        match self {
+            Self::Folder { path, sidebar } => Some((path, sidebar)),
+            Self::Collection(_) => None,
+        }
+    }
 }
 
 /// 窗口点在文件列表框里。

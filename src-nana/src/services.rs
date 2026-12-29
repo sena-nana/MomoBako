@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use crate::backend::RepositoryRuntime;
 use crate::backend::app::{
-    FileBrowserService, PluginService, RepositoryInteractionService, RepositoryManagementService,
-    RepositoryQueryService, SystemService, TaskService,
+    FileBrowserService, PluginService, RepositoryCollections, RepositoryInteractionService,
+    RepositoryManagementService, RepositoryQueryService, SystemService, TaskService,
 };
 use crate::backend::services::mutsuki_runner::MomoTaskRuntime;
 use crate::settings::{self, ApplicationSettings, SettingsStore};
@@ -23,6 +23,7 @@ pub struct NativeServices {
     pub repository_query: RepositoryQueryService,
     pub file_browser: FileBrowserService,
     pub repository_interaction: RepositoryInteractionService,
+    pub collections: RepositoryCollections,
     pub repository_management: RepositoryManagementService,
     pub plugin: PluginService,
     pub system: SystemService,
@@ -80,6 +81,7 @@ impl NativeServices {
             repository_query: RepositoryQueryService::new(runtime.clone()),
             file_browser: FileBrowserService::new(runtime.clone()),
             repository_interaction: RepositoryInteractionService::new(runtime.clone()),
+            collections: RepositoryCollections::new(runtime.clone()),
             repository_management: RepositoryManagementService::new(runtime.clone()),
             plugin: PluginService::new(runtime.clone()),
             system: SystemService::new(runtime.clone()),

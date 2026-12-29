@@ -63,40 +63,65 @@ struct Tally {
     failed: usize,
 }
 
-/// 列表里算一项的是哪些：只有空文件夹时它自己算，否则路上建的不算；借临时名字让位的那一步也不算。
-fn shown_items(connection: &Connection, operation_id: &str) -> Result<String, String> {
-    let only_folders = !connection
-        .query_row(
-            "SELECT EXISTS (
-               SELECT 1 FROM operation_items WHERE operation_id = ?1 AND what != 'emptyFolder'
-             )",
-            [operation_id],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(db_error)?;
-    Ok(if only_folders {
-        "TRUE".to_string()
+/// 查一件事的各项时用的两个条件。
+struct Shown {
+    /// 能退的：路上建的文件夹和借临时名字让位的那一步不算。
+    all: String,
+    /// 其中数成几项、画成缩略图的，和 [`counted`] 一样：有文件和元数据就不数跟着改的记录。
+    main: String,
+}
+
+fn shown_items(connection: &Connection, operation_id: &str) -> Result<Shown, String> {
+    let has = |condition: &str| {
+        connection
+            .prepare_cached(&format!(
+                "SELECT EXISTS (
+                   SELECT 1 FROM operation_items WHERE operation_id = ?1 AND {condition}
+                 )"
+            ))
+            .and_then(|mut statement| {
+                statement.query_row([operation_id], |row| row.get::<_, bool>(0))
+            })
+            .map_err(db_error)
+    };
+    if !has("what != 'emptyFolder'")? {
+        let all = "TRUE".to_string();
+        return Ok(Shown {
+            main: all.clone(),
+            all,
+        });
+    }
+    let all = format!(
+        "what != 'emptyFolder' AND instr(COALESCE(after_json, ''), '{}') = 0",
+        arrange::TEMPORARY_PREFIX
+    );
+    let main = if has("what NOT IN ('emptyFolder', 'record')")? {
+        format!("{all} AND what != 'record'")
+    } else if has(records::PLACEMENTS)? {
+        records::PLACEMENTS.to_string()
     } else {
-        format!(
-            "what != 'emptyFolder' AND instr(COALESCE(after_json, ''), '{}') = 0",
-            arrange::TEMPORARY_PREFIX
-        )
-    })
+        all.clone()
+    };
+    Ok(Shown { all, main })
 }
 
 /// 不是从文件夹里拆出来的；拆出来的和那个文件夹都存着它是第几项，见 `contents`。
 const WHOLE: &str = "(contents_json IS NULL OR what = 'folder')";
 
-fn tally(connection: &Connection, operation_id: &str, shown: &str) -> Result<Tally, String> {
+fn tally(
+    connection: &Connection,
+    operation_id: &str,
+    Shown { all, main }: &Shown,
+) -> Result<Tally, String> {
     connection
         .query_row(
             &format!(
                 "SELECT COUNT(*) FILTER (
-                          WHERE state NOT IN ('failed', 'skipped') AND {shown} AND {WHOLE}
+                          WHERE state NOT IN ('failed', 'skipped') AND {main} AND {WHOLE}
                         ) + COUNT(DISTINCT contents_json) FILTER (WHERE NOT {WHOLE}),
-                        COUNT(*) FILTER (WHERE {STANDING} AND {shown}),
-                        COUNT(*) FILTER (WHERE {STANDING} AND {shown} AND {IN_TRASH}),
-                        COUNT(*) FILTER (WHERE {STANDING} AND {shown} AND error IS NOT NULL)
+                        COUNT(*) FILTER (WHERE {STANDING} AND {all}),
+                        COUNT(*) FILTER (WHERE {STANDING} AND {all} AND {IN_TRASH}),
+                        COUNT(*) FILTER (WHERE {STANDING} AND {all} AND error IS NOT NULL)
                  FROM operation_items WHERE operation_id = ?1"
             ),
             [operation_id],
@@ -199,7 +224,7 @@ pub(super) fn summarize(
     let operation_id = &header.operation_id;
     let shown = shown_items(connection, operation_id)?;
     let tally = tally(connection, operation_id, &shown)?;
-    let lost = find_lost(site, connection, operation_id, &shown, tally.trashed)?;
+    let lost = find_lost(site, connection, operation_id, &shown.all, tally.trashed)?;
     let mut notes = Vec::from_iter(header.note.clone());
     for (reason, count) in &lost.reasons {
         notes.push(match lost.complete {
@@ -209,19 +234,22 @@ pub(super) fn summarize(
         });
     }
     if tally.failed > 0 {
-        let failure = first_failure(connection, operation_id, &shown, &lost.reasons)?;
+        let failure = first_failure(connection, operation_id, &shown.all, &lost.reasons)?;
         if let Some((error, count)) = failure {
             notes.push(format!("{count} 项没有退回：{error}"));
         }
     }
     let lost = lost.reasons.iter().map(|(_, count)| count).sum::<usize>();
     let mut samples = Vec::<OperationSample>::new();
-    visit_items(connection, operation_id, &shown, |item| {
-        let path = shown_path(connection, &item)?;
+    visit_items(connection, operation_id, &shown.main, |item| {
+        let (path, is_folder) = match self::shown(site, connection, &item)? {
+            Named::Entry { path, is_folder } => (path, is_folder),
+            Named::Other(_) => return Ok(true),
+        };
         if !path.is_empty() && samples.iter().all(|sample| sample.path != path) {
             samples.push(OperationSample {
                 path,
-                is_folder: matches!(item.what, What::Folder | What::EmptyFolder),
+                is_folder,
                 thumbnail_path: None,
             });
         }
@@ -249,13 +277,46 @@ pub(super) fn summarize(
     })
 }
 
-/// 给人看的路径。元数据那一项要查素材现在在哪，素材已经没有了的是空的。
-pub(super) fn shown_path(connection: &Connection, item: &Item) -> Result<String, String> {
-    if item.what != What::Metadata {
-        return Ok(item.shown_path().to_string());
+/// 一项给人看的样子。
+pub(in super::super) enum Named {
+    /// 资源库里的一个文件或文件夹。
+    Entry { path: String, is_folder: bool },
+    /// 合集、标签这些不在磁盘上的，给它的名字。
+    Other(String),
+}
+
+impl Named {
+    pub(super) fn into_text(self) -> String {
+        match self {
+            Self::Entry { path, .. } => path,
+            Self::Other(name) => name,
+        }
     }
-    let record = place::asset_record(connection, &item.target)?;
-    Ok(record.map(|(path, _)| path).unwrap_or_default())
+
+    /// 一个素材现在的位置，已经没有了的是空的。
+    pub(in super::super) fn asset(connection: &Connection, asset_id: &str) -> Result<Self, String> {
+        let record = place::asset_record(connection, asset_id)?;
+        Ok(Self::Entry {
+            path: record.map(|(path, _)| path).unwrap_or_default(),
+            is_folder: false,
+        })
+    }
+}
+
+/// 一项怎么给人看：文件在哪，素材现在在哪，或者是哪个合集、哪个标签。
+pub(super) fn shown(
+    site: &Site<'_>,
+    connection: &Connection,
+    item: &Item,
+) -> Result<Named, String> {
+    match item.what {
+        What::Metadata => Named::asset(connection, &item.target),
+        What::Record => records::named(site, connection, item),
+        _ => Ok(Named::Entry {
+            path: item.shown_path().to_string(),
+            is_folder: matches!(item.what, What::Folder | What::EmptyFolder),
+        }),
+    }
 }
 
 /// 素材自己的缩略图，有自定义封面的用封面。

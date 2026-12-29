@@ -60,6 +60,28 @@ pub(crate) fn local_filesystem_adapter_enabled() -> bool {
     LOCAL_FILESYSTEM_ADAPTER_ENABLED.with(Cell::get)
 }
 
+/// 挂载的 Eagle 资源库，和真的插件一样从 Eagle 的 JSON 读，只读不写。
+pub(crate) fn call_eagle_library(
+    method: &str,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let root = PathBuf::from(payload_str(&payload, "repoRoot"));
+    if matches!(
+        method,
+        "filesystem.ensureAttachable" | "filesystem.prepareRepositoryRoot"
+    ) {
+        return Ok(serde_json::json!({}));
+    }
+    let snapshot = eagle_import::source_adapter::build_eagle_source_snapshot(&root)?;
+    match method {
+        "filesystem.listFiles" => serde_json::to_value(snapshot.files),
+        "filesystem.listTree" => serde_json::to_value(snapshot.tree),
+        "filesystem.describeRepositoryState" => serde_json::to_value(snapshot.repository_state),
+        _ => return Err(format!("unsupported filesystem plugin method: {method}")),
+    }
+    .map_err(json_error)
+}
+
 pub(crate) fn call_local_filesystem(
     method: &str,
     payload: serde_json::Value,

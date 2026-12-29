@@ -277,12 +277,32 @@ impl InspectState {
         self.criteria.request(&FilterScope {
             repo_id: active_repo.map(str::to_string),
             path: self.search_ui.filter.scope.path.clone(),
+            collection: self.search_ui.filter.scope.collection.clone(),
         })
     }
 
-    /// 有条件可存。
+    /// 有条件可存。智能文件夹里写不了合集，在合集里找的不能存。
     pub(in crate::shell) fn can_save_search(&self) -> bool {
-        !self.criteria.is_empty()
+        !self.criteria.is_empty() && self.searched_collection().is_none()
+    }
+
+    /// 条件算在哪个合集里。
+    pub(in crate::shell) fn searched_collection(&self) -> Option<&str> {
+        let scope = &self.search_ui.filter.scope;
+        let here = !self.search_ui.everywhere;
+        scope.collection.as_deref().filter(|_| here)
+    }
+
+    /// 从头看一个合集：原来的条件不留。
+    pub(in crate::shell) fn enter_collection(&mut self, collection_id: &str) {
+        self.forget_conditions();
+        let filter = &mut self.search_ui.filter;
+        filter.narrow_to_collection(collection_id.to_string());
+    }
+
+    /// 合集没有了：条件留着，在整个资源库里找。
+    pub(in crate::shell) fn leave_collection(&mut self) {
+        self.search_ui.filter.narrow(String::new());
     }
 
     /// 只接受最近一次请求的结果。成功时哪怕一条都没有也算跑完；失败时保留上一批结果并写出错误。

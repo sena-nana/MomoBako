@@ -20,6 +20,7 @@ use nana_ui::runtime::{
     PopoverAlignment, PopoverToggled, RangeField, RangeInput, SemanticColorRole, Stack,
 };
 
+use super::super::collections::{Place, order};
 use super::super::commands::{Command, key_text};
 use super::super::files::{
     DisplayMode, FileContext, FileDialog, FileSort, FilesMessage, SortField, ThumbnailScale,
@@ -176,7 +177,18 @@ fn scale(model: &ShellViewModel) -> f64 {
 pub(super) fn sort(model: &ShellViewModel) -> FileSort {
     model
         .view_sorting()
-        .map_or_else(|| model.files.sort.clone(), |(sort, _)| sort)
+        .map_or_else(|| shown_order(model), |(sort, _)| sort)
+}
+
+/// 目录现在的排序。段落布局有自己的次序，这里写的是换回别的布局以后用的。
+fn shown_order(model: &ShellViewModel) -> FileSort {
+    let files = &model.files;
+    let place = Place::Folder(files.current_path.clone());
+    if !files.trash && model.collections.manual(&place) {
+        files.order_at(&files.current_path, false)
+    } else {
+        files.sort.clone()
+    }
 }
 
 fn two_modes(model: &ShellViewModel) -> bool {
@@ -203,8 +215,11 @@ fn offered(two_modes: Signal<bool>, mode: DisplayMode) -> bool {
 /// 排序菜单列哪些字段：每个目录都有的几个，再加这个目录认出的资源库类型声明的。
 /// 现在按着的字段一直在里面，换到没有这个字段的目录也看得见、换得掉。
 fn sort_fields(model: &ShellViewModel, ctx: &FileContext) -> Vec<SortField> {
-    if let Some((_, fields)) = model.view_sorting() {
-        return fields;
+    let manual = order::container(model).is_some();
+    let manual = manual.then_some(SortField::Manual);
+    if let Some((_, mut fields)) = model.view_sorting() {
+        fields.retain(|field| *field != SortField::Manual);
+        return manual.into_iter().chain(fields).collect();
     }
     let library = library_fields(&model.admin.plugins, model.files.listed_rows(ctx));
     let mut fields = SortField::ALL.to_vec();
@@ -212,7 +227,7 @@ fn sort_fields(model: &ShellViewModel, ctx: &FileContext) -> Vec<SortField> {
     if !fields.contains(&model.files.sort.field) {
         fields.push(model.files.sort.field.clone());
     }
-    fields
+    manual.into_iter().chain(fields).collect()
 }
 
 fn tools(model: &ShellViewModel, ctx: &FileContext) -> Tools {
@@ -294,8 +309,11 @@ pub(super) fn sort_menu(signals: ArrangeSignals) -> AnyView {
                 field: field.clone(),
                 ..sort
             })
+            .into_any()
         },
     );
+    // 手动排的没有升降。
+    let turns = move || sort.with(|sort| sort.field != SortField::Manual);
     let directions = [
         ("升序", "file-sort-asc", false),
         ("降序", "file-sort-desc", true),
@@ -306,6 +324,8 @@ pub(super) fn sort_menu(signals: ArrangeSignals) -> AnyView {
             descending,
             ..sort
         })
+        .visible(turns)
+        .into_any()
     })
     .collect::<Vec<_>>();
     let mut menu = ActionMenu::new()
@@ -319,7 +339,11 @@ pub(super) fn sort_menu(signals: ArrangeSignals) -> AnyView {
         .trigger(word_trigger("file-sort-trigger", move || {
             sort.with(|sort| sort.field.label().to_string())
         }))
-        .children((fields, widget(Divider::horizontal()), directions))
+        .children((
+            fields,
+            widget(Divider::horizontal()).visible(turns),
+            directions,
+        ))
         .key("file-sort");
     widget(Stack::row(0.0).grow(0.0).shrink(0.0))
         .visible(move || tools.with(|tools| tools.sort.is_some()))
@@ -338,6 +362,7 @@ fn sort_field_key(field: &SortField) -> String {
         SortField::Rating => "file-sort-rating".into(),
         SortField::Path => "file-sort-path".into(),
         SortField::Random => "file-sort-random".into(),
+        SortField::Manual => "file-sort-manual".into(),
         SortField::Metadata(key) => format!("file-sort-field-{}", style::key_part(key)),
     }
 }
@@ -348,7 +373,7 @@ fn sort_item(
     label: String,
     key: String,
     apply: impl Fn(FileSort) -> FileSort + Send + Clone + 'static,
-) -> AnyView {
+) -> El<ActionMenuItem> {
     let checked = apply.clone();
     widget(ActionMenuItem::new(label))
         .prop::<bool, ItemChecked>(move || sort.with(|sort| checked(sort.clone()) == *sort))
@@ -357,7 +382,6 @@ fn sort_item(
             let next = apply(sort.get_untracked());
             cx.dispatch_program_all(file_message(FilesMessage::SetSort(next)));
         })
-        .into_any()
 }
 
 /// 菜单项打勾，勾和没勾时的空位由框架画。
@@ -624,6 +648,15 @@ pub(in crate::shell) fn trigger_style() -> NodeStyle {
     let mut style = style::word_button("").style;
     // 触发器里放的是自己的字，细线由那一格画。
     style.painter = None;
+    style
+}
+
+/// 触发器里放的比字高时用：盒子正好这么高，不留内边距，弹层贴着它的下沿。
+pub(in crate::shell) fn tall_trigger_style(height: style::Height) -> NodeStyle {
+    let mut style = trigger_style();
+    let layout = Arc::make_mut(&mut style.layout);
+    tiers::no_padding(layout);
+    tiers::height(layout, height);
     style
 }
 

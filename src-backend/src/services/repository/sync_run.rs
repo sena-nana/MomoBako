@@ -778,6 +778,10 @@ impl<'a> SyncRun<'a> {
                     false => self.disk.lists_folder(path),
                 })
             };
+            if let Some(state) = &source_state {
+                let folders = &state.folder_info_by_path;
+                changed |= folder_info::follow_source(tx, repo_id, folders).map_err(db_error)?;
+            }
             let folders = changes.apply(tx, repo_id, is_dir).map_err(db_error)?;
             changed |= folders.changed;
             (0..folders.contested).for_each(|_| self.contest());
@@ -790,6 +794,11 @@ impl<'a> SyncRun<'a> {
                     })?;
                 }
                 if let Some(state) = &source_state {
+                    // 用户改不到来源给的那几列，不用管中途有没有改过。
+                    let columns = [folder_info::SOURCE_COLUMNS];
+                    changed |= rewrite_if_different(tx, repo_id, &columns, || {
+                        folder_info::replace_source(tx, repo_id, &state.folder_info_by_path)
+                    })?;
                     if SourceTables::read(tx, repo_id)? == *source {
                         changed |= rewrite_if_different(tx, repo_id, &STATE_TABLES, || {
                             replace_source_repository_state(tx, repo_id, state)

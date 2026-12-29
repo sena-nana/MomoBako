@@ -598,6 +598,7 @@ fn dispatch_text_count(
                             scope: EntryScope {
                                 repo_id,
                                 condition: request.query.condition,
+                                collection_id: request.query.collection_id,
                             },
                             fields: Vec::new(),
                             limit: None,

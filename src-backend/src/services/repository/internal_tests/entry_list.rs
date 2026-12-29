@@ -38,6 +38,7 @@ fn load(state: &RepositoryState, repo_id: &str, folder: &str, ids: &[&String]) -
         .load_entries(EntryPageRequest {
             repo_id: repo_id.to_string(),
             folder: folder.to_string(),
+            collection_id: None,
             asset_ids: ids.iter().map(|id| id.to_string()).collect(),
         })
         .expect("page")

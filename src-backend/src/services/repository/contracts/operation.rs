@@ -24,6 +24,16 @@ pub enum OperationKind {
     Organize,
     /// 用户确认过的插件改动，可能既改元数据也动文件。
     Plugin,
+    /// 合集自己和它里面有哪些素材。
+    Collection,
+    /// 手动排的次序。
+    Arrange,
+    /// 文件夹的说明、图标和颜色。
+    FolderInfo,
+    /// 标签改名、合并、删除、分组和颜色。
+    Tag,
+    /// 重复的合成一份，或者说好都留着。
+    Duplicate,
 }
 
 /// 一件事走到哪了。
@@ -118,6 +128,8 @@ pub struct OperationOutcome {
     pub asset_ids: Vec<String>,
     /// 文件或文件夹有变动，目录要重读。
     pub files_changed: bool,
+    /// 改了库里哪几类记录（`collection`、`placement`、`folderInfo`……），显示着它们的要重读。
+    pub record_kinds: Vec<String>,
     pub failures: Vec<OperationFailure>,
 }
 

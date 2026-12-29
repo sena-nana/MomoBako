@@ -18,6 +18,10 @@ const STRIP_FRAMES: u8 = 8;
 pub(super) struct ViewRequests {
     search_focus: u64,
     search_blur: u64,
+    /// 新建的合集等着改名，第几次。
+    collection_name: u64,
+    /// 打开「放进合集」以后等着打字，第几次。
+    collection_find: u64,
     reveal: u64,
     /// 还要等几帧；为 0 时没有在等的行。
     waiting: u8,
@@ -41,11 +45,24 @@ impl ViewRequests {
         let mut changed = false;
         if self.search_focus != model.commands.search_focus {
             self.search_focus = model.commands.search_focus;
-            changed |= focus_search(document);
+            changed |= focus_input(document, "global-search", "全局搜索框");
         }
         if self.search_blur != model.commands.search_blur {
             self.search_blur = model.commands.search_blur;
             changed |= leave_search(document);
+        }
+        if self.collection_name != model.collections.heading.name_focus {
+            self.collection_name = model.collections.heading.name_focus;
+            changed |= focus_input(
+                document,
+                super::files_view::place_heading::NAME_KEY,
+                "合集的名字",
+            );
+        }
+        if self.collection_find != model.collections.picker.focus {
+            self.collection_find = model.collections.picker.focus;
+            let key = super::files_view::in_collections::FIND_KEY;
+            changed |= focus_input(document, key, "找合集的输入框");
         }
         if self.reveal != model.files.reveal_seq() {
             self.reveal = model.files.reveal_seq();
@@ -281,7 +298,8 @@ pub(super) fn scroll_to(document: &mut RuntimeDocument, scroll: StableNodeId, y:
     }
 }
 
-fn focus_search(document: &mut RuntimeDocument) -> bool {
+/// 焦点放进键是 `key` 的输入框。
+fn focus_input(document: &mut RuntimeDocument, key: &str, what: &str) -> bool {
     let context = document.context();
     let input = context
         .world()
@@ -292,12 +310,12 @@ fn focus_search(document: &mut RuntimeDocument) -> bool {
         .find(|id| {
             context
                 .assembly_path(*id)
-                .is_some_and(|path| path.rsplit('/').next() == Some("global-search"))
+                .is_some_and(|path| path.rsplit('/').next() == Some(key))
         });
     match input {
-        Some(input) => focus(document, input, "全局搜索框"),
+        Some(input) => focus(document, input, what),
         None => {
-            eprintln!("Nana 找不到全局搜索框，焦点不动");
+            eprintln!("Nana 找不到{what}，焦点不动");
             false
         }
     }

@@ -144,7 +144,7 @@ impl ShellView {
                             .entity_ref(workspace),
                     ),
                     widget(AppShell::new())
-                        .title_bar(super::title_bar::title_bar(title, hot.position, add))
+                        .title_bar(super::title_bar::title_bar(title, &hot, add))
                         .overlay(super::view_part_overlay::layer(parts.2.layer))
                         .entity_ref(shell),
                 );

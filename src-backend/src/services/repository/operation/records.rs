@@ -1,0 +1,294 @@
+//! 素材以外的一行也能记进操作里：合集、名单和次序、文件夹说明、标签，之后都从这里登记、撤销和重做。
+//!
+//! 每一类是一个 [`RecordKind`]，只说怎么把一行读成 [`Row`]、怎么把一行写回去，登记和核对都在这里。
+//! 登记和改动写在同一个事务里，断电时要么都有要么都没有，所以恢复时不用看值猜做没做成。
+//! 只记改过的几列，也只比、只还原那几列：别的列后来怎么改都不挡着撤销。
+//!
+//! 要加一类：写一个 `RecordKind`，放进 [`KINDS`]；改它的地方用 [`Operation::change_records`]。
+
+use super::handle::Operation;
+use super::summary::Named;
+use super::*;
+
+/// 一行的内容，列名 → 值。空着的列不放进去，更新时间不放进去。
+pub(in super::super) type Row = BTreeMap<String, serde_json::Value>;
+
+/// 一类记录怎么读写。`id` 是 `target` 里种类后面的那一段。
+pub(in super::super) struct RecordKind {
+    /// `target` 开头的那个词。
+    pub name: &'static str,
+    /// 现在的一行，没有时是空的。
+    pub read: fn(&Site<'_>, &Connection, &str) -> Result<Option<Row>, String>,
+    /// 把一行从前一个样子写成后一个样子，空的是没有这一行。写不得的（里面还有东西、上级不在了）返回一句原因。
+    pub write:
+        fn(&Site<'_>, &Transaction<'_>, &str, Option<&Row>, Option<&Row>) -> Result<(), String>,
+    /// 内容是一批各不相干的项（整批次序）：后来没了的跳过，不算改过。
+    pub sparse: bool,
+    /// 给人看是哪一个。第三个参数是记着的几列，这一行已经没了时从里面认。
+    pub named: fn(&Site<'_>, &Connection, &str, Option<&Row>) -> Result<Named, String>,
+}
+
+/// 认得的全部种类。
+const KINDS: &[&RecordKind] = &[
+    &collections::COLLECTION,
+    &collections::COLLECTION_MEMBERS,
+    &collections::PLACEMENT,
+    &collections::PLACEMENT_ORDER,
+    &folder_info::FOLDER_INFO,
+];
+
+/// 一件素材放进、拿出合集，或者在里面挪了位置的那几项。
+pub(super) const PLACEMENTS: &str = "(what = 'record' AND instr(target, 'placement/') = 1)";
+
+pub(super) fn is_placement(item: &Item) -> bool {
+    split_target(&item.target).0 == collections::PLACEMENT.name
+}
+
+/// 后来又被改过时的说法，和元数据的一样。
+const CHANGED_SINCE: &str = "后来又改过，没有动它";
+
+/// 种类和编号。编号可以是空的，也可以带斜杠。
+pub(super) fn split_target(target: &str) -> (&str, &str) {
+    target.split_once('/').unwrap_or((target, ""))
+}
+
+fn kind_named(name: &str) -> Result<&'static RecordKind, String> {
+    KINDS
+        .iter()
+        .find(|kind| kind.name == name)
+        .copied()
+        .ok_or_else(|| format!("操作记录里的种类认不出：{name}"))
+}
+
+/// 一次改动里碰到的几行，动手以前先报上来。
+pub(in super::super) struct Touched<'t> {
+    site: &'t Site<'t>,
+    /// 按报上来的先后，撤销时倒着来：新建的先报要靠着的那个，删掉的最后才报它。
+    rows: Vec<(&'static RecordKind, String, Option<Row>)>,
+    known: HashSet<(&'static str, String)>,
+}
+
+impl<'t> Touched<'t> {
+    /// 接下来要改这一行，记下它现在的样子。报过的不用再报。
+    ///
+    /// 一次改动里报的几行不能重叠（整批次序里已经有的，就不再单报其中一件），否则撤了一项另一项就对不上了。
+    pub(in super::super) fn touch(
+        &mut self,
+        tx: &Transaction<'_>,
+        kind: &'static RecordKind,
+        id: &str,
+    ) -> Result<(), String> {
+        if self.known.insert((kind.name, id.to_string())) {
+            let before = (kind.read)(self.site, tx, id)?;
+            self.rows.push((kind, id.to_string(), before));
+        }
+        Ok(())
+    }
+
+    /// 在哪个资源库里。
+    pub(in super::super) fn site(&self) -> &'t Site<'t> {
+        self.site
+    }
+}
+
+/// 两个样子之间差的几列；有一头没有这一行时，另一头是整行。没有差别时为空。
+fn difference(before: Option<Row>, after: Option<Row>) -> Option<(Option<Row>, Option<Row>)> {
+    if before == after {
+        return None;
+    }
+    let (Some(mut before), Some(mut after)) = (before.clone(), after.clone()) else {
+        return Some((before, after));
+    };
+    before.retain(|key, value| match after.get(key) == Some(value) {
+        true => {
+            after.remove(key);
+            false
+        }
+        false => true,
+    });
+    Some((Some(before), Some(after)))
+}
+
+/// 照记着的从 `from` 到 `to` 改现在的一行，交回改完的样子。
+///
+/// 算法：两头都有这一行的，只看记着的几列，每一列要么还是 `from`（改成 `to`），要么已经是 `to`（不用动），
+/// 都不是就是后来有人改过。有一头没有这一行的是新建或删掉，要整行对得上才动。`sparse` 见 [`RecordKind`]。
+fn stepped(
+    current: Option<&Row>,
+    from: &Option<Row>,
+    to: &Option<Row>,
+    sparse: bool,
+) -> Result<Option<Row>, String> {
+    let (Some(from), Some(to)) = (from, to) else {
+        return if current == from.as_ref() || current == to.as_ref() {
+            Ok(to.clone())
+        } else {
+            Err(CHANGED_SINCE.to_string())
+        };
+    };
+    let mut row = current.ok_or("已经不在了")?.clone();
+    for key in from.keys().chain(to.keys()) {
+        let (now, wanted) = (row.get(key), to.get(key));
+        if now == wanted || (sparse && now.is_none() && from.contains_key(key)) {
+            continue;
+        }
+        if now != from.get(key) {
+            return Err(CHANGED_SINCE.to_string());
+        }
+        match wanted.cloned() {
+            Some(value) => row.insert(key.clone(), value),
+            None => row.remove(key),
+        };
+    }
+    Ok(Some(row))
+}
+
+/// 把一行恢复成做之前（退回）或做之后（重做）的样子，同一个事务里记下这一项的新状态。
+pub(super) fn restore(
+    site: &Site<'_>,
+    connection: &mut Connection,
+    item: &Item,
+    direction: Direction,
+) -> Result<(), String> {
+    let (Some(Place::Record { value: before }), Some(Place::Record { value: after })) =
+        (&item.before, &item.after)
+    else {
+        return Err("操作记录里少了内容，没有动它".to_string());
+    };
+    let (from, to) = match direction {
+        Direction::Forward => (before, after),
+        Direction::Back => (after, before),
+    };
+    let (kind, id) = split_target(&item.target);
+    let kind = kind_named(kind)?;
+    // 先占住写锁再读：核对过的和写回去的是同一份。
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    let current = (kind.read)(site, &tx, id)?;
+    let wanted = stepped(current.as_ref(), from, to, kind.sparse)?;
+    if current != wanted {
+        (kind.write)(site, &tx, id, current.as_ref(), wanted.as_ref())?;
+    }
+    save_item(&tx, item).map_err(db_error)?;
+    tx.commit().map_err(db_error)
+}
+
+/// 这一项说的是哪一个。
+pub(super) fn named(
+    site: &Site<'_>,
+    connection: &Connection,
+    item: &Item,
+) -> Result<Named, String> {
+    let (kind, id) = split_target(&item.target);
+    let value = [&item.before, &item.after]
+        .into_iter()
+        .find_map(|place| match place {
+            Some(Place::Record { value }) => value.as_ref(),
+            _ => None,
+        });
+    (kind_named(kind)?.named)(site, connection, id, value)
+}
+
+impl Operation<'_> {
+    /// 在一个事务里改库里的几行，并记下每一行从什么样改成了什么样。
+    ///
+    /// `change` 改每一行以前先 [`Touched::touch`] 它；改完没有变的不算一项，都没变就不留记录。
+    pub(in super::super) fn change_records<T>(
+        &mut self,
+        change: impl FnOnce(&Transaction<'_>, &mut Touched<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let mut touched = Touched {
+            site: &self.site,
+            rows: Vec::new(),
+            known: HashSet::new(),
+        };
+        let result = change(&tx, &mut touched)?;
+        let mut items = Vec::new();
+        for (kind, id, before) in touched.rows {
+            let after = (kind.read)(&self.site, &tx, &id)?;
+            let Some((before, after)) = difference(before, after) else {
+                continue;
+            };
+            let place = |value| Some(Place::Record { value });
+            let target = format!("{}/{id}", kind.name);
+            let mut item = Item::new(What::Record, target, place(before), place(after));
+            item.operation_id = self.header.operation_id.clone();
+            item.position = (self.items.len() + items.len()) as i64;
+            item.state = ItemState::Done;
+            items.push(item);
+        }
+        if !items.is_empty() && !self.recorded {
+            self.header.summary = (self.describe)(counted(items.iter()));
+            insert_header(&tx, &self.header).map_err(db_error)?;
+        }
+        for item in &items {
+            insert_item(&tx, item).map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)?;
+        self.recorded |= !items.is_empty();
+        self.items.append(&mut items);
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(value: serde_json::Value) -> Option<Row> {
+        serde_json::from_value(value).expect("一行")
+    }
+
+    /// 只记改过的几列，别的列后来怎么变都不挡着。
+    #[test]
+    fn only_the_changed_fields_are_recorded_and_compared() {
+        let before = row(json!({"name": "甲", "note": "旧", "sortOrder": 1}));
+        let after = row(json!({"name": "甲", "note": "新", "icon": "star", "sortOrder": 1}));
+        let (from, to) = difference(after.clone(), before.clone()).expect("有差别");
+        assert_eq!(to, row(json!({"note": "旧"})));
+        assert_eq!(from, row(json!({"note": "新", "icon": "star"})));
+        assert_eq!(difference(before.clone(), before), None);
+
+        let now = row(json!({"name": "乙", "note": "新", "icon": "star", "sortOrder": 9}));
+        let back = stepped(now.as_ref(), &from, &to, false).expect("能退");
+        assert_eq!(
+            back,
+            row(json!({"name": "乙", "note": "旧", "sortOrder": 9}))
+        );
+        // 已经是要去的样子就不用动。
+        assert_eq!(
+            stepped(back.as_ref(), &from, &to, false).expect("不动"),
+            back
+        );
+        let edited = row(json!({"name": "甲", "note": "又改了"}));
+        assert_eq!(
+            stepped(edited.as_ref(), &from, &to, false),
+            Err(CHANGED_SINCE.into())
+        );
+        assert!(stepped(None, &from, &to, false).is_err());
+
+        // 整批次序里后来没了的一件跳过，别的照退。
+        let from = row(json!({"甲": "b", "乙": "c"}));
+        let to = row(json!({"甲": "a"}));
+        let left = row(json!({"乙": "c"}));
+        assert_eq!(stepped(left.as_ref(), &from, &to, true), Ok(row(json!({}))));
+    }
+
+    /// 新建和删掉的要整行对得上。
+    #[test]
+    fn a_new_row_is_only_removed_while_it_is_unchanged() {
+        let made = row(json!({"name": "甲"}));
+        assert_eq!(stepped(made.as_ref(), &made, &None, false), Ok(None));
+        assert_eq!(stepped(None, &made, &None, false), Ok(None));
+        assert_eq!(stepped(None, &None, &made, false), Ok(made.clone()));
+        let edited = row(json!({"name": "甲", "note": "有了说明"}));
+        assert!(stepped(edited.as_ref(), &made, &None, false).is_err());
+        assert!(stepped(edited.as_ref(), &None, &made, false).is_err());
+    }
+}

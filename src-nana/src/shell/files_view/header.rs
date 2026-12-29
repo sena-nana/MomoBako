@@ -10,10 +10,13 @@
 use nana_ui::icons_tabler::CHEVRON_LEFT;
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, css, each, signal, widget};
-use nana_ui::runtime::{Activate, AlignSpec, JustifySpec, LengthSpec, SemanticColorRole, Toolbar};
+use nana_ui::runtime::{
+    Activate, AlignSpec, JustifySpec, LengthSpec, SemanticColorRole, Stack, Toolbar,
+};
 use nana_ui_core::{ControlSize, SpacingStep, TextWeight};
 
 use super::super::archive_page::{self, ArchiveMessage, Step, archive_message};
+use super::super::collections;
 use super::super::files::{FileContext, FilesMessage};
 use super::super::gather::{GatherMessage, Outcome, gather_message};
 use super::super::library_views::{ViewBody, words};
@@ -21,6 +24,7 @@ use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::super::{InspectMessage, ShellMessage, ShellViewModel, kind_view};
 use super::cards::{known_in_sentence, sentence_choices};
 use super::library_tabs::{self, TabSignals};
+use super::place_heading::{self, PlaceSignals};
 use super::smart_sentence::{self, SmartSignals};
 use super::style;
 use super::toolbar::{self, ArrangeSignals};
@@ -74,6 +78,8 @@ pub(super) struct HeaderSignals {
     tabs: TabSignals,
     smart: SmartSignals,
     watch: WatchSignals,
+    /// 直接改的名字、说明和图标，里面的合集。
+    place: PlaceSignals,
 }
 
 impl HeaderSignals {
@@ -88,6 +94,7 @@ impl HeaderSignals {
             tabs: TabSignals::new(model),
             smart: SmartSignals::new(model),
             watch: WatchSignals::new(model),
+            place: PlaceSignals::new(model),
         }
     }
 
@@ -101,6 +108,7 @@ impl HeaderSignals {
         self.tabs.write(model);
         self.smart.write(model);
         self.watch.write(model);
+        self.place.write(model);
     }
 }
 
@@ -122,7 +130,8 @@ fn sentence(model: &ShellViewModel, ctx: &FileContext) -> Sentence {
         },
         retry: model.library_views.partial_error().is_some(),
         savable: model.workspace.panel == WorkspacePanel::SmartFolder
-            && model.sidebar.filter_view().is_some(),
+            && model.sidebar.filter_view().is_some()
+            && collections::shown(model).is_none(),
         packed: archive_page::inside(model).is_some(),
         locked: archive_page::locked(model),
     }
@@ -298,7 +307,9 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
                 .key("archive-steps"),
             widget(title)
                 .prop::<String, fields::text::value>(read(|view| view.title.clone()))
+                .visible(move || !signals.place.names())
                 .key("file-heading"),
+            place_heading::name_field(signals.place),
         )),
         library_tabs::library_tabs(signals.tabs),
     ));
@@ -392,7 +403,12 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
             .grow(1.0),
     )
     .visible(shown)
-    .children((first, smart_sentence::smart_sentence(signals.smart), line));
+    .children((
+        first,
+        place_heading::note_field(signals.place),
+        smart_sentence::smart_sentence(signals.smart),
+        line,
+    ));
     let back = round(CHEVRON_LEFT, "返回", ControlSize::Large)
         .visible(move || sentence.with(|view| view.packed))
         .key("archive-back")
@@ -408,9 +424,16 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
             tiers::padding(layout, &Edge::X, super::grid::LIST_PADDING_STEP);
             tiers::padding(layout, &[Edge::Top], SpacingStep::Md);
         });
-    widget(frame)
-        .children((back, words))
-        .key("file-header")
+    let frame = widget(frame)
+        .children((back, place_heading::mark(signals.place), words))
+        .key("file-header");
+    let whole = Stack::column(0.0)
+        .width(LengthSpec::Fill)
+        .min_width(LengthSpec::Px(0.0))
+        .grow(0.0)
+        .shrink(0.0);
+    widget(whole)
+        .children((frame, place_heading::inner_collections(signals.place)))
         .into_any()
 }
 

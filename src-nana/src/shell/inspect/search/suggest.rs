@@ -161,7 +161,7 @@ pub(crate) fn list(model: &ShellViewModel) -> Vec<Suggestion> {
         after: "」".into(),
         count,
     };
-    let place = inspect.search_ui.filter.scope.folder_name();
+    let place = super::pills::place_name(model);
     let place = place.map_or_else(
         || "名字和信息里有「".into(),
         |name| format!("{name}里，名字和信息里有「"),

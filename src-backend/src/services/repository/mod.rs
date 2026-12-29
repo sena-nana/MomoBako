@@ -31,6 +31,7 @@ mod browser;
 mod cache_usage;
 mod cancellation;
 mod candidates;
+mod collections;
 mod conditions;
 mod contracts;
 mod deletion;
@@ -44,6 +45,7 @@ mod facade;
 mod field_values;
 mod file_transfer;
 mod filesystem_backend;
+mod folder_info;
 mod folders;
 mod gather;
 mod grouping;
@@ -208,8 +210,8 @@ use self::sync_unchanged::*;
 pub(crate) use self::take::{clear_secret_staging, clear_staging, free_bytes, Take};
 #[cfg(test)]
 pub(crate) use self::test_plugin::{
-    call_local_filesystem, disable_local_filesystem_adapter, enable_local_filesystem_adapter,
-    local_filesystem_adapter_enabled,
+    call_eagle_library, call_local_filesystem, disable_local_filesystem_adapter,
+    enable_local_filesystem_adapter, local_filesystem_adapter_enabled,
 };
 pub use self::thumbnail::preview_media_type_for_extension;
 use self::thumbnail::*;

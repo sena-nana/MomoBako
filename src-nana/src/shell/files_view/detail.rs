@@ -2,7 +2,7 @@
 //!
 //! 选了一项：图（右上角叠着打开、定位和更多，见 `detail/hero.rs`）、名字、所在文件夹，下面的星级、备注和标签
 //! 直接在上面改，再是一条颜色带、尺寸大小格式一行、修改时间一行、链接，最后是能补上的信息。
-//! 选了几项：前三张叠成一摞、「选了 3 项」、共有的标签和评分，再是一列动作（`detail/actions.rs`）。
+//! 选了几项：前三张叠成一摞、「选了 3 项」、共有的标签和在哪几个合集里，再是一列动作（`detail/actions.rs`）。
 //! 选中的正好是折起来的一组时写这一组（`detail/group.rs`）。详情直接铺在主区白底上，自己纵向滚动。
 //!
 //! 回收站的删除时间：素材 id 对得上时，把已经读回的详情元数据叠到列表条目上（同键以详情为准）。
@@ -30,10 +30,11 @@ use super::super::inspect_metadata_view::{
 };
 use super::super::inspect_view::swatch_strip;
 use super::super::plugin_ui::{self, PluginBlock, plugin_block_list, plugin_blocks_for};
-use super::batch::{BatchSignals, batch_panel};
+use super::batch::{BatchSignals, batch_panel, batch_words};
 use super::bind::{StyleField, fill_container};
 use super::cards::PreviewLook;
 use super::group_detail::{self, GroupDetailView};
+use super::in_collections::{self, HeldSignals};
 use super::lookup::{LookupSignals, lookup_panel};
 use super::open_line::{OpenLineSignals, open_line};
 use super::style;
@@ -137,6 +138,7 @@ pub(super) struct DetailSignals {
     blocks: Signal<Vec<PluginBlock>>,
     library_group: Signal<GroupDetailView>,
     batch: BatchSignals,
+    held: HeldSignals,
     lookup: LookupSignals,
     open_line: OpenLineSignals,
     export: TakeCardSignals,
@@ -161,6 +163,7 @@ impl DetailSignals {
             blocks: signal(projected.blocks),
             library_group: group_detail::view_signal(model),
             batch: BatchSignals::new(model),
+            held: HeldSignals::new(model),
             lookup: LookupSignals::new(model),
             open_line: OpenLineSignals::new(model),
             export: TakeCardSignals::new(model),
@@ -185,6 +188,7 @@ impl DetailSignals {
             self.library_group.try_set_if_changed(group);
         }
         self.batch.write(model);
+        self.held.write(model);
         self.lookup.write(model);
         self.open_line.write(model);
         self.export.write(model);
@@ -503,6 +507,7 @@ fn scroller(key: &DetailKey, signals: DetailSignals, metadata: MetadataSignals) 
             signals.preview,
             signals.members,
             signals.batch,
+            signals.held,
             signals.lookup,
             signals.actions,
             signals.title,
@@ -590,17 +595,18 @@ fn summary_section(summary: Signal<SummaryView>) -> AnyView {
     )
 }
 
-/// 选了几项：叠成一摞的图、项数和总大小、批量编辑，再是一列动作。
+/// 选了几项：叠成一摞的图、项数和总大小、标签和合集，再是一列动作；评分和文件里的信息在最后。
 fn multi_card(signals: DetailSignals, metadata: MetadataSignals) -> AnyView {
     card(
         vec![
             hero::stack(signals.stack),
             summary_section(signals.summary),
-            batch_panel(signals.batch),
+            batch_words(signals.batch, signals.held),
             actions::take_list(signals.actions),
             actions::preparing_line(signals.actions),
             export_card(signals.export),
             action_list(signals.actions),
+            batch_panel(signals.batch),
             take_section(metadata.take()),
             lookup_panel(signals.lookup),
         ],
@@ -659,6 +665,9 @@ fn entry_card(signals: DetailSignals, key: &str, kind: Card, metadata: MetadataS
             .key("file-detail-stats")
             .into_any(),
     );
+    if kind == Card::File {
+        parts.push(in_collections::single(signals.held));
+    }
     if kind != Card::Trash {
         parts.push(actions::preparing_line(signals.actions));
     }

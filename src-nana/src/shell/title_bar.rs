@@ -11,7 +11,7 @@ use crate::theme_map::tiers::{self, Square};
 
 use nana_ui::Icon;
 use nana_ui::icons_tabler::{LAYOUT_SIDEBAR_LEFT_COLLAPSE, LAYOUT_SIDEBAR_LEFT_EXPAND};
-use nana_ui::runtime::view::{AppTitleBarSlotsElExt, FieldWrite, IntoView, Signal, widget};
+use nana_ui::runtime::view::{AppTitleBarSlotsElExt, FieldWrite, IntoView, widget};
 use nana_ui::runtime::{
     Activate, AlignSpec, AppTitleBar, AppTitleBarControls, Entity, IconButton, LengthSpec,
     RadiusTier, RuntimeDocument, SemanticColorRole, StableNodeId, Stack,
@@ -20,7 +20,7 @@ use nana_ui::runtime::{
 use super::ShellMessage;
 use super::files_view::{self, AddSignals};
 use super::finder_view;
-use super::hot::TitleSignals;
+use super::hot::{HotSignals, TitleSignals};
 use super::player_view::mini::{Place, mini_player};
 use super::sidebar_view::parts;
 
@@ -31,10 +31,11 @@ const CONTROL_EDGE: Square = Square::Tier(SquareSize::Control(ControlSize::Small
 
 /// 左侧侧栏开关，中间搜索框。窗口控件槽保持打开。
 ///
-/// 标题栏是常驻骨架的一部分：侧栏开关的图标和说明按 `signals` 绑定。事件处理器只发消息，不捕获状态。
+/// 标题栏是常驻骨架的一部分：侧栏开关的图标和说明按 `signals` 绑定。拖着东西时跟着指针的图和字
+/// 按窗口定位，要盖住侧栏和主区，也挂在这里。事件处理器只发消息，不捕获状态。
 pub(super) fn title_bar(
     signals: TitleSignals,
-    position: Signal<f64>,
+    hot: &HotSignals,
     add: AddSignals,
 ) -> impl IntoView + use<> {
     widget(
@@ -56,9 +57,10 @@ pub(super) fn title_bar(
                 .on_cx(|_, _: &Activate, cx| {
                     cx.dispatch_program_all(ShellMessage::ToggleSidebar);
                 }),
-            mini_player(signals.mini, position, Place::TitleBar, move || {
+            mini_player(signals.mini, hot.position, Place::TitleBar, move || {
                 signals.collapsed.get()
             }),
+            super::drag_look::floating(hot.drag_pile, hot.drop_tip),
         )),
     )
     .trailing(files_view::add_menu(add))

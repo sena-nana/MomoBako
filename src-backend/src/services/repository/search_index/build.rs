@@ -200,7 +200,7 @@ pub(super) fn reset(tx: &Connection, kinds: &AssetKinds) -> Result<(), rusqlite:
 /// 资源库现在是哪一版。说不准的是 `None`。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in super::super) struct Revisions {
-    /// 进度以外的内容。
+    /// 进度以外的内容，合集的名单和手动次序也算。
     pub(in super::super) content: Option<String>,
     /// 播放和阅读进度。
     pub(in super::super) progress: Option<String>,
@@ -223,8 +223,10 @@ pub(in super::super) fn revisions(
         }
         Ok(Some(format!("{built}-{}", counted(connection, key)?)))
     };
+    let placed = counted(connection, "placed")?;
+    let content = revision("asset_index_queue", "content")?;
     Ok(Revisions {
-        content: revision("asset_index_queue", "content")?,
+        content: content.map(|content| format!("{content}-{placed}")),
         progress: revision("asset_progress_queue", "progress")?,
     })
 }

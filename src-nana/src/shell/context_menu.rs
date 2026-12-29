@@ -46,6 +46,7 @@ use crate::theme_map::tiers::{self, Edge};
 
 use super::admin::AdminMessage;
 use super::archive_page::{ArchiveMessage, archive_message};
+use super::collections::{CollectionMessage, collection_message};
 use super::commands::{Command, key_text};
 use super::continue_list::{ContinueMessage, continue_message};
 use super::files::{BranchSource, FilesMessage};
@@ -69,6 +70,8 @@ pub(crate) struct MenuScrollSnapshot {
 const MENU_MIN_WIDTH: f32 = 180.0;
 /// 子菜单离分组那一行右缘的距离：`Xs` 档（默认 4）。
 const SUBMENU_GAP: SpacingStep = SpacingStep::Xs;
+/// 说明离行左边多远：行的内边距、图标和图标后的间距。
+const DETAIL_INSET: f32 = 28.0;
 /// 分组后面的箭头。
 const BRANCH_MARK: &str = "›";
 
@@ -135,6 +138,8 @@ pub(crate) enum MenuAction {
     Gap(GapMessage),
     /// 「继续」列表的标记。
     Continue(ContinueMessage),
+    /// 合集和文件夹的图标。
+    Collections(CollectionMessage),
 }
 
 impl MenuAction {
@@ -165,6 +170,7 @@ impl MenuAction {
             Self::OpenFolder(path) => ShellMessage::Sidebar(SidebarMessage::OpenFolder(path)),
             Self::Gap(message) => ShellMessage::Sidebar(SidebarMessage::Gap(message)),
             Self::Continue(message) => continue_message(message),
+            Self::Collections(message) => collection_message(message),
         }
     }
 }
@@ -173,6 +179,15 @@ impl PartialEq for MenuAction {
     fn eq(&self, other: &Self) -> bool {
         format!("{self:?}") == format!("{other:?}")
     }
+}
+
+/// 小字左边对着什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoteEdge {
+    /// 上一项的左边。
+    Row,
+    /// 上一项图标后面的文字。
+    Label,
 }
 
 /// 菜单里的一行。`children` 非空时是分组，点它在下面展开或收起子项，不做别的。
@@ -190,8 +205,10 @@ pub(crate) struct MenuEntry {
     pub confirm_label: Option<&'static str>,
     /// 已经点过一次、等第二次确认。
     pub pending: bool,
-    /// 不是菜单项，是写在禁用项后面的一行原因：弱色 12px，不能点、不能聚焦。
-    pub note: bool,
+    /// 不是菜单项，是写在上一项后面的一行小字：弱色 12px，不能点、不能聚焦。
+    pub note: Option<NoteEdge>,
+    /// 不是菜单项，是一条分隔线。
+    pub divider: bool,
     pub action: Option<MenuAction>,
     pub children: Vec<MenuEntry>,
 }
@@ -208,7 +225,8 @@ impl MenuEntry {
             danger: false,
             confirm_label: None,
             pending: false,
-            note: false,
+            note: None,
+            divider: false,
             action: None,
             children: Vec::new(),
         }
@@ -230,8 +248,23 @@ impl MenuEntry {
     /// 写在禁用项后面的一行原因。
     pub(crate) fn note(id: &str, text: &str) -> Self {
         Self {
-            note: true,
+            note: Some(NoteEdge::Row),
             ..Self::new(id, text, None)
+        }
+    }
+
+    /// 上一项的说明，和它的文字对齐。
+    pub(crate) fn detail(id: &str, text: &str) -> Self {
+        Self {
+            note: Some(NoteEdge::Label),
+            ..Self::new(id, text, None)
+        }
+    }
+
+    pub(crate) fn divider(id: &str) -> Self {
+        Self {
+            divider: true,
+            ..Self::new(id, "", None)
         }
     }
 
@@ -432,6 +465,9 @@ fn close_context_menus(model: &ShellViewModel) -> Vec<ShellMessage> {
     if model.continues.menu.is_some() {
         messages.push(continue_message(ContinueMessage::CloseMenu));
     }
+    if model.collections.menu.is_some() {
+        messages.push(collection_message(CollectionMessage::CloseMenu));
+    }
     messages
 }
 
@@ -460,7 +496,13 @@ fn open_menu_key(model: &ShellViewModel) -> Option<String> {
         .menu
         .as_ref()
         .map(|menu| format!("continue:{}@{:.0},{:.0}", menu.asset_id, menu.x, menu.y));
-    let open = [file, folder, continues]
+    let collection = model.collections.menu.as_ref().map(|menu| {
+        format!(
+            "collection:{}@{:.0},{:.0}",
+            menu.collection_id, menu.x, menu.y
+        )
+    });
+    let open = [file, folder, continues, collection]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
@@ -594,8 +636,9 @@ fn menu_width(entries: &[MenuEntry]) -> f32 {
     let widest = entries
         .iter()
         .map(|entry| {
-            if entry.note {
-                return 20.0 + text(&entry.label, 12.0);
+            if let Some(edge) = entry.note {
+                let icon = if edge == NoteEdge::Label { 22.0 } else { 0.0 };
+                return 20.0 + icon + text(&entry.label, 12.0);
             }
             let label = text(&entry.label, 13.0).max(
                 entry
@@ -656,8 +699,11 @@ impl FieldWrite<ActionMenuItem, bool> for KeepOpen {
 /// 才不被它裁掉、照样能点（见 [`submenu`]）。
 fn slot(view: Signal<MenuView>, row: MenuRow, chrome: MenuChrome) -> AnyView {
     let key = format!("{}-menu-{}", chrome.prefix, row.entry.id);
-    if row.entry.note {
-        return note(&row.entry, key);
+    if row.entry.divider {
+        return divider(key);
+    }
+    if let Some(edge) = row.entry.note {
+        return note(&row.entry, edge, key);
     }
     if !row.group() {
         return item(view, row.entry, false, chrome).key(key).into_any();
@@ -805,14 +851,28 @@ fn item(
         })
 }
 
-/// 禁用项后面写原因的一行：左边和菜单项的文字对齐（左右 `Lg` 档，默认 10px），弱色 12px。
-fn note(entry: &MenuEntry, key: String) -> AnyView {
+/// 两组菜单项中间的一条细线。
+fn divider(key: String) -> AnyView {
+    let line = Stack::row(0.0)
+        .width(LengthSpec::Fill)
+        .height(LengthSpec::Px(tiers::hairline_px()))
+        .surface(SemanticColorRole::BorderSoft)
+        .with_layout(|layout| tiers::margin(layout, &Edge::Y, SpacingStep::Xs));
+    widget(line).key(key).into_any()
+}
+
+/// 上一项后面的一行小字：左右留 `Lg` 档（默认 10px），弱色 12px。上一项的说明再往里让开图标，紧贴着它。
+fn note(entry: &MenuEntry, edge: NoteEdge, key: String) -> AnyView {
+    let detail = edge == NoteEdge::Label;
     let row = Stack::row(0.0)
         .align(AlignSpec::Center)
         .with_layout(|layout| {
-            layout.min_height = Some(LengthSpec::Px(24.0));
+            layout.min_height = Some(LengthSpec::Px(if detail { 20.0 } else { 24.0 }));
             layout.width = Some(LengthSpec::Fill);
             tiers::padding(layout, &Edge::X, SpacingStep::Lg);
+            if detail {
+                tiers::pad_edge_px(layout, Edge::Left, DETAIL_INSET);
+            }
         });
     widget(row)
         .children((widget(

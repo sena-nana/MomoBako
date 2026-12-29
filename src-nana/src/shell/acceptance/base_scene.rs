@@ -391,7 +391,7 @@ fn entry(path: &str, kind: &str, size_bytes: Option<i64>) -> FileBrowserEntry {
     }
 }
 
-fn tree_node(path: &str, children: Vec<FileTreeNode>) -> FileTreeNode {
+pub(super) fn tree_node(path: &str, children: Vec<FileTreeNode>) -> FileTreeNode {
     FileTreeNode {
         path: path.into(),
         label: path.rsplit('/').next().unwrap_or(path).into(),

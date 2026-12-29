@@ -112,8 +112,6 @@ pub(super) struct Wanted {
     /// `metadata` 里哪些说的是文件本身、是谁填的，文件内容变了要跟着换。别的都算用户的。
     pub(super) origins: Origins,
     pub(super) tags: Vec<String>,
-    /// 同一份内容另外还要放在哪几处：文件夹和名字。只有 Eagle 的「一件在几个文件夹里」用。
-    pub(super) companions: Vec<(String, String)>,
     /// 收进来就放进回收站，也不和库里的比。Eagle 里已经删掉的用。
     pub(super) trashed: bool,
     /// 收进来换掉库里的这一件：旧的进回收站，新的接着用它的位置和编号。盯着的文件又长大了时用。
@@ -130,7 +128,6 @@ impl Wanted {
             metadata: BTreeMap::new(),
             origins: Origins::new(),
             tags: Vec::new(),
-            companions: Vec::new(),
             trashed: false,
             instead_of: None,
         }

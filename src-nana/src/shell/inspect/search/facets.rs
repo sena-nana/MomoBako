@@ -36,6 +36,8 @@ pub(crate) struct FilterScope {
     pub repo_id: Option<String>,
     /// 仓库里的文件夹，根目录是空串。
     pub path: String,
+    /// 只看这个合集里的。这时不限文件夹。
+    pub collection: Option<String>,
 }
 
 /// 一次统计问的是什么，相等就不用再问。
@@ -134,8 +136,20 @@ impl FacetState {
 
     /// 只改条件算在哪个文件夹上，眼前的文件夹不变。
     pub(super) fn narrow(&mut self, path: String) {
-        let repo_id = self.scope.repo_id.clone();
-        self.enter(FilterScope { repo_id, path });
+        self.enter(FilterScope {
+            repo_id: self.scope.repo_id.clone(),
+            path,
+            collection: None,
+        });
+    }
+
+    /// 只看一个合集里的，眼前的文件夹不变。
+    pub(super) fn narrow_to_collection(&mut self, collection_id: String) {
+        self.enter(FilterScope {
+            repo_id: self.seen.repo_id.clone(),
+            path: String::new(),
+            collection: Some(collection_id),
+        });
     }
 
     /// 条件不留了，范围也回到眼前的文件夹。
@@ -176,6 +190,7 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
         let mut covers = crate::shell::media_page::pictures(model);
         covers.extend(crate::shell::beside::covers(model));
         covers.extend(crate::shell::operations::covers(model));
+        covers.extend(crate::shell::files_view::place_heading::covers(model));
         covers.extend(model.gather.covers());
         covers
     };
@@ -205,7 +220,10 @@ fn follow_folder(model: &mut ShellViewModel) {
         repo_id: model.workspace.active_repo_id.clone(),
         // 压缩包里不能按条件找，范围还是包所在的文件夹。
         path: folder_of(&normalize_path(&model.files.current_path)),
+        collection: None,
     };
+    // 正看着一个合集：后面的文件夹换了（先点的目录这时才读回来）不算去别处。
+    let in_collection = super::super::super::collections::shown(model).is_some();
     let state = &mut model.inspect.search_ui.filter;
     if state.seen == current {
         return;
@@ -213,7 +231,7 @@ fn follow_folder(model: &mut ShellViewModel) {
     let same_repo = state.seen.repo_id == current.repo_id;
     let for_hit = state.hit_folder.take().as_deref() == Some(current.path.as_str());
     state.seen = current.clone();
-    if same_repo && for_hit {
+    if same_repo && (for_hit || in_collection) {
         // 结果里打开的素材在别的文件夹里，条件和它的范围都不动。
         return;
     }
@@ -265,6 +283,7 @@ fn ask(model: &mut ShellViewModel) {
     let scope = |condition: Condition| EntryScope {
         repo_id: repo_id.clone(),
         condition,
+        collection_id: state.scope.collection.clone(),
     };
     let query = FacetQuery {
         // 顺序和条数不影响统计，只取条件。

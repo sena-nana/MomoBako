@@ -434,13 +434,18 @@ fn with_first_page(
     interaction: &RepositoryInteractionService,
     repo_id: &str,
     list: EntryList,
+    collection: Option<String>,
 ) -> VirtualQuery {
-    let mut found = VirtualQuery::of(list);
+    let mut found = VirtualQuery {
+        collection,
+        ..VirtualQuery::of(list)
+    };
     let asked = found.first_page(FIRST_PAGE);
     if asked.is_empty() {
         return found;
     }
-    match super::files::load_content(interaction, repo_id, &found.folder, asked.clone()) {
+    let (folder, collection) = (&found.folder, found.collection.as_deref());
+    match super::files::load_content(interaction, repo_id, folder, collection, asked.clone()) {
         Ok(page) => found.fill(&asked, page.rows),
         Err(error) => eprintln!("Nana 读取查询结果开头的内容失败：{error}"),
     }
@@ -474,9 +479,14 @@ fn dispatch_smart_query(
             move || {
                 let result = query(&interaction, repo_id.clone()).map(|found| SmartFolderResult {
                     name: found.name,
-                    query: found.query,
                     unread: found.unread,
-                    found: with_first_page(&interaction, &repo_id, found.list),
+                    found: with_first_page(
+                        &interaction,
+                        &repo_id,
+                        found.list,
+                        found.query.collection_id.clone(),
+                    ),
+                    query: found.query,
                 });
                 sidebar_message(SidebarMessage::SidebarSmartFolderQueried {
                     repo_id,
@@ -579,7 +589,7 @@ fn browse_request(
         special_location: if trash { Some("trash".into()) } else { None },
         offset: Some(0),
         limit: Some(limit),
-        sort: shell.browse_sort(),
+        sort: shell.browse_sort(path, trash),
     }
 }
 

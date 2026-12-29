@@ -13,6 +13,9 @@ pub struct EntryScope {
     /// 筛选条件。最外层写 `asset.folder within` 就是只看那个文件夹。
     #[serde(default, rename = "where")]
     pub condition: Condition,
+    /// 只看这个合集里的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]

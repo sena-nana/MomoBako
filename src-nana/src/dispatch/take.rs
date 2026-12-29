@@ -220,7 +220,9 @@ fn run(
                     &mut request,
                     || task.cancelled(),
                     |asset_ids| {
-                        let page = load_content(&interaction, &repo_id, &online.folder, asset_ids);
+                        let (folder, collection) = (&online.folder, online.collection.as_deref());
+                        let page =
+                            load_content(&interaction, &repo_id, folder, collection, asset_ids);
                         page.map(|page| page.rows)
                     },
                 );

@@ -148,6 +148,7 @@ pub(super) fn check(library: &Library) {
     let scope = || EntryScope {
         repo_id: repo_id.clone(),
         condition: Condition::field("asset.kind", "is", vec!["video"]),
+        ..EntryScope::default()
     };
     let view = &declared["views"][0];
     let found = query

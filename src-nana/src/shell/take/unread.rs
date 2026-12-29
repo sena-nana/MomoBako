@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::super::ShellViewModel;
+use super::super::collections;
 use super::super::entry_actions::SourceContext;
 use super::super::files::{FileContext, FileRow};
 use super::export_view::chosen_format;
@@ -25,6 +26,7 @@ const RETRIES: usize = 2;
 #[derive(Clone, Debug)]
 pub(crate) struct OnlineLookup {
     pub(crate) folder: String,
+    pub(crate) collection: Option<String>,
     asset_ids: HashSet<String>,
     plugins: Vec<PluginManifest>,
     context: SourceContext,
@@ -33,8 +35,17 @@ pub(crate) struct OnlineLookup {
 /// 插件清单不能比，同一份请求里也不会不一样。
 impl PartialEq for OnlineLookup {
     fn eq(&self, other: &Self) -> bool {
-        (&self.folder, &self.asset_ids, &self.context)
-            == (&other.folder, &other.asset_ids, &other.context)
+        (
+            &self.folder,
+            &self.collection,
+            &self.asset_ids,
+            &self.context,
+        ) == (
+            &other.folder,
+            &other.collection,
+            &other.asset_ids,
+            &other.context,
+        )
     }
 }
 
@@ -47,6 +58,7 @@ impl OnlineLookup {
             .collect::<HashSet<_>>();
         (!asset_ids.is_empty()).then(|| Self {
             folder: model.files.found_folder().to_string(),
+            collection: collections::shown(model).map(str::to_string),
             asset_ids,
             plugins: model.admin.plugins.clone(),
             context: SourceContext::of(model),

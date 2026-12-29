@@ -70,6 +70,7 @@ pub(super) fn read_list(
         .load_entries(EntryPageRequest {
             repo_id: repo_id.to_string(),
             folder: list.folder.clone(),
+            collection_id: None,
             asset_ids: list.rows.iter().map(|row| row.asset_id.clone()).collect(),
         })
         .expect("page");

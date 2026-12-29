@@ -12,9 +12,10 @@ use super::super::super::ShellViewModel;
 use super::super::super::files::{
     BatchMessage, FileContext, FileRow, FilesMessage, FilesState, Folded, fold,
 };
-use super::super::batch::{BatchSignals, batch_panel};
+use super::super::batch::{BatchSignals, batch_panel, batch_words};
 use super::super::bind::DraftField;
 use super::super::cards::{GroupFace, preview_box, view_key};
+use super::super::in_collections::HeldSignals;
 use super::super::lookup::{LookupSignals, lookup_panel};
 use super::super::{file_message, style};
 use super::actions::{ActionSignals, action_list, preparing_line, take_list};
@@ -158,6 +159,7 @@ pub(super) fn group_card(
     preview: Signal<PreviewLook>,
     members: Signal<Vec<Member>>,
     batch: BatchSignals,
+    held: HeldSignals,
     lookup: LookupSignals,
     actions: ActionSignals,
     title: TitleSignals,
@@ -203,10 +205,11 @@ pub(super) fn group_card(
             cover,
             head,
             list,
-            batch_panel(batch),
+            batch_words(batch, held),
             take_list(actions),
             preparing_line(actions),
             action_list(actions),
+            batch_panel(batch),
             lookup_panel(lookup),
         ],
         "file-detail-card",

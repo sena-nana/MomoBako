@@ -7,7 +7,7 @@ pub(super) const REPO_TRASH_DIR: &str = "trash";
 pub(super) const REPO_TRASH_MANIFEST_FILE_NAME: &str = "trash.json";
 pub(super) const REPO_METADATA_FILE_NAME: &str = "repository.json";
 pub(super) const REPO_DB_FILE_NAME: &str = "metadata.db";
-pub(super) const REPO_SCHEMA_VERSION: i64 = 6;
+pub(super) const REPO_SCHEMA_VERSION: i64 = 7;
 pub(super) const THUMBNAIL_SIZE: u32 = 256;
 pub(super) const MAX_REMOTE_THUMBNAIL_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -152,6 +152,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_folder_ids_present
 ON folder_ids(repo_id, path) WHERE missing_since IS NULL;
 CREATE INDEX IF NOT EXISTS idx_folder_ids_path ON folder_ids(repo_id, path);
 
+-- 在程序里删掉、又从回收站清掉了的文件夹：folder_ids 里那一行还在（从它里面删掉的东西要知道放回哪），
+-- 但是同名的新文件夹不再认回它。
+CREATE TABLE IF NOT EXISTS purged_folders (
+  folder_id TEXT PRIMARY KEY
+);
+
+-- 从 Eagle 资源库收进来的素材在那边的编号，再导一次时认得出是同一件。
+CREATE TABLE IF NOT EXISTS eagle_items (
+  asset_id TEXT PRIMARY KEY,
+  eagle_item_id TEXT NOT NULL
+);
+
 -- 「收进这个文件夹就加这些标签」，folder_id 为空的是资源库最外层。
 CREATE TABLE IF NOT EXISTS folder_tag_rules (
   repo_id TEXT NOT NULL,
@@ -159,6 +171,109 @@ CREATE TABLE IF NOT EXISTS folder_tag_rules (
   tags_json TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   PRIMARY KEY(repo_id, folder_id)
+);
+
+-- 合集：一组素材的名单，不动文件。删一个连里面的合集和名单一起删，由 `collections` 模块自己删，不靠外键。
+CREATE TABLE IF NOT EXISTS collections (
+  collection_id TEXT PRIMARY KEY,
+  repo_id TEXT NOT NULL,
+  parent_id TEXT,
+  name TEXT NOT NULL,
+  icon TEXT,
+  color TEXT,
+  note TEXT,
+  manual_order INTEGER NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_collections_parent ON collections(repo_id, parent_id, sort_order);
+
+-- 素材在合集里（既是名单也是次序），或在文件夹里手动排的次序（只是次序，在不在看磁盘）。
+-- container_id 是合集编号或文件夹编号，最外层是空的；rank 按字节排，没有排过的是空的。
+CREATE TABLE IF NOT EXISTS placements (
+  repo_id TEXT NOT NULL,
+  container_kind TEXT NOT NULL,
+  container_id TEXT NOT NULL,
+  asset_id TEXT NOT NULL,
+  rank TEXT,
+  added_at TEXT NOT NULL,
+  PRIMARY KEY(repo_id, container_kind, container_id, asset_id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_placements_rank
+ON placements(repo_id, container_kind, container_id, rank);
+CREATE INDEX IF NOT EXISTS idx_placements_asset ON placements(repo_id, asset_id);
+
+-- 文件夹的说明、图标、颜色。source_* 是来源给的，同步只换它们；没有前缀的是用户写的，空着就用来源的，
+-- 空文本是用户清掉了。folder_id 为空的是最外层。
+CREATE TABLE IF NOT EXISTS folder_info (
+  repo_id TEXT NOT NULL,
+  folder_id TEXT NOT NULL,
+  note TEXT,
+  icon TEXT,
+  color TEXT,
+  manual_order INTEGER NOT NULL DEFAULT 0,
+  source_note TEXT,
+  source_icon TEXT,
+  source_color TEXT,
+  -- 来源自己给这个文件夹的编号，来源里改了名、挪了位置靠它认。
+  source_folder_id TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(repo_id, folder_id)
+);
+
+-- 标签自己的东西：写法、颜色，合并以后旧名字指向哪个。
+CREATE TABLE IF NOT EXISTS tag_info (
+  repo_id TEXT NOT NULL,
+  normalized TEXT NOT NULL,
+  name TEXT NOT NULL,
+  color TEXT,
+  merged_into TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(repo_id, normalized)
+);
+
+-- 标签组的颜色。不放进 tag_groups：挂载的资源库同步时那张表整份重写。
+CREATE TABLE IF NOT EXISTS tag_group_colors (
+  repo_id TEXT NOT NULL,
+  group_id TEXT NOT NULL,
+  color TEXT NOT NULL,
+  PRIMARY KEY(repo_id, group_id)
+);
+
+-- 没做完的标签改名、合并、删除。into_name 空着的是删除。
+CREATE TABLE IF NOT EXISTS tag_changes (
+  change_id TEXT PRIMARY KEY,
+  repo_id TEXT NOT NULL,
+  operation_id TEXT NOT NULL,
+  from_json TEXT NOT NULL,
+  into_name TEXT,
+  failures_json TEXT NOT NULL DEFAULT '[]',
+  updated_at TEXT NOT NULL
+);
+
+-- 用户说过不是重复的，两两一对，asset_a 小于 asset_b。kind 是 same 或 similar，内容变了就不算数。
+CREATE TABLE IF NOT EXISTS duplicate_dismissed (
+  repo_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  asset_a TEXT NOT NULL,
+  asset_b TEXT NOT NULL,
+  content_key TEXT NOT NULL,
+  PRIMARY KEY(repo_id, kind, asset_a, asset_b)
+) WITHOUT ROWID;
+
+-- 程序自己算出来的东西，可以整个扔掉重算；content_key 对不上文件的就是旧的。
+CREATE TABLE IF NOT EXISTS analysis (
+  repo_id TEXT NOT NULL,
+  asset_id TEXT NOT NULL,
+  analyzer_id TEXT NOT NULL,
+  model_version TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  content_key TEXT NOT NULL,
+  PRIMARY KEY(repo_id, asset_id, analyzer_id, kind)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_assets_repo_path ON assets(repo_id, path);
