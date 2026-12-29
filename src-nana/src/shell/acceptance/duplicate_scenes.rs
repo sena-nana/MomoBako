@@ -30,7 +30,7 @@ pub(super) const SCENES: &[Scene] = &[
     ("duplicates-near-unfinished", unfinished_scene),
     ("duplicates-near-managed", || {
         near_page(SimilarPictures {
-            managed_by: Some("Eagle Library Source".into()),
+            managed_by: Some("Eagle 资源库".into()),
             ..near_board()
         })
     }),
@@ -284,7 +284,7 @@ pub(in crate::shell) fn board(more: usize) -> SameFiles {
 
 fn managed() -> SameFiles {
     SameFiles {
-        managed_by: Some("Eagle Library Source".into()),
+        managed_by: Some("Eagle 资源库".into()),
         ..board(0)
     }
 }

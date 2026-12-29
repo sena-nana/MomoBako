@@ -96,7 +96,10 @@ fn a_managed_library_is_only_looked_at() {
     let mut list = listed(board(0).groups);
     list.files.managed_by = Some("某个来源".into());
     let about = same_about(&list, &list.together(&Default::default()));
-    assert_eq!(about, "这个库的文件由 某个来源 管，只能看，不能在这里并。");
+    assert_eq!(
+        about,
+        "这个库的文件由「某个来源」管，只能看，不能在这里并。"
+    );
     let group = &list.files.groups[0];
     let (words, copies) = group_words(group, &group.kept, true);
     assert!(words.fate.is_empty() && words.torn.is_empty());

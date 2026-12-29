@@ -1,6 +1,6 @@
 {
   "pluginId": "momobako.source.eagle-library",
-  "name": "Eagle Library Source",
+  "name": "Eagle 资源库",
   "version": "0.1.0",
   "type": {
     "layer": "source",

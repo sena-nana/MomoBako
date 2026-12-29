@@ -41,7 +41,7 @@ impl RepositoryState {
         let repo = self.load_repository_record(&request.repo_id)?;
         if let Some(source) = managed_by(&repo) {
             return Err(format!(
-                "这个资源库的文件由 {source} 管，进了它的回收站就撤不回来，不能在这里并"
+                "这个资源库的文件由「{source}」管，进了它的回收站就撤不回来，不能在这里并"
             ));
         }
         let mut response = DuplicateMergeResponse {

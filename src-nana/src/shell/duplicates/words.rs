@@ -77,7 +77,7 @@ pub(super) fn apart_groups(together: &Together) -> String {
 }
 
 fn look_only(name: &str) -> String {
-    format!("这个库的文件由 {name} 管，只能看，不能在这里并。")
+    format!("这个库的文件由「{name}」管，只能看，不能在这里并。")
 }
 
 /// 去看着像的那一页的词。

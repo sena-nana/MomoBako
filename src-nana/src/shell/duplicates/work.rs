@@ -40,7 +40,7 @@ fn ready(model: &mut ShellViewModel) -> Option<String> {
 /// 来源自己管文件的库不能并。界面上没有按钮，这里再挡一次。
 fn managed(source: Option<&String>) -> bool {
     if let Some(name) = source {
-        eprintln!("Nana 这个库的文件由 {name} 管，不能在这里并");
+        eprintln!("Nana 这个库的文件由「{name}」管，不能在这里并");
     }
     source.is_some()
 }
