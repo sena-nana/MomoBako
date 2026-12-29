@@ -82,6 +82,7 @@ pub(in crate::dispatch) fn load_content(
     let request = EntryPageRequest {
         repo_id: repo_id.to_string(),
         folder: folder.to_string(),
+        collection_id: None,
         asset_ids,
     };
     interaction.load_entries(request).map(|page| ContentPage {

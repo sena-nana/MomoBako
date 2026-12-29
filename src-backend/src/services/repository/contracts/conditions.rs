@@ -126,6 +126,9 @@ pub struct EntryQuery {
     pub sort: Vec<SearchSort>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// 只看这个合集里的，不按文件夹看。智能文件夹里不能写。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_id: Option<String>,
 }
 
 impl Default for EntryQuery {
@@ -143,10 +146,14 @@ impl EntryQuery {
             condition,
             sort: Vec::new(),
             limit: None,
+            collection_id: None,
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.condition.is_empty() && self.sort.is_empty() && self.limit.is_none()
+        self.condition.is_empty()
+            && self.sort.is_empty()
+            && self.limit.is_none()
+            && self.collection_id.is_none()
     }
 }
