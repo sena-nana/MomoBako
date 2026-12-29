@@ -5,12 +5,15 @@
 
 use super::asset_group::{list_groups, GroupSeed};
 use super::browser::DirectorySorts;
+use super::collections::Container;
 use super::grouping::fill_entries;
 use super::progress::is_progress_key;
 use super::search_index::{Revisions, Scanned};
 use super::thumbnail_size::thumbnail_size;
 use super::*;
 
+#[cfg(test)]
+mod collection_tests;
 mod row;
 #[cfg(test)]
 mod tests;
@@ -71,10 +74,38 @@ fn read_list(
     query: &EntryQuery,
     seed: Option<u64>,
 ) -> Result<EntryList, String> {
-    let whole = WholeFolders::load(connection, &repo.library, kinds).map_err(db_error)?;
-    let listed = listed(connection, repo, kinds, &whole, &query.condition).map_err(db_error)?;
+    let mut whole = WholeFolders::load(connection, &repo.library, kinds).map_err(db_error)?;
+    let only = members_of(connection, repo, query.collection_id.as_deref(), &mut whole)?;
+    let folder = scope_folder(&query.condition);
+    let listed = listed(
+        connection,
+        repo,
+        kinds,
+        &whole,
+        &query.condition,
+        only.as_ref(),
+    )
+    .map_err(db_error)?;
     let mut rows = listed.rows;
-    let sorts = DirectorySorts::load_for(connection, &repo.library, &query.sort, &rows, seed)?;
+    // 手动次序是哪个地方的：合集的，或者条件限在的那个文件夹的。
+    let folder_id = match only.is_none() && within_folder(&query.condition) {
+        true => {
+            folder_info::known_folder_id(connection, &repo.library, &folder).map_err(db_error)?
+        }
+        false => None,
+    };
+    let container = match &query.collection_id {
+        Some(id) => Some(Container::collection(id)),
+        None => folder_id.as_deref().map(Container::folder),
+    };
+    let sorts = DirectorySorts::load_for(
+        connection,
+        &repo.library,
+        &query.sort,
+        &rows,
+        seed,
+        container.as_ref(),
+    )?;
     let order = sorts.order(&rows);
 
     let members = order
@@ -106,7 +137,7 @@ fn read_list(
         revision: revisions.content,
         progress_revision: revisions.progress.filter(|_| follows),
         seed: sorts.seed(),
-        folder: scope_folder(&query.condition),
+        folder,
         groups: grouped.groups,
         ..EntryList::default()
     };
@@ -148,6 +179,22 @@ fn read_list(
     Ok(list)
 }
 
+/// 合集里的素材编号，不是看合集时没有。它们里面藏在整件文件夹里的也要单独列。
+fn members_of(
+    connection: &Connection,
+    repo: &RepositoryRecord,
+    collection_id: Option<&str>,
+    whole: &mut WholeFolders,
+) -> Result<Option<HashSet<String>>, String> {
+    let Some(collection_id) = collection_id else {
+        return Ok(None);
+    };
+    let members = collections::members(connection, &repo.library, collection_id)?;
+    let (ids, paths): (HashSet<_>, Vec<_>) = members.into_iter().unzip();
+    whole.set_apart(paths);
+    Ok(Some(ids))
+}
+
 /// 条件里有没有用到播放和阅读进度。全文搜索不算：没有人拿它找进度。
 fn follows_progress(condition: &Condition) -> bool {
     let mut follows = false;
@@ -172,22 +219,30 @@ fn revisions(connection: &Connection, repo: &RepositoryRecord, kinds: &AssetKind
     })
 }
 
-/// 命中的行，按路径排好。先用索引，用不了或者出错时整库逐条看。
+/// 命中的行，按路径排好。`members` 是合集里的素材，别的都算没命中。先用索引，用不了或者出错时整库逐条看。
 fn listed(
     connection: &Connection,
     repo: &RepositoryRecord,
     kinds: &Arc<AssetKinds>,
     whole: &WholeFolders,
     condition: &Condition,
+    members: Option<&HashSet<String>>,
 ) -> Result<Listed, rusqlite::Error> {
     let indexed = || -> Result<Option<Listed>, rusqlite::Error> {
-        let Some(narrowed) =
-            search_index::narrow_list(connection, repo, kinds, condition, whole.lead_ids())?
+        let Some(narrowed) = search_index::narrow_list(
+            connection,
+            repo,
+            kinds,
+            condition,
+            members,
+            whole.lead_ids(),
+        )?
         else {
             return Ok(None);
         };
         let only = Some(narrowed.doubtful.as_slice());
-        let (single, mut others) = judged(connection, repo, kinds, whole, condition, only)?;
+        let (single, mut others) =
+            judged(connection, repo, kinds, whole, condition, members, only)?;
         let scope = scope_folder(condition);
         let mut merged = Merged::new(single);
         search_index::scan_rows(connection, kinds, &narrowed, |scanned| match scanned {
@@ -203,19 +258,20 @@ fn listed(
         Ok(None) => {}
         Err(error) => search_index::log_failure("listFailed", &repo.library, &error),
     }
-    let (single, others) = judged(connection, repo, kinds, whole, condition, None)?;
+    let (single, others) = judged(connection, repo, kinds, whole, condition, members, None)?;
     let rows = Merged::new(single).finish();
     Ok(Listed { rows, others })
 }
 
 /// 读出这些素材（`None` 是整个库）逐条判断。返回命中的行，和没命中但有组的。
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn judged(
     connection: &Connection,
     repo: &RepositoryRecord,
     kinds: &Arc<AssetKinds>,
     whole: &WholeFolders,
     condition: &Condition,
+    members: Option<&HashSet<String>>,
     only: Option<&[String]>,
 ) -> Result<(Vec<ListRow>, Vec<(String, GroupSeed)>), rusqlite::Error> {
     if only.is_some_and(<[String]>::is_empty) {
@@ -227,7 +283,8 @@ fn judged(
     let mut rows = Vec::new();
     let mut others = Vec::new();
     for item in &candidates.items {
-        if candidates.verdict(condition, item) == Verdict::Yes {
+        let listed = members.is_none_or(|members| members.contains(&item.asset.asset_id));
+        if listed && candidates.verdict(condition, item) == Verdict::Yes {
             rows.push(ListRow::of(&candidates.subject(item), kinds));
             continue;
         }
@@ -318,7 +375,10 @@ pub(super) fn load_entries(
     catch_up(&connection, &repo, &kinds);
     // 版本要在内容以前读：中途又改了的话版本是旧的，下一次还会发现。
     let revisions = revisions(&connection, &repo, &kinds);
-    let whole = WholeFolders::load(&connection, repo_id, &kinds).map_err(db_error)?;
+    let mut whole = WholeFolders::load(&connection, repo_id, &kinds).map_err(db_error)?;
+    if let Some(collection_id) = &request.collection_id {
+        members_of(&connection, &repo, Some(collection_id), &mut whole)?;
+    }
     let mut entries = Vec::with_capacity(request.asset_ids.len());
     for ids in request.asset_ids.chunks(PAGE_BATCH) {
         let mut found = load_scope_assets(&connection, repo_id, &whole, &folder, Some(ids))

@@ -208,6 +208,15 @@ pub struct SearchSort {
     pub direction: String,
 }
 
+impl SearchSort {
+    pub fn ascending(field: &str) -> Self {
+        Self {
+            field: field.to_string(),
+            direction: "asc".to_string(),
+        }
+    }
+}
+
 /// 搜索一个或全部资源库。没有写任何条件、排序和条数时不搜，返回空的。
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]

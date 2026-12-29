@@ -28,10 +28,6 @@ impl Renames {
         Self(pointers.map(|(old, new)| (old, Some(new))).collect())
     }
 
-    pub(in super::super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     /// 这个旧名字现在叫什么；不是旧名字的是空的。
     pub(in super::super) fn points_at(&self, tag: &str) -> Option<String> {
         self.get(tag).cloned().flatten()

@@ -170,6 +170,15 @@ pub(in super::super) fn scope_folder(condition: &Condition) -> String {
     }
 }
 
+/// 最外层的条件里有没有说在哪个文件夹里，最外层的文件夹也算说了。
+pub(in super::super) fn within_folder(condition: &Condition) -> bool {
+    match condition {
+        Condition::All(items) => items.all.iter().any(within_folder),
+        Condition::Field(leaf) => leaf.field.trim() == "asset.folder" && leaf.op == "within",
+        _ => false,
+    }
+}
+
 impl From<AssetSummary> for FileBrowserEntry {
     /// 素材换成文件条目。元数据、类型、别名和成组信息由调用方补上。
     fn from(asset: AssetSummary) -> Self {

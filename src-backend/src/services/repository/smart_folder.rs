@@ -22,6 +22,7 @@ pub(super) fn create_smart_folder(
     let mut connection = state.open_repository_connection(&repo)?;
     let tx = connection.transaction().map_err(db_error)?;
     let name = validate_smart_folder_name(&request.name)?;
+    refuse_collection(&request.query)?;
     validate_smart_folder_parent(&tx, &repo.library, request.parent_id.as_deref(), None)
         .map_err(db_error)?;
     let smart_folder_id = request
@@ -79,6 +80,7 @@ pub(super) fn update_smart_folder(
     let tx = connection.transaction().map_err(db_error)?;
     let smart_folder_id = validate_smart_folder_id(&request.smart_folder_id)?;
     let name = validate_smart_folder_name(&request.name)?;
+    refuse_collection(&request.query)?;
     let existing = load_smart_folder(&tx, &repo.library, &smart_folder_id)
         .map_err(db_error)?
         .ok_or_else(|| format!("smart folder not found: {smart_folder_id}"))?;
@@ -193,14 +195,12 @@ fn smart_folder_query(
     Ok((smart_folder, query))
 }
 
-fn open_repository(
-    state: &RepositoryState,
-    repo_id: &str,
-) -> Result<(RepositoryRecord, Connection), String> {
-    state.ensure_initialized()?;
-    let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(&repo)?;
-    Ok((repo, connection))
+/// 智能文件夹不能只看一个合集，合集也没有「满足条件」这回事。
+fn refuse_collection(query: &EntryQuery) -> Result<(), String> {
+    match query.collection_id {
+        Some(_) => Err("智能文件夹里不能写合集".to_string()),
+        None => Ok(()),
+    }
 }
 
 /// 列出智能文件夹的结果，只有编号、次序和排版要的几项。

@@ -88,12 +88,15 @@ pub(in super::super) struct Narrowed {
 /// 把条件分成「一定命中」和「要逐条看」两份。`aside` 是索引里的内容和对外的不一样、总要逐条看的素材。
 /// `None` 是索引用不了，或者大半都拿不准，不如整库看。要和后面的读取在同一个读事务里。
 ///
+/// `members` 有时只有这些素材可能命中（看合集），别的都算没命中。
+///
 /// 算法：条件都认得出时，可能「是」又不可能「不是」的就一定命中（见 [`Sides`]），不用读它的元数据。
 pub(in super::super) fn narrow_list<'a>(
     connection: &Connection,
     repo: &RepositoryRecord,
     kinds: &AssetKinds,
     condition: &Condition,
+    members: Option<&HashSet<String>>,
     aside: impl Iterator<Item = &'a String>,
 ) -> Result<Option<Narrowed>, rusqlite::Error> {
     if !build::is_ready(connection, kinds)? {
@@ -111,7 +114,18 @@ pub(in super::super) fn narrow_list<'a>(
         Reach::All => live.clone(),
         Reach::Docs(docs) => docs.intersect(live),
     };
-    let yes = within(sides.yes);
+    let mut doc_of =
+        connection.prepare_cached("SELECT doc FROM asset_index WHERE asset_id = ?1")?;
+    let mut yes = within(sides.yes);
+    if let Some(members) = members {
+        let mut docs = DocSet::default();
+        for asset_id in members {
+            if let Some(doc) = doc_of.query_row([asset_id], |row| row.get(0)).optional()? {
+                docs.insert(doc);
+            }
+        }
+        yes = yes.intersect(&docs);
+    }
     // 有认不出的条件时，不可能「不是」的也可能是「说不准」，一个都断定不了。
     let no = if unread_conditions(condition).is_empty() {
         within(sides.no)
@@ -126,8 +140,6 @@ pub(in super::super) fn narrow_list<'a>(
         .prepare_cached(PENDING_SQL)?
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<HashSet<_>, _>>()?;
-    let mut doc_of =
-        connection.prepare_cached("SELECT doc FROM asset_index WHERE asset_id = ?1")?;
     for asset_id in aside {
         if let Some(doc) = doc_of.query_row([asset_id], |row| row.get(0)).optional()? {
             apart.insert(doc);

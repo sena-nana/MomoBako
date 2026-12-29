@@ -4,6 +4,7 @@ use super::*;
 use crate::services::mutsuki_host::PluginUiCancellation;
 use crate::services::plugin_error::PluginCallError;
 
+mod collections;
 mod files;
 mod ownership;
 mod registry;

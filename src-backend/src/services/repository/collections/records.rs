@@ -61,13 +61,13 @@ pub(in super::super) static PLACEMENT_ORDER: RecordKind = RecordKind {
 
 /// 排次序的是哪种地方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ContainerKind {
+pub(in super::super) enum ContainerKind {
     Collection,
     Folder,
 }
 
 impl ContainerKind {
-    pub(super) fn as_str(self) -> &'static str {
+    pub(in super::super) fn as_str(self) -> &'static str {
         match self {
             Self::Collection => "collection",
             Self::Folder => "folder",
@@ -77,12 +77,32 @@ impl ContainerKind {
 
 /// 一个合集，或者一个文件夹（最外层的编号是空的）。
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Container<'i> {
-    pub(super) kind: ContainerKind,
-    pub(super) id: &'i str,
+pub(in super::super) struct Container<'i> {
+    pub(in super::super) kind: ContainerKind,
+    pub(in super::super) id: &'i str,
 }
 
 impl<'i> Container<'i> {
+    pub(in super::super) fn collection(id: &'i str) -> Self {
+        let kind = ContainerKind::Collection;
+        Self { kind, id }
+    }
+
+    pub(in super::super) fn folder(id: &'i str) -> Self {
+        let kind = ContainerKind::Folder;
+        Self { kind, id }
+    }
+
+    /// 在操作记录里的编号，整批次序用。
+    pub(super) fn path(&self) -> String {
+        format!("{}/{}", self.kind.as_str(), self.id)
+    }
+
+    /// 一件素材在这里的那一行，在操作记录里的编号。
+    pub(super) fn placement(&self, asset_id: &str) -> String {
+        format!("{}/{asset_id}", self.path())
+    }
+
     fn parse(text: &'i str) -> Result<Self, String> {
         let (kind, id) = text.split_once('/').unwrap_or((text, ""));
         let kind = match kind {
@@ -117,7 +137,7 @@ fn row_of<const N: usize>(columns: [(&str, Value); N]) -> Row {
         .collect()
 }
 
-fn exists(
+pub(super) fn exists(
     connection: &Connection,
     sql: &str,
     values: &[&dyn rusqlite::ToSql],
@@ -347,7 +367,7 @@ fn read_order(
         .map_err(db_error)
 }
 
-/// 只写变了的几件。合集里的去掉次序还在名单里；文件夹里的一行只是次序，没有次序就没有这一行。
+/// 只写变了的几件。
 fn write_order(
     library: &LibraryKey,
     tx: &Transaction<'_>,
@@ -362,27 +382,54 @@ fn write_order(
         .chain(after.keys().filter(|id| !before.contains_key(*id)));
     for asset_id in ids {
         let rank = after.get(asset_id);
-        if before.get(asset_id) == rank {
-            continue;
+        if before.get(asset_id) != rank {
+            set_rank(
+                library,
+                tx,
+                container,
+                asset_id,
+                rank.and_then(Value::as_str),
+            )?;
         }
-        let current = read_placement(library, tx, container, asset_id)?;
-        let next = match (current, rank) {
-            (Some(mut row), Some(rank)) => {
-                row.insert("rank".to_string(), rank.clone());
-                Some(row)
-            }
-            (Some(mut row), None) if container.kind == ContainerKind::Collection => {
-                row.remove("rank");
-                Some(row)
-            }
-            (None, Some(rank)) if container.kind == ContainerKind::Folder => {
-                Some(row_of([("rank", rank.clone())]))
-            }
-            // 已经不在合集里了，不因为补次序又放回去。
-            (None, Some(_)) => continue,
-            (_, None) => None,
-        };
-        write_placement(library, tx, container, asset_id, next.as_ref())?;
     }
     Ok(())
+}
+
+/// 给一件素材次序，或者去掉次序。合集里没有这一件时不放进去：补次序不是放进合集。
+pub(super) fn set_rank(
+    library: &LibraryKey,
+    tx: &Transaction<'_>,
+    container: &Container<'_>,
+    asset_id: &str,
+    rank: Option<&str>,
+) -> Result<(), String> {
+    let key = params![
+        library,
+        container.kind.as_str(),
+        container.id,
+        asset_id,
+        rank,
+        now_rfc3339()
+    ];
+    let sql = match (container.kind, rank) {
+        (ContainerKind::Collection, _) => {
+            "UPDATE placements SET rank = ?5 WHERE repo_id = ?1 AND container_kind = ?2
+               AND container_id = ?3 AND asset_id = ?4 AND ?6 IS NOT NULL"
+        }
+        (ContainerKind::Folder, Some(_)) => {
+            "INSERT INTO placements (repo_id, container_kind, container_id, asset_id, rank, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(repo_id, container_kind, container_id, asset_id)
+             DO UPDATE SET rank = excluded.rank"
+        }
+        // 文件夹里的一行只是次序，没有次序就没有这一行。
+        (ContainerKind::Folder, None) => {
+            "DELETE FROM placements WHERE repo_id = ?1 AND container_kind = ?2
+               AND container_id = ?3 AND asset_id = ?4 AND ?5 IS NULL AND ?6 IS NOT NULL"
+        }
+    };
+    tx.prepare_cached(sql)
+        .and_then(|mut statement| statement.execute(key))
+        .map(|_| ())
+        .map_err(db_error)
 }

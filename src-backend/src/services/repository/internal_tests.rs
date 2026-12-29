@@ -14,10 +14,12 @@ fn defaults_by(plugin: &str, fields: BTreeMap<String, serde_json::Value>) -> Fil
 }
 
 mod asset_kinds;
+mod collections;
 mod entries;
 mod entry_list;
 mod expected;
 mod external_downloads;
+mod folder_info;
 mod folder_names;
 mod grouping;
 mod hardlink_index;
