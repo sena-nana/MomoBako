@@ -305,24 +305,24 @@ fn an_undo_cut_short_is_finished_in_turns() {
 /// 照手动的看着、整批重新隔开过的：撤销时换次序的一起换，谁也看不到乱着的一半。
 #[test]
 fn an_order_on_view_is_undone_at_once() {
-    let place = OrderContainer::Folder("图".to_string());
     let bench = sliced("order-undo-on-view");
-    drag(&bench, &place, ("图/b.png", "图/a.png"), &nobody()).expect("拖");
+    let (id, place) = full(&bench);
+    drag(&bench, &place, ("图/a.png", "别处/d.png"), &nobody()).expect("拖");
     let connection = grouping::open(&bench.state, &bench.repo_id);
-    // 换成两件一样的次序，再排时只能整批重新隔开。
+    // 换成都一样的次序，再排时只能整批重新隔开。
     let same = "UPDATE placements SET rank = 'V'";
     connection.execute(same, []).expect("一样");
-    let before = in_folder(&bench);
-    drag(&bench, &place, (&before[1], &before[0]), &nobody()).expect("再拖");
-    let after = in_folder(&bench);
+    let before = in_collection(&bench, &id);
+    drag(&bench, &place, (&before[3], &before[0]), &nobody()).expect("再拖");
+    let after = in_collection(&bench, &id);
     assert_ne!(before, after);
     let watched = visitor(|_| {
-        let now = in_folder(&bench);
+        let now = in_collection(&bench, &id);
         assert!(now == before || now == after, "乱着的一半：{now:?}");
     });
     go(&bench, OperationAction::Undo, &watched);
     assert!(watched.0.get() > 0);
-    assert_eq!(in_folder(&bench), before);
+    assert_eq!(in_collection(&bench, &id), before);
     go(&bench, OperationAction::Redo, &watched);
-    assert_eq!(in_folder(&bench), after);
+    assert_eq!(in_collection(&bench, &id), after);
 }
