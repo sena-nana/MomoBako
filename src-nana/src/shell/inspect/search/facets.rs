@@ -176,6 +176,7 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
         let mut covers = crate::shell::media_page::pictures(model);
         covers.extend(crate::shell::beside::covers(model));
         covers.extend(crate::shell::operations::covers(model));
+        covers.extend(crate::shell::duplicates::covers(model));
         covers.extend(model.gather.covers());
         covers
     };

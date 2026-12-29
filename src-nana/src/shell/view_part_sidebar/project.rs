@@ -57,6 +57,7 @@ pub(crate) struct NavView {
     /// 仓库动作数，0 时不显示动作分组。
     pub actions: usize,
     pub actions_active: bool,
+    pub duplicates_active: bool,
 }
 
 /// 快捷访问的一行。书签没有会变的字段，键就是整行，内容变了整行重建。
@@ -220,6 +221,7 @@ impl SidebarView {
                 ],
                 actions: model.admin.actions.len(),
                 actions_active: panel == WorkspacePanel::Actions,
+                duplicates_active: panel == WorkspacePanel::Duplicates,
             },
             quick: sidebar
                 .quick_access

@@ -58,6 +58,8 @@ pub enum FailureSource {
     Files,
     /// 撤销和重做：没有可撤的、现在不能撤，或者有几项没退回。
     Operation,
+    /// 「重复的」：没并成，或者现在不能并。
+    Duplicates,
     /// 把东西收进资源库。
     Gather,
     /// 播放集和条目的读写、播放器类型。

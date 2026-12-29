@@ -145,6 +145,16 @@
 - 帧数和时长来自 `parser-image` 写的 `frameCount`、`durationMs`。没有这两个字段的旧素材，格式能动就在指针移上去时直接试。太大没数的写 `framesUncounted`，同样处理；列表和横条没有会动的那一层，指针移上去不解，换了摆法也停掉正在放的；
 - 只放一遍的放完停在最后一帧，不算用户停住，左右键照样换素材（`MotionState::paused`）。
 
+### 重复的
+
+视图在 `src-nana/src/shell/duplicates/`：`view.rs` 是标题和一句话，`same_view.rs`、`near_view.rs` 是两页，`words.rs` 只管字，`state.rs` 管读取、选留和拿掉，`work.rs` 交出合并和记录，`large.rs` 管并排比的大图。
+
+- 列表放在 `Arc` 里，信号按指针比（`view::Shared`），几千组也不逐项比；行按组的编号做键，选留、圈和压暗原地换。
+- 行挂上以后才排缩略图：挂载回调里借这一行的节点发 `WantThumbnails`，走文件页同一条生成队列（`files/ensure.rs`），一次一张。
+- 大图只解正在比的几张，一张一张来，按内容记，换组就丢。
+- 读取带代次，换了资源库、换了程度以后回来的丢掉；正在读时再要一次，回来以后补读。没看完、组数没数好时由 `due_in` / `tick` 隔一会儿再问，离开这一页就停。
+- 合并走文件操作同一把锁（`files/operation.rs`），做着时别的文件变更等着；写记录的锁在 `DuplicatesState::working`。
+
 ### 测试
 
 - 投影的单测：取值、相等性，以及哪些消息改投影、哪些不改（侧栏的在 `src-nana/src/shell/view_part_sidebar/project/tests.rs`）。

@@ -175,6 +175,7 @@ pub(crate) fn pass_timer_time(shell: &mut ShellViewModel, step_ms: u64) {
     shell.sidebar.tick_hover(step_ms);
     shell.sidebar.pass_requery_time(step_ms);
     shell.operation.pass_time(step_ms);
+    shell.duplicates.pass_time(step_ms);
     shell.motion.pass_time(step_ms);
     pass_image_view(shell, step_ms);
 }
@@ -194,6 +195,7 @@ pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
         clients_open(shell)
             .then(|| shell.clients.due_in())
             .flatten(),
+        crate::shell::duplicates::due_in(shell),
     ]
     .into_iter()
     .flatten()
@@ -213,6 +215,7 @@ pub(crate) fn run_timers(shell: &mut ShellViewModel, step_ms: u64) {
     if clients_open(shell) {
         shell.clients.tick(step_ms);
     }
+    crate::shell::duplicates::tick(shell, step_ms);
     if shell.operation.tick(step_ms) {
         shell.mark_surface_dirty();
         shell.follow_task_fills();

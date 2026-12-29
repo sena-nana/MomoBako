@@ -261,6 +261,7 @@ impl ApplicationState for MomoBakoApplication {
         dispatch::sidebar::effects(self, context);
         dispatch::motion::effects(self, context);
         dispatch::clients::effects(self, context);
+        dispatch::duplicates::effects(self, context);
         if let Some(message) = shell::load_more_if_sentinel_near(&mut self.shell, &window.document)
         {
             context.dispatch(message);
@@ -464,6 +465,7 @@ impl ApplicationState for MomoBakoApplication {
         dispatch::sidebar::effects(self, context);
         dispatch::motion::effects(self, context);
         dispatch::clients::effects(self, context);
+        dispatch::duplicates::effects(self, context);
         if self.shell.revision != revision
             || self.shell.surface_dirty
             || self.shell.motion.take_redraw()

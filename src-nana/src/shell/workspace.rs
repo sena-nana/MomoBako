@@ -44,6 +44,8 @@ pub enum WorkspacePanel {
     Continue,
     /// 最近做过的事，能逐件撤销。
     Operations,
+    /// 重复的：一样的并成一份，看着像的并排比。
+    Duplicates,
     Search,
     SmartFolder,
     Playlist,

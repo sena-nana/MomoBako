@@ -364,6 +364,7 @@ pub(super) fn note_thumbnails(model: &mut ShellViewModel, message: &FilesMessage
     let state = &mut model.group_list;
     state.note_thumbnail(repo_id, path, thumbnail.as_deref());
     super::beside::note_cover(model, repo_id, path, thumbnail.as_deref());
+    super::duplicates::note_cover(model, repo_id, path, thumbnail.as_deref());
 }
 
 /// 列出来的本地成员里还没有缩略图的：路径和扩展名。

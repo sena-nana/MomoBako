@@ -86,6 +86,7 @@ pub(crate) mod clients;
 mod context_menu;
 pub(crate) mod continue_list;
 pub(crate) mod design_page;
+pub(crate) mod duplicates;
 mod focus_return;
 pub(crate) mod font_page;
 pub(crate) mod gather;
@@ -295,6 +296,8 @@ pub enum ShellMessage {
     Clients(clients::ClientsMessage),
     /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
     Operation(operations::OperationMessage),
+    /// 「重复的」，见 `duplicates.rs`。
+    Duplicate(duplicates::DuplicateMessage),
     /// 把东西收进资源库，见 `gather.rs`。
     Gather(gather::GatherMessage),
     /// 文件夹自己会做的事，见 `watch.rs`。
@@ -424,6 +427,8 @@ pub struct ShellViewModel {
     pub clients: clients::ClientsState,
     /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
     pub operations: operations::OperationsState,
+    /// 「重复的」，见 `duplicates.rs`。
+    pub duplicates: duplicates::DuplicatesState,
     /// 收进来的，见 `gather.rs`。
     pub gather: gather::GatherState,
     /// 正看着的文件夹自己会做的事，见 `watch.rs`。
@@ -519,6 +524,7 @@ impl Default for ShellViewModel {
             continues: continue_list::ContinueState::default(),
             clients: clients::ClientsState::default(),
             operations: operations::OperationsState::default(),
+            duplicates: duplicates::DuplicatesState::default(),
             gather: gather::GatherState::default(),
             watch: watch::WatchState::default(),
             files: files::FilesState::default(),

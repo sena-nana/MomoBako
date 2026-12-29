@@ -8,7 +8,7 @@
 //!   快照、换仓库）或者上一条的结果回来了，才重新挑下一条；在途的那条没回来时什么也不做。
 //! - 一次只有一条在途。后端在全局写锁里生成缩略图，几条并发也是排队执行，还会多占宿主的任务线程；
 //!   一条一条地排，别的写操作能插在两条之间。
-//! - 先排主选中的条目，再按智能文件夹的行、目录的行、分类视图的行的顺序（列表从上往下，先看到的先处理）。回收站不处理。
+//! - 先排主选中的条目，再按智能文件夹的行、目录的行、分类视图的行的顺序（列表从上往下，先看到的先处理）。回收站的行不处理，别处要的照排。
 //!   本地文件走 `ensure`。虚拟条目和目录没有本地文件，后端生成不了：有封面地址才走 `save`，没有就跳过。
 //! - 本地 `ensure` 交回空、而这一行仍有封面地址时，紧接着排一次 `save`（生成不了才用封面）。`save` 再空或失败就停。
 //! - 同一个仓库、目录和回收站里排过的文件不再排：生成失败、或者类型本来就生成不了（PDF、文本……，后端交回空）
@@ -56,6 +56,8 @@ pub(in crate::shell::files) struct EnsureQueue {
     dirty: bool,
     /// 下一页预取读回来、还没画进列表的条目。当前列表排完才排它们。
     prefetch_rows: Vec<FileRow>,
+    /// `prefetch_rows` 里有哪些（路径和种类），记过的不再记。
+    prefetched: HashSet<(String, String)>,
 }
 
 impl EnsureQueue {
@@ -73,11 +75,7 @@ impl EnsureQueue {
     pub(in crate::shell::files) fn offer_unlisted(&mut self, rows: Vec<FileRow>) {
         let mut added = false;
         for row in rows {
-            let known = self
-                .prefetch_rows
-                .iter()
-                .any(|item| item.path == row.path && item.kind == row.kind);
-            if !known {
+            if self.prefetched.insert((row.path.clone(), row.kind.clone())) {
                 self.prefetch_rows.push(row);
                 added = true;
             }
@@ -105,15 +103,13 @@ impl FilesState {
             self.ensure.scope = Some(scope);
             self.ensure.seen.clear();
             self.ensure.prefetch_rows.clear();
+            self.ensure.prefetched.clear();
             self.ensure.dirty = true;
         }
         if self.ensure.in_flight.is_some() || !self.ensure.dirty {
             return;
         }
         self.ensure.dirty = false;
-        if self.trash {
-            return;
-        }
         let Some(job) = self.next_ensure_candidate() else {
             return;
         };
@@ -212,6 +208,7 @@ impl FilesState {
                 .iter()
                 .chain(&self.rows)
                 .chain(&self.category_rows)
+                .filter(|_| !self.trash)
         };
         let primary = self
             .primary

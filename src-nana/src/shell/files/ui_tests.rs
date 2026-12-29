@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-
 use crate::backend::services::repository::{AssetDetail, AssetSummary, FileBrowserEntry};
 use crate::shell::{ShellMessage, ShellPage, ShellViewModel, WorkspacePanel, WorkspaceRepository};
 

@@ -21,8 +21,8 @@
 //! 框选手势、修饰键、系统对话框、拖放手势和缩略图解码不在这里完成。
 
 use crate::backend::services::repository::{
-    AssetGroup, AssetSummary, EagleLibraryImportSummary, ExpectedEntry, FileBrowserEntry,
-    FileBrowserSnapshot, FileTreeNode, OperationRequest, WorkFolder,
+    AssetGroup, AssetSummary, DuplicateMergeRequest, EagleLibraryImportSummary, ExpectedEntry,
+    FileBrowserEntry, FileBrowserSnapshot, FileTreeNode, OperationRequest, WorkFolder,
 };
 
 use super::repo_operation::OperationRequests;
@@ -71,7 +71,7 @@ pub(in crate::shell) use grouping::{Folded, fold};
 pub(crate) use hardlink::hardlink_label;
 pub(in crate::shell) use kind_view::progress;
 pub(super) use library_rows::LibraryRows;
-pub(in crate::shell) use manual_group::{GroupOffer, is_manual_key};
+pub(in crate::shell) use manual_group::{GroupOffer, is_manual_key, shared_name};
 pub use menu_branch::BranchSource;
 pub(crate) use menu_branch::MenuBranch;
 pub(super) use navigate::next_slot;
@@ -418,6 +418,11 @@ pub enum FilesEffect {
     ApplyOperation {
         request: OperationRequest,
         moves_files: bool,
+    },
+    /// 重复的并成一份。`paths` 是要进回收站的。
+    MergeDuplicates {
+        request: DuplicateMergeRequest,
+        paths: Vec<String>,
     },
     Organize(OrganizeEffect),
     Copy {

@@ -17,7 +17,7 @@ use crate::backend::services::repository::{
 use super::files::FileContext;
 use super::player::yield_files;
 use super::status::FailureSource;
-use super::{ShellMessage, ShellViewModel, WorkspacePanel, files, gather, plugin_ui};
+use super::{ShellMessage, ShellViewModel, WorkspacePanel, duplicates, files, gather, plugin_ui};
 
 pub(crate) mod view;
 
@@ -343,8 +343,14 @@ fn applied(
         }
     }
     refresh(model, repo_id, &result);
+    // 没走完的不知道动了哪些记录，都重读。
+    let kinds = result
+        .as_ref()
+        .ok()
+        .map(|outcome| outcome.record_kinds.clone());
     report(model, &request, result);
     model.reload_operations();
+    duplicates::reread_records(model, kinds.as_deref());
 }
 
 /// 重读：动了文件的连文件夹树一起，正在看的素材改了的读回新的版本号再放开编辑。

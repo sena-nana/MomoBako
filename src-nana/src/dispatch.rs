@@ -17,6 +17,7 @@ pub(crate) mod archive_page;
 pub(crate) mod clients;
 pub(crate) mod design_page;
 pub(crate) mod download;
+pub(crate) mod duplicates;
 pub(crate) mod files;
 pub(crate) mod font_page;
 pub(crate) mod gather;
@@ -56,6 +57,7 @@ pub(crate) fn after_reduce(
     sync::effects(app, context);
     files::effects(app, context);
     operations::effects(app, context);
+    duplicates::effects(app, context);
     gather::effects(app, context);
     watch::effects(app, context);
     inspect::effects(app, context);

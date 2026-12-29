@@ -82,6 +82,9 @@ pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
             FilesEffect::ApplyOperation { request, .. } => {
                 super::operations::apply(app, context, request)
             }
+            FilesEffect::MergeDuplicates { request, .. } => {
+                super::duplicates::merge(app, context, request)
+            }
             FilesEffect::Organize(effect) => organize::dispatch(app, context, effect),
             FilesEffect::Copy {
                 repo_id,

@@ -72,6 +72,9 @@ fn touched(effect: &FilesEffect) -> Option<(&str, Touched, Vec<(String, String)>
             request,
             moves_files: true,
         } => (&request.repo_id, Touched::Anything, Vec::new()),
+        FilesEffect::MergeDuplicates { request, paths } => {
+            (&request.repo_id, Touched::Paths(paths.clone()), Vec::new())
+        }
         FilesEffect::Delete { repo_id, paths, .. } => {
             (repo_id, Touched::Paths(paths.clone()), Vec::new())
         }
