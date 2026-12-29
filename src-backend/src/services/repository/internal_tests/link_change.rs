@@ -79,7 +79,7 @@ fn addresses_change_together_as_previewed_and_come_back_together() {
 
     // 换出来不是网址的单独失败，别的照改。
     let (preview, done) = change(LinkChange::Replace {
-        from: "https://other".into(),
+        from: "https://other.test".into(),
         to: "other".into(),
     });
     assert_eq!(preview.refused, 1);

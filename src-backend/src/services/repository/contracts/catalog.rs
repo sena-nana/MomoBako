@@ -134,6 +134,8 @@ pub struct LinkChangeSample {
     pub before: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
+    /// 除了给出的这个，这一件还有几个网址要改。
+    pub more: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
