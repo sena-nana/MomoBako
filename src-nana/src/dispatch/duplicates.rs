@@ -1,7 +1,7 @@
 //! 「重复的」的服务调用。
 //!
 //! 两份列表走 [`RepositoryDuplicates`](crate::backend::app::repository::RepositoryDuplicates)，读了多久一起交回，
-//! 界面照它决定多久以后再问；合并走后台任务，任务弹层里能看进度、能取消；「合成一组」和多选走同一个批量编辑。
+//! 界面照它决定多久以后再问；合并走后台任务，任务弹层里能看进度、能取消。
 
 use std::time::Instant;
 
@@ -10,7 +10,7 @@ use super::task_guard::{TaskHost, spawn_service};
 use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::DuplicatesMerge;
 use crate::backend::services::repository::{
-    DuplicateMergeRequest, FileReadRequest, KeepAllRequest, MetadataBatchRequest,
+    CombineRequest, DuplicateMergeRequest, FileReadRequest, KeepAllRequest,
 };
 use crate::dispatch::inspect::load_preview_pixels;
 use crate::shell::duplicates::{DuplicateEffect, DuplicateMessage, LARGE_EDGE, duplicate_message};
@@ -133,29 +133,23 @@ fn keep(app: &MomoBakoApplication, context: &impl TaskHost, request: KeepAllRequ
 }
 
 /// 合成一组。有几件没写成时交回各自的原因。
-fn combine(app: &MomoBakoApplication, context: &impl TaskHost, request: MetadataBatchRequest) {
-    let (repo_id, asset_ids) = (request.repo_id.clone(), request.asset_ids.clone());
-    let done = move |result| {
-        duplicate_message(DuplicateMessage::Combined {
-            repo_id: repo_id.clone(),
-            asset_ids: asset_ids.clone(),
-            result,
-        })
-    };
-    let failed = done.clone();
+fn combine(app: &MomoBakoApplication, context: &impl TaskHost, request: CombineRequest) {
+    let lost = request.clone();
+    let done = |request, result| duplicate_message(DuplicateMessage::Combined { request, result });
     spawn_service(
         app.services.as_ref(),
         context,
         "合成一组",
-        move |error| failed(Err(error)),
+        move |error| done(lost.clone(), Err(error)),
         |services| {
-            let query = services.repository_query.clone();
+            let duplicates = services.duplicates.clone();
             move || {
-                let result = query.update_metadata_batch(request);
-                done(result.map(|response| {
+                let result = duplicates.combine_similar(request.clone());
+                let failures = result.map(|response| {
                     let failures = response.failures.into_iter();
                     failures.map(|failure| failure.error).collect()
-                }))
+                });
+                done(request, failures)
             }
         },
     );

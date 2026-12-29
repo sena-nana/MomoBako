@@ -1,7 +1,7 @@
 //! 「重复的」：读取和重读、选留哪份、合并锁住和收尾、换库换页、几千组只建露出来的。
 
 use super::super::acceptance::duplicate_scenes::{
-    answer_near, answer_same, board, near_board, near_page, open as open_page, same_group,
+    answer_near, answer_same, board, crowd, near_board, near_page, open as open_page, same_group,
     same_page, send,
 };
 use super::super::operations::{OperationMessage, operation_message};
@@ -9,7 +9,7 @@ use super::super::view_harness::ShellHarness;
 use super::super::{FilesEffect, acceptance_scene};
 use super::*;
 use crate::backend::services::repository::{
-    DuplicateMergeFailure, OperationAction, OperationOutcome, OperationRequest, PartOf,
+    DuplicateMergeFailure, OperationAction, OperationOutcome, OperationRequest, PartLink, PartOf,
 };
 
 /// 列表读取交出去了几次：一样的、看着像的。
@@ -50,6 +50,20 @@ fn keys(model: &ShellViewModel) -> Vec<&str> {
     let list = model.duplicates.same.list.as_ref().expect("列表");
     let groups = list.files.groups.iter();
     groups.map(|group| group.key.as_str()).collect()
+}
+
+/// 现在画着的几张。
+fn drawn_now(model: &ShellViewModel) -> Drawn {
+    Drawn::of(model.duplicates.comparing().expect("正在比的"))
+}
+
+/// 点「留这张」。
+fn keep(model: &mut ShellViewModel, asset_id: &str) {
+    let message = DuplicateMessage::KeepPicture {
+        drawn: drawn_now(model),
+        asset_id: asset_id.into(),
+    };
+    send(model, message);
 }
 
 /// 不在这一页时不读；进来、翻到另一页、摘要重读时才读，正在读时不重复派发。
@@ -124,9 +138,10 @@ fn merging_keeps_the_chosen_copy_and_locks_other_changes() {
 #[test]
 fn merge_all_leaves_out_groups_that_break_a_set() {
     let mut files = board(0);
-    files.groups[1].copies[1].part_of = Some(PartOf {
+    files.groups[1].copies[1].picture.part_of = Some(PartOf {
         id: "model".into(),
         name: "街角".into(),
+        link: PartLink::Beside,
     });
     let mut model = same_page(files.clone());
     send(&mut model, DuplicateMessage::MergeAll);
@@ -286,7 +301,7 @@ fn keeping_a_picture_moves_on_to_the_next_group() {
     let mut model = near_page(near_board());
     send(&mut model, DuplicateMessage::Compare("street".into()));
     let kept = "street-1".to_string();
-    send(&mut model, DuplicateMessage::KeepPicture(kept.clone()));
+    keep(&mut model, &kept);
     let (request, paths) = merge(&mut model).expect("交出合并");
     let group = &request.groups[0];
     assert_eq!(
@@ -301,30 +316,214 @@ fn keeping_a_picture_moves_on_to_the_next_group() {
     assert_eq!(model.duplicates.current, "face");
 }
 
+/// 正在比的几张。
+fn compared_ids(model: &ShellViewModel) -> Vec<String> {
+    let group = model.duplicates.comparing().into_iter();
+    let members = group.flat_map(|group| &group.members);
+    members.map(|member| member.asset_id.clone()).collect()
+}
+
+/// 只动画出来的 24 张，没画的留在组里接着比。
+#[test]
+fn pictures_that_were_not_drawn_stay() {
+    let mut model = near_page(crowd(40));
+    keep(&mut model, "crowd-0");
+    let (request, paths) = merge(&mut model).expect("交出合并");
+    assert_eq!((request.groups[0].drop.len(), paths.len()), (23, 23));
+    assert_eq!(
+        request.groups[0].seen.as_ref().map(|seen| seen.len()),
+        Some(24)
+    );
+    let result = Ok(done(&request));
+    send(&mut model, DuplicateMessage::Merged { request, result });
+    let left = compared_ids(&model);
+    assert_eq!(
+        (left.len(), &*left[0], &*left[1]),
+        (17, "crowd-0", "crowd-24")
+    );
+}
+
+/// 扫到一张更大的，还是比着同一组；这一组没了就空着，不拿别的组顶上。
+#[test]
+fn the_compared_group_does_not_change_under_the_hand() {
+    let mut model = near_page(near_board());
+    send(&mut model, DuplicateMessage::Compare("street".into()));
+    let mut grown = near_board();
+    let street = grown.groups.iter().position(|group| group.key == "street");
+    let mut street = grown.groups.remove(street.expect("那一组"));
+    let mut larger = street.members[0].clone();
+    larger.asset_id = "larger".into();
+    street.members.insert(0, larger);
+    street.key = "larger".into();
+    grown.groups.push(street);
+    model.reload_duplicates();
+    answer_near(&mut model, Ok(grown));
+    assert_eq!(compared_ids(&model), ["larger", "street-0", "street-1"]);
+
+    let mut gone = near_board();
+    gone.groups.retain(|group| group.key != "street");
+    model.reload_duplicates();
+    answer_near(&mut model, Ok(gone));
+    assert_eq!(compared_ids(&model), [""; 0], "不能换成别的组");
+    send(&mut model, DuplicateMessage::Compare("face".into()));
+    assert_eq!(compared_ids(&model), ["face-0", "face-1"]);
+}
+
+/// 没并成的那几组散掉以后，状态区不再指着它们说。
+#[test]
+fn a_failure_whose_group_is_gone_is_told_in_the_status_line() {
+    let mut model = same_page(board(0));
+    send(&mut model, DuplicateMessage::MergeAll);
+    let (request, _) = merge(&mut model).expect("交出合并");
+    let mut response = done(&request);
+    response.failures = ["city-0", "coast-0"]
+        .map(|keep| DuplicateMergeFailure {
+            keep: keep.into(),
+            error: "内容又变了".into(),
+        })
+        .into();
+    let result = Ok(response);
+    send(&mut model, DuplicateMessage::Merged { request, result });
+    let mut left = board(0);
+    left.groups.retain(|group| group.key == "city");
+    answer_same(&mut model, Ok(left));
+    let told = |model: &ShellViewModel| model.status.failure().expect("说一句").message.clone();
+    let said = told(&model);
+    assert!(
+        said.contains("内容又变了") && said.contains("1 组"),
+        "{said}"
+    );
+    left = board(0);
+    left.groups.clear();
+    model.reload_duplicates();
+    answer_same(&mut model, Ok(left));
+    assert!(model.status.failure().is_none(), "那几组都没了，不再说");
+}
+
 /// 「不是一回事」和「合成一组」都只写记录，写好了接着比下一组。
 #[test]
 fn records_only_actions_do_not_touch_files() {
     let mut model = near_page(near_board());
     model.files.take_effects();
-    send(&mut model, DuplicateMessage::Apart);
+    let drawn = drawn_now(&model);
+    send(&mut model, DuplicateMessage::Apart(drawn));
     let mut effects = model.duplicates.take_effects();
     let Some(DuplicateEffect::Keep(request)) = effects.pop() else {
         panic!("记下来：{effects:?}");
     };
-    assert_eq!(request.asset_ids, ["poster-0", "poster-1"]);
+    let seen = request.seen.iter();
+    let seen = seen.map(|(id, content)| (id.as_str(), content.as_str()));
+    let poster = [
+        ("poster-0", "content-poster-0"),
+        ("poster-1", "content-poster-1"),
+    ];
+    assert_eq!(seen.collect::<Vec<_>>(), poster);
     let result = Ok(None);
     send(&mut model, DuplicateMessage::Kept { request, result });
     assert_eq!(model.duplicates.current, "street");
     model.duplicates.take_effects();
 
-    send(&mut model, DuplicateMessage::Combine);
+    let drawn = drawn_now(&model);
+    send(&mut model, DuplicateMessage::Combine(drawn));
     let mut effects = model.duplicates.take_effects();
     let Some(DuplicateEffect::Combine(request)) = effects.pop() else {
         panic!("合成一组：{effects:?}");
     };
-    let title = request.group.and_then(|group| group.title);
-    assert_eq!(title.as_deref(), Some("雨夜街道"));
+    assert_eq!(request.title, "雨夜街道");
     assert!(merge(&mut model).is_none());
+}
+
+/// 画好以后又扫到新的一张：点下去带的是画出来时的几张，新来的留着接着比。
+#[test]
+fn a_picture_found_after_drawing_is_not_taken_along() {
+    let mut model = near_page(near_board());
+    let drawn = drawn_now(&model);
+    let mut grown = near_board();
+    let mut found = grown.groups[0].members[1].clone();
+    found.asset_id = "poster-2".into();
+    grown.groups[0].members.push(found);
+    model.reload_duplicates();
+    answer_near(&mut model, Ok(grown));
+    let message = DuplicateMessage::KeepPicture {
+        drawn,
+        asset_id: "poster-0".into(),
+    };
+    send(&mut model, message);
+    let (request, _) = merge(&mut model).expect("交出合并");
+    assert_eq!(request.groups[0].drop, ["poster-1"]);
+    let result = Ok(done(&request));
+    send(&mut model, DuplicateMessage::Merged { request, result });
+    assert_eq!(compared_ids(&model), ["poster-0", "poster-2"]);
+}
+
+/// 点画面上的「留这张」，交出去的也只有画出来的几张；剩几张写在句子里。
+#[test]
+fn the_button_only_takes_what_is_drawn() {
+    let mut harness = ShellHarness::mount_at(near_page(crowd(40)), 1440.0, 900.0);
+    assert!(harness.keyed("duplicate-pane-crowd-23").is_some());
+    assert!(harness.keyed("duplicate-pane-crowd-24").is_none());
+    let button = harness.keyed("duplicate-keep-crowd-0").expect("留这张");
+    let (x, y) = harness.center(button);
+    let messages = harness.click_messages(x, y);
+    harness.settle(messages);
+    let (request, _) = merge(&mut harness.model).expect("交出合并");
+    assert_eq!(request.groups[0].drop.len(), 23);
+}
+
+/// 整组「不是一回事」，没画出来的也接着问。
+#[test]
+fn what_was_not_drawn_is_asked_next() {
+    let mut model = near_page(crowd(40));
+    let drawn = drawn_now(&model);
+    send(&mut model, DuplicateMessage::Apart(drawn));
+    let Some(DuplicateEffect::Keep(request)) = model.duplicates.take_effects().pop() else {
+        panic!("记下来");
+    };
+    assert_eq!(request.seen.len(), 24);
+    let result = Ok(None);
+    send(&mut model, DuplicateMessage::Kept { request, result });
+    let mut next = crowd(40);
+    next.groups[0].members[1..].rotate_left(23);
+    answer_near(&mut model, Ok(next));
+    let ids = compared_ids(&model);
+    assert_eq!((ids.len(), &*ids[0], &*ids[1]), (40, "crowd-0", "crowd-24"));
+}
+
+/// 「都留着」记好以后能当场撤，撤的是那一条；换页或做别的就收起来。
+#[test]
+fn keeping_all_can_be_taken_back() {
+    let settle = |harness: &mut ShellHarness| {
+        send(&mut harness.model, DuplicateMessage::KeepAll("face".into()));
+        let Some(DuplicateEffect::Keep(request)) = harness.model.duplicates.take_effects().pop()
+        else {
+            panic!("记下来");
+        };
+        let result = Ok(Some("keep-1".to_string()));
+        let kept = duplicate_message(DuplicateMessage::Kept { request, result });
+        harness.settle(vec![kept]);
+    };
+    let mut harness = ShellHarness::mount_at(same_page(board(0)), 1440.0, 900.0);
+    assert!(!visible(&harness, "duplicate-undo-kept"));
+    settle(&mut harness);
+    harness.model.files.take_effects();
+    let undo = harness.keyed("duplicate-undo-kept").expect("撤销");
+    let (x, y) = harness.center(undo);
+    let messages = harness.click_messages(x, y);
+    harness.settle(messages);
+    let effects = harness.model.files.take_effects();
+    let undone = effects.iter().any(|effect| match effect {
+        FilesEffect::ApplyOperation { request, .. } => {
+            request.action == OperationAction::Undo
+                && request.operation_id.as_deref() == Some("keep-1")
+        }
+        _ => false,
+    });
+    assert!(undone, "{effects:?}");
+
+    let mut harness = ShellHarness::mount_at(same_page(board(0)), 1440.0, 900.0);
+    settle(&mut harness);
+    harness.settle(vec![duplicate_message(DuplicateMessage::ShowNear)]);
+    assert!(!visible(&harness, "duplicate-undo-kept"));
 }
 
 /// 撤销动到的记录：播放集变了就重读，在这一页时列表也重读。

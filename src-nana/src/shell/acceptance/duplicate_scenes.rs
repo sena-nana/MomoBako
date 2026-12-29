@@ -3,11 +3,11 @@
 //! 列表照后端的样子拼好交回，封面用测试夹具里的图，并排比的大图现画一张海报。
 
 use crate::backend::services::repository::{
-    CollectionName, DuplicatePicture, PartOf, SameCopy, SameFiles, SameGroup, SimilarFacts,
-    SimilarGroup, SimilarPictures,
+    CollectionName, DuplicatePicture, PartLink, PartOf, SameCopy, SameFiles, SameGroup,
+    SimilarFacts, SimilarGroup, SimilarPictures,
 };
 
-use super::super::duplicates::{DuplicateMessage, duplicate_message};
+use super::super::duplicates::{Drawn, DuplicateEffect, DuplicateMessage, duplicate_message};
 use super::super::{ShellMessage, ShellViewModel, WorkspacePanel};
 use super::Scene;
 use super::base_scene::{Base, dir};
@@ -28,6 +28,7 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     ("duplicates-near", || near_page(near_board())),
     ("duplicates-near-unfinished", unfinished_scene),
+    ("duplicates-near-crowd", crowd_scene),
     ("duplicates-near-managed", || {
         near_page(SimilarPictures {
             managed_by: Some("Eagle Library Source".into()),
@@ -46,9 +47,10 @@ pub(super) const SCENES: &[Scene] = &[
 fn choices_scene() -> ShellViewModel {
     let mut files = board(0);
     files.groups[0].copies[2].picture.tags = vec!["参考".into(), "人物".into()];
-    files.groups[1].copies[1].part_of = Some(PartOf {
+    files.groups[1].copies[1].picture.part_of = Some(PartOf {
         id: "model".into(),
         name: "旧城街角".into(),
+        link: PartLink::Uses,
     });
     let failed = files.groups[2].clone();
     let mut model = same_page(files.clone());
@@ -75,6 +77,56 @@ fn unfinished_scene() -> ShellViewModel {
     send(&mut model, DuplicateMessage::Compare(three));
     read_large(&mut model);
     model
+}
+
+/// 正在比的一组有 40 张，一次画不完；第二张被一个网页用着，第三张旁边有读不了的模型，刚说过上一组不是一回事。
+fn crowd_scene() -> ShellViewModel {
+    let mut list = crowd(40);
+    let part_of = |name: &str, link| {
+        Some(PartOf {
+            id: name.into(),
+            name: name.into(),
+            link,
+        })
+    };
+    list.groups[0].members[1].part_of = part_of("作品集.html", PartLink::Uses);
+    list.groups[0].members[2].part_of = part_of("椅子.fbx", PartLink::Beside);
+    let first = list.groups[1].clone();
+    list.groups.insert(0, first);
+    list.groups[0].key = "settled".into();
+    for (at, member) in list.groups[0].members.iter_mut().enumerate() {
+        member.asset_id = format!("settled-{at}");
+    }
+    let settled = Drawn::of(&list.groups[0]);
+    let mut model = near_page(list);
+    send(&mut model, DuplicateMessage::Apart(settled));
+    let mut effects = model.duplicates.take_effects();
+    if let Some(DuplicateEffect::Keep(request)) = effects.pop() {
+        let result = Ok(Some("op".into()));
+        send(&mut model, DuplicateMessage::Kept { request, result });
+    }
+    read_large(&mut model);
+    model
+}
+
+/// 有 `count` 张的一组，后面接画板上的六组。
+pub(in crate::shell) fn crowd(count: usize) -> SimilarPictures {
+    let mut pictures = near_board();
+    let mut group = pictures.groups[4].clone();
+    group.key = "crowd-0".into();
+    let members = (0..count).map(|at| DuplicatePicture {
+        width: Some(1600.0),
+        height: Some(1200.0),
+        ..picture(
+            &format!("crowd-{at}"),
+            &format!("连拍/山谷 {at:02}.png"),
+            2 * MB,
+            &[],
+        )
+    });
+    group.members = members.collect();
+    pictures.groups.insert(0, group);
+    pictures
 }
 
 /// 停在「重复的」，列表还没读回来。
@@ -203,6 +255,7 @@ pub(in crate::shell) fn picture(
             concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cover.png").into(),
         ),
         content_key: format!("content-{id}"),
+        part_of: None,
     }
 }
 
@@ -217,12 +270,12 @@ pub(in crate::shell) fn same_group(key: &str, size: i64, copies: &[(&str, &[&str
             added_at: Some(format!("2026-0{}-01T00:00:00Z", at + 1)),
             rating: None,
             collections: Vec::new(),
-            part_of: None,
         });
     SameGroup {
         key: key.into(),
         size_bytes: size,
         kept: format!("{key}-0"),
+        kept_is_earliest: true,
         copies: copies.collect(),
     }
 }

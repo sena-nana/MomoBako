@@ -17,6 +17,7 @@ pub(in super::super) fn parse_plugin_manifest_with_source(
     manifest.plugin_id = normalized_builtin_plugin_id(&manifest.plugin_id).to_string();
     ensure_backend_plugin_form(&manifest)?;
     defaults_need_same_folder(&manifest)?;
+    nearby_files_of(&manifest)?;
     if manifest.category.trim().is_empty() {
         manifest.category = plugin_category_for_kind(&manifest.kind).to_string();
     }
@@ -380,14 +381,6 @@ pub(super) fn declared_text(declared: &serde_json::Value, key: &str) -> String {
         .and_then(|text| text.as_str())
         .map_or("", str::trim)
         .to_string()
-}
-
-/// 清单 `contributes.nearbyFiles.extensions`：这些格式里写着旁边别的文件，移走旁边的它会缺东西。
-pub(in super::super) fn nearby_extensions_of(manifest: &PluginManifest) -> Vec<String> {
-    let declared = manifest.contributes.get("nearbyFiles");
-    declared.map_or_else(Vec::new, |declared| {
-        declared_extensions(declared, "extensions")
-    })
 }
 
 pub(super) fn declared_extensions(declared: &serde_json::Value, key: &str) -> Vec<String> {

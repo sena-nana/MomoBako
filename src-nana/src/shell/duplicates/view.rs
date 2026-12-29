@@ -22,12 +22,9 @@ use super::super::files_view::style::{self, ButtonLook};
 use super::super::files_view::{ItemChecked, PreviewLook, trigger_style, word_trigger};
 use super::super::route_home::home_page;
 use super::state::{NearList, Page, SameList, Together};
-use super::{DuplicateMessage, duplicate_message, near_view, same_view, words};
+use super::{Drawn, DuplicateMessage, duplicate_message, near_view, same_view, words};
 use crate::backend::services::repository::{Closeness, DuplicatePicture};
 use crate::theme_map::tiers::{self, Edge};
-
-/// 一组最多画几份。再多也看不过来，组里写着一共几份。
-pub(super) const SHOWN: usize = 24;
 
 /// 归约里的一份大东西。比指针，不逐项比。
 pub(super) struct Shared<T>(pub Arc<T>);
@@ -55,6 +52,10 @@ pub(super) struct Status {
     pub closeness: Closeness,
     /// 看着像的那一页正在比哪一组。
     pub current: String,
+    /// 刚才在比的那一组不在了。
+    lost: bool,
+    /// 刚记下的「都留着」「不是一回事」怎么说，没有可撤的时是空的。
+    kept: String,
     /// 读这一页的列表失败的原因。
     error: String,
     /// 正在读，还没有东西可列。
@@ -87,6 +88,12 @@ fn status(model: &ShellViewModel) -> Status {
         page: state.page,
         closeness: state.closeness,
         current: state.current.clone(),
+        lost: state.lost(),
+        kept: state
+            .kept
+            .as_ref()
+            .map(|kept| kept.words.clone())
+            .unwrap_or_default(),
         error,
         loading,
         busy: super::work::blocked(model),
@@ -172,6 +179,31 @@ pub(super) fn word(
     })
 }
 
+/// 句子里对着画出来的那几张做的词：点的时候才取画着的是哪几张。
+fn drawn_word(
+    signals: DuplicateSignals,
+    key: &'static str,
+    label: &'static str,
+    state: impl Fn() -> Option<bool> + Send + Clone + 'static,
+    message: fn(Drawn) -> DuplicateMessage,
+) -> AnyView {
+    style::counted_action(
+        key,
+        move || label.into(),
+        state,
+        move || {
+            let current = signals
+                .status
+                .with_untracked(|status| status.current.clone());
+            let drawn = signals.near.with_untracked(|near| {
+                let group = near.as_ref()?.0.group(&current)?;
+                Some(Drawn::of(group))
+            });
+            drawn.map(|drawn| duplicate_message(message(drawn)))
+        },
+    )
+}
+
 /// 句子里不能点的话，空的不占位。
 pub(super) fn told(
     key: &'static str,
@@ -227,7 +259,11 @@ pub(in crate::shell) fn view(signals: DuplicateSignals) -> AnyView {
             .label("怎么处理")
             .style(row.node_style()),
     )
-    .children((same_words(signals), near_words(signals)))
+    .children((
+        kept_words(signals),
+        same_words(signals),
+        near_words(signals),
+    ))
     .key("duplicate-sentence");
     let head = widget(
         style::column(SpacingStep::Xs)
@@ -326,6 +362,27 @@ fn same_words(signals: DuplicateSignals) -> AnyView {
         .into_any()
 }
 
+/// 刚记下的「都留着」「不是一回事」，后面接「撤销」。写在整句前面，做完一眼看得到。
+fn kept_words(signals: DuplicateSignals) -> impl IntoView {
+    let kept = move || signals.status.with(|status| !status.kept.is_empty());
+    let undo = word(
+        "duplicate-undo-kept",
+        || "撤销".into(),
+        move || kept().then(|| !signals.busy()),
+        DuplicateMessage::UndoKept,
+    );
+    let end = beside("duplicate-kept-end", &[Edge::Right], move || match kept() {
+        true => "。".into(),
+        false => String::new(),
+    });
+    (
+        beside("duplicate-kept", &[Edge::Right], move || {
+            signals.status.with(|status| status.kept.clone())
+        }),
+        style::tight(undo, end),
+    )
+}
+
 /// 「看着像的」那一页的一句。
 fn near_words(signals: DuplicateSignals) -> AnyView {
     let here = move || signals.status.with(|status| status.page == Page::Near);
@@ -350,9 +407,8 @@ fn near_words(signals: DuplicateSignals) -> AnyView {
             let words = list.as_ref().and_then(|list| {
                 let group = list.0.group(&current)?;
                 let managed = list.0.pictures.managed_by.as_deref();
-                words::compared(group, closeness, managed)
-                    .into_iter()
-                    .nth(part)
+                let mut words = words::compared(group, closeness, managed);
+                Some(std::mem::take(&mut words[part]))
             });
             words.unwrap_or_default()
         }
@@ -384,13 +440,20 @@ fn near_words(signals: DuplicateSignals) -> AnyView {
             told("duplicate-same-end", said("。")),
         ),
         told("duplicate-looked", looked),
+        told("duplicate-lost", move || {
+            match here() && signals.status.with(|status| status.lost) {
+                true => words::LOST.into(),
+                false => String::new(),
+            }
+        }),
         told("duplicate-compared-0", compared(0)),
         told("duplicate-compared-1", compared(1)),
         beside("duplicate-compared-2", &[Edge::Right], compared(2)),
         style::tight(
-            word(
+            drawn_word(
+                signals,
                 "duplicate-combine",
-                || "合成一组".into(),
+                "合成一组",
                 comparing,
                 DuplicateMessage::Combine,
             ),
@@ -401,9 +464,10 @@ fn near_words(signals: DuplicateSignals) -> AnyView {
                 }
             }),
         ),
-        word(
+        drawn_word(
+            signals,
             "duplicate-not-same",
-            || "不是一回事".into(),
+            "不是一回事",
             comparing,
             DuplicateMessage::Apart,
         ),

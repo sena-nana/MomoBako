@@ -66,6 +66,7 @@ pub(super) fn describe(
                 size_bytes: row.size_bytes,
                 extension: row.extension,
                 content_key: row.content_key,
+                part_of: None,
             };
             described.insert(
                 row.asset_id,

@@ -17,7 +17,7 @@ yarn test:nana:offscreen
 `src-nana/tests/offscreen_acceptance.rs` 出 137 个场景，每个场景出 4 个视口（1200×800、960×600，浅色、深色），共 548 组证据：
 
 - 16 页：`ShellPage` 的每一种，经 `ShellViewModel::for_page` → `acceptance::seed` 铺数据。
-- 118 个补充场景：`acceptance_gap_models()`，定义在 `src-nana/src/shell/acceptance_*.rs` 各自的 `models()`。
+- 119 个补充场景：`acceptance_gap_models()`，定义在 `src-nana/src/shell/acceptance_*.rs` 各自的 `models()`。
 - 4 个压力场景，只在这个测试里：`long-content` 根目录读回一个超长文件名，`empty-list` 根目录读回空列表，`disabled-feedback` 在设置错误页上保存设置被拒（状态区写原因），`dense-list` 任务弹层里 12 个运行中任务。都经真实消息归约。
 
 有仓库的场景都从 `src-nana/src/shell/acceptance/base_scene.rs` 的共用底子起步：照产品启动依次归约资源库列表、同步、仓库摘要、首屏目录和侧栏的读取结果，数据和 Vue 夹具 `base()` 一致。场景要别的条目、目录树、播放集、播放器或仓库时改底子的字段。
@@ -63,7 +63,7 @@ NANA_SCENES=live-files,settings NANA_SIZES=1200x800,960x600 NANA_THEMES=light,da
   cargo test -p momobako-nana --test scene_shots -- --nocapture
 ```
 
-`src-nana/tests/scene_shots.rs` 只渲染 `NANA_SCENES` 点名的场景，可选的是 16 页和 118 个补充场景，共 134 个，不含压力场景。`NANA_SIZES` 默认 `1200x800`，`NANA_THEMES` 默认 `light`。没给 `NANA_SCENES` 时不出图；名字不认识时测试失败，并列出可选的场景。
+`src-nana/tests/scene_shots.rs` 只渲染 `NANA_SCENES` 点名的场景，可选的是 16 页和 119 个补充场景，共 135 个，不含压力场景。`NANA_SIZES` 默认 `1200x800`，`NANA_THEMES` 默认 `light`。没给 `NANA_SCENES` 时不出图；名字不认识时测试失败，并列出可选的场景。
 
 - 截图前先把视图量到尺寸后发回的程序消息（文件列表宽）归约、同步，最多四轮，截到的是稳定以后的画面；四轮后还有消息就打印一行提示。
 - 有激活的对话框时同样先走完进场动效。

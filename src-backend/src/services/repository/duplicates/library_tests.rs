@@ -128,6 +128,28 @@ fn copies_are_grouped_and_the_first_collected_is_kept() {
     assert_eq!(shelf.same().0.len(), 1);
 }
 
+/// 要留的那份是不是真的最早收：按真的先后，一样早的、说不准的都不算。
+#[test]
+fn the_kept_copy_is_the_earliest_only_when_it_really_is() {
+    let shelf = Shelf::new("same-earliest", &[("甲.txt", "内容"), ("乙乙.txt", "内容")]);
+    let earliest = |one: &str, two: &str| {
+        shelf.describe("甲.txt", "addedToLibraryAt", one.into());
+        shelf.describe("乙乙.txt", "addedToLibraryAt", two.into());
+        let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+        same.groups[0].kept_is_earliest
+    };
+    assert!(earliest(
+        "2026-01-01T16:00:00+08:00",
+        "2026-01-01T09:00:00Z"
+    ));
+    assert!(!earliest(
+        "2026-01-01T17:00:00+08:00",
+        "2026-01-01T09:00:00Z"
+    ));
+    assert!(!earliest("2026-01-01T08:00:00Z", "说不准"));
+    assert!(!earliest("说不准", "也说不准"));
+}
+
 /// 硬链接认得出是同一个文件，不算能省的；和要留的那份不是一个文件的照样算。
 #[test]
 fn a_hard_link_is_told_apart_and_frees_nothing() {

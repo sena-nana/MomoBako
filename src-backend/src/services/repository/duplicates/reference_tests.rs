@@ -1,0 +1,170 @@
+//! 谁用着一份：读得出引用的按写着的路径认，读不了的才看放在一起的有谁。
+
+use super::super::test_support::*;
+use super::library_tests::Shelf;
+use super::*;
+use serde_json::json;
+
+/// 照解析模型的插件那样声明：glTF、OBJ 和 MTL 读得出引用，FBX 读不了。
+pub(super) fn install_model_reader(shelf: &Shelf) {
+    install_contributing_plugin(
+        &shelf.state,
+        "test.parser.model",
+        json!({ "nearbyFiles": {
+            "extensions": ["fbx"],
+            "references": [
+                { "extensions": ["gltf"], "jsonPointers": ["/buffers/*/uri", "/images/*/uri"] },
+                { "extensions": ["obj"], "lineWords": ["mtllib"] },
+                { "extensions": ["mtl"], "lineWords": ["map_Kd", "map_Bump"] }
+            ]
+        } }),
+    );
+}
+
+/// 每份用着它的是谁，按路径排。没有的不列。
+fn users(shelf: &Shelf) -> Vec<(String, String)> {
+    let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+    let copies = same.groups.into_iter().flat_map(|group| group.copies);
+    let mut found: Vec<_> = copies
+        .filter_map(|copy| Some((copy.picture.path, copy.picture.part_of?.name)))
+        .collect();
+    found.sort();
+    found
+}
+
+fn pairs(found: &[(&str, &str)]) -> Vec<(String, String)> {
+    let owned = |(path, user): &(&str, &str)| (path.to_string(), user.to_string());
+    found.iter().map(owned).collect()
+}
+
+/// 模型和贴图放在并列的两个文件夹里，照写着的路径认得出；没写到的那份不算。
+#[test]
+fn a_model_finds_its_texture_in_the_folder_beside() {
+    let gltf = r#"{ "images": [{ "uri": "../textures/%E6%9C%A8%20%E7%BA%B9.png" }, { "uri": "data:image/png;base64,AA" }] }"#;
+    let shelf = Shelf::new(
+        "references-model",
+        &[
+            ("甲/scenes/甲.gltf", gltf),
+            ("甲/textures/木 纹.png", "木纹"),
+            ("甲/别的/木 纹.png", "木纹"),
+        ],
+    );
+    install_model_reader(&shelf);
+    assert_eq!(
+        users(&shelf),
+        pairs(&[("甲/textures/木 纹.png", "甲.gltf")])
+    );
+}
+
+/// 没写到它的说明文件不挡着；写到它的说得出是哪个。
+#[test]
+fn a_page_without_references_does_not_stand_in_the_way() {
+    let page = "<p title='x'>封面</p><img src=\"img/%E5%B0%81%E9%9D%A2.png?v=2#a\">";
+    let shelf = Shelf::new(
+        "references-page",
+        &[
+            ("甲/README.md", "# 说明\n没有图，也没有链接。"),
+            ("甲/图.png", "图"),
+            ("乙/README.md", "[官网](https://example.com/图.png)"),
+            ("乙/图.png", "图"),
+            ("丙/index.html", page),
+            ("丙/img/封面.png", "封面"),
+            ("丁/封面.png", "封面"),
+        ],
+    );
+    assert_eq!(users(&shelf), pairs(&[("丙/img/封面.png", "index.html")]));
+}
+
+/// OBJ 写着材质库，材质库写着贴图，各说各的。
+#[test]
+fn a_material_library_is_read_line_by_line() {
+    let shelf = Shelf::new(
+        "references-obj",
+        &[
+            ("甲/甲.obj", "mtllib 甲.mtl\nv 0 0 0\n"),
+            ("甲/甲.mtl", "newmtl a\nmap_Kd -s 1 1 1 图/木.png\n"),
+            ("甲/图/木.png", "木纹"),
+            ("乙/甲.mtl", "newmtl a\nmap_Kd -s 1 1 1 图/木.png\n"),
+            ("乙/木.png", "木纹"),
+        ],
+    );
+    install_model_reader(&shelf);
+    assert_eq!(
+        users(&shelf),
+        pairs(&[("甲/图/木.png", "甲.mtl"), ("甲/甲.mtl", "甲.obj")])
+    );
+}
+
+/// 读不出引用的（格式认不得、写坏了、太大）才看放在一起的有谁，并列的文件夹也算；说得出是猜的。
+#[test]
+fn unreadable_files_are_only_guessed() {
+    let large = " ".repeat((8 << 20) + 1);
+    let shelf = Shelf::new(
+        "references-guess",
+        &[
+            ("甲/scenes/甲.fbx", "二进制"),
+            ("甲/textures/木.png", "木纹"),
+            ("乙/乙.gltf", "{ 写坏了"),
+            ("乙/木.png", "木纹"),
+            ("丙/丙.gltf", &large),
+            ("丙/木.png", "木纹"),
+            ("丁/丁.gltf", "{}"),
+            ("丁/木.png", "木纹"),
+            // 最外层什么都放，并列的不猜。
+            ("戊/木.png", "木纹"),
+            ("己/己.fbx", "另一个"),
+        ],
+    );
+    install_model_reader(&shelf);
+    let guessed = [
+        ("丙/木.png", "丙.gltf"),
+        ("乙/木.png", "乙.gltf"),
+        ("甲/textures/木.png", "甲.fbx"),
+    ];
+    assert_eq!(users(&shelf), pairs(&guessed));
+    let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+    let copies = same.groups.iter().flat_map(|group| &group.copies);
+    let mut links = copies.filter_map(|copy| copy.picture.part_of.as_ref());
+    assert!(links.all(|part_of| part_of.link == PartLink::Beside));
+}
+
+/// 引用改了、同步过了，照新的算；没变的不再读磁盘。
+#[test]
+fn references_are_remembered_until_the_file_changes() {
+    let page = "<img src='a.png'>";
+    let shelf = Shelf::new(
+        "references-kept",
+        &[
+            ("甲/index.html", page),
+            ("甲/a.png", "图"),
+            ("乙/a.png", "图"),
+        ],
+    );
+    let expected = pairs(&[("甲/a.png", "index.html")]);
+    assert_eq!(users(&shelf), expected);
+    let file = shelf.repo_root.join("甲/index.html");
+    fs::write(&file, "<p>没有图了</p>").expect("改写");
+    assert_eq!(users(&shelf), expected, "还没同步，照记着的");
+    shelf.sync();
+    assert_eq!(users(&shelf), []);
+}
+
+/// 笔记按名字写的图，放在并列的附件文件夹里也认得出；最外层的说明写到的也算。
+#[test]
+fn notes_and_the_outermost_page_are_followed() {
+    let shelf = Shelf::new(
+        "references-notes",
+        &[
+            ("笔记/一.md", "![[图.png]]"),
+            ("附件/图.png", "图"),
+            ("别处/深/图.png", "图"),
+            ("README.md", "![](截图/封面.png)"),
+            ("截图/封面.png", "封面"),
+            ("别处/封面.png", "封面"),
+        ],
+    );
+    assert_eq!(
+        users(&shelf),
+        pairs(&[("截图/封面.png", "README.md"), ("附件/图.png", "一.md")])
+    );
+}

@@ -36,7 +36,7 @@ mod watch;
 pub(super) use self::address::AskedFrom;
 pub(super) use self::commit::{Collector, Placed, Sentence};
 pub(super) use self::cover::{download_bytes, CoverLimits};
-pub(super) use self::naming::{sanitize_filename, sanitize_segment};
+pub(super) use self::naming::{percent_decode, sanitize_filename, sanitize_segment};
 pub(super) use self::origin::{
     clean as clean_origin, common_site, for_existing as add_to_existing, MORE_SOURCE_URLS,
     PAGE_URL, SOURCE_URL,

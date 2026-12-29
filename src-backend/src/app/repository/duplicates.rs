@@ -1,6 +1,9 @@
-//! 全库查重：列出一样的和看着像的，记下「都留着」。并成一份走任务协议 `DuplicatesMerge`。
+//! 全库查重：列出一样的和看着像的，记下「都留着」，看着像的合成一组。并成一份走任务协议 `DuplicatesMerge`。
 
-use crate::services::repository::{KeepAllRequest, SameFiles, SimilarPictures, SimilarRequest};
+use crate::services::repository::{
+    CombineRequest, KeepAllRequest, MetadataBatchResponse, SameFiles, SimilarPictures,
+    SimilarRequest,
+};
 use crate::services::runtime::RepositoryRuntime;
 
 #[derive(Clone)]
@@ -27,5 +30,13 @@ impl RepositoryDuplicates {
     pub fn keep_all(&self, request: KeepAllRequest) -> Result<Option<String>, String> {
         self.runtime
             .write(|state| state.keep_all_duplicates(request))
+    }
+
+    /// 看着像的合成一组，只动用户看到的那几张。
+    pub fn combine_similar(
+        &self,
+        request: CombineRequest,
+    ) -> Result<MetadataBatchResponse, String> {
+        self.runtime.write(|state| state.combine_similar(request))
     }
 }

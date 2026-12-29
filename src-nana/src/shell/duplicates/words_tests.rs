@@ -1,6 +1,6 @@
 //! 「重复的」页上的字：数目、能省多少、多的去哪，都照列表里读得到的写。
 
-use super::super::super::acceptance::duplicate_scenes::{board, near_board, same_group};
+use super::super::super::acceptance::duplicate_scenes::{board, crowd, near_board, same_group};
 use super::*;
 use crate::backend::services::repository::{PartOf, SameFiles};
 
@@ -70,9 +70,10 @@ fn freed_space_counts_files_on_disk() {
 #[test]
 fn groups_that_break_a_set_are_left_out() {
     let mut group = same_group("map", MB, &[("图/木纹.png", &[]), ("模型/木纹.png", &[])]);
-    group.copies[1].part_of = Some(PartOf {
+    group.copies[1].picture.part_of = Some(PartOf {
         id: "chair".into(),
         name: "椅子".into(),
+        link: PartLink::Member,
     });
     let (words, _) = words_of(&group);
     assert_eq!(
@@ -88,6 +89,49 @@ fn groups_that_break_a_set_are_left_out() {
     assert_eq!(apart_groups(&left), "1 组都有成套东西里的，要逐组定。");
     let chosen = [(group.key.clone(), own)].into_iter().collect();
     assert_eq!(list.together(&chosen).groups, 1);
+}
+
+/// 读到真的引用说会缺，猜的说可能；几种都有时分开说。
+#[test]
+fn how_sure_a_set_is_follows_how_it_was_known() {
+    let part_of = |name: &str, link| PartOf {
+        id: name.into(),
+        name: name.into(),
+        link,
+    };
+    let (uses, beside) = (
+        part_of("椅子.gltf", PartLink::Uses),
+        part_of("椅子.fbx", PartLink::Beside),
+    );
+    assert_eq!(
+        missed(&uses),
+        "「椅子.gltf」用着它，移走后「椅子.gltf」会缺文件"
+    );
+    assert_eq!(missed(&beside), "旁边有「椅子.fbx」，可能用着它");
+    let copies: [(&str, &[&str]); 3] = [("a/图.png", &[]), ("b/图.png", &[]), ("c/图.png", &[])];
+    let mut group = same_group("a", MB, &copies);
+    group.copies[1].picture.part_of = Some(beside);
+    group.copies[2].picture.part_of = Some(uses);
+    assert_eq!(
+        words_of(&group).0.torn,
+        "「椅子.gltf」用着多的这份，移走后「椅子.gltf」会缺文件；多的旁边有「椅子.fbx」，可能用着它"
+    );
+}
+
+/// 一次画不完的写清一共几张、先比几张、剩几张，进回收站的只有画出来的。
+#[test]
+fn a_large_group_says_how_many_are_left() {
+    let words = compared(&crowd(40).groups[0], Closeness::Very, None);
+    assert!(
+        words[0].ends_with("一共 40 张，先比画出来的 24 张，剩下 16 张留在组里接着比。"),
+        "{}",
+        words[0]
+    );
+    assert!(
+        words[1].starts_with("留一张，画出来的其余 23 张进回收站"),
+        "{}",
+        words[1]
+    );
 }
 
 /// 来源自己管文件的库：名字用来源给的，不说会进回收站。
@@ -152,7 +196,7 @@ fn only_facts_that_were_read_are_told() {
         words,
         [
             "看着一样，左边的大。",
-            "留一张，另一张的标签和来历并过来；",
+            "留一张，另一张进回收站，标签和来历并过来，能撤；",
             "或者"
         ]
     );
@@ -176,4 +220,28 @@ fn only_facts_that_were_read_are_told() {
         compared(&unknown, Closeness::Somewhat, None)[0].find("大"),
         None
     );
+}
+
+/// 有一张没读到宽高时，不说哪张大，也不加粗。
+#[test]
+fn an_unread_size_is_not_zero() {
+    let mut poster = near_board().groups[0].clone();
+    (poster.members[1].width, poster.members[1].height) = (None, None);
+    poster.facts.same_pixels = None;
+    let words = compared(&poster, Closeness::Very, None);
+    assert_eq!(words[0], "看着一样。");
+    let facts = picture_facts(&poster, &poster.members[0]);
+    assert!(!facts[0].strong);
+}
+
+/// 时间的写法不一样也按真的先后，不比字符串。
+#[test]
+fn the_earliest_copy_is_told_by_the_backend() {
+    let mut group = same_group("a", MB, &[("春/a.png", &[]), ("夏/a.png", &[])]);
+    group.copies[0].added_at = Some("2026-01-01T16:00:00+08:00".into());
+    group.copies[1].added_at = Some("2026-01-01T09:00:00Z".into());
+    assert_eq!(words_of(&group).1[0].note, "最早收的");
+    group.kept_is_earliest = false;
+    group.copies[1].added_at = Some("2026-01-01T07:00:00+08:00".into());
+    assert_eq!(words_of(&group).1[0].note, "没有标签");
 }

@@ -3,7 +3,7 @@
 //! 同时只有一件：合并锁住别的文件变更，也等着批量编辑和撤销先做完；写进元数据的（合并、合成一组）还锁住正在看的
 //! 素材，免得它带着旧版本号去存。处理好的组先从列表里拿掉，再照后端的重读一遍。
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::super::files::shared_name;
@@ -11,11 +11,12 @@ use super::super::player::yield_files;
 use super::super::status::FailureSource;
 use super::super::{ShellViewModel, operations};
 use super::DuplicateEffect;
-use super::state::kept;
+use super::drawn::Drawn;
+use super::state::{KeptAll, Scattered, kept};
 use super::words;
 use crate::backend::services::repository::{
-    DuplicateKind, DuplicateMergeGroup, DuplicateMergeRequest, DuplicateMergeResponse,
-    KeepAllRequest, ManualGroupChange, MetadataBatchRequest,
+    CombineRequest, DuplicateKind, DuplicateMergeGroup, DuplicateMergeRequest,
+    DuplicateMergeResponse, KeepAllRequest, OperationAction,
 };
 
 /// 有别的改动没做完。
@@ -34,6 +35,7 @@ fn ready(model: &mut ShellViewModel) -> Option<String> {
         model.status.warn(FailureSource::Duplicates, message);
         return None;
     }
+    model.duplicates.kept = None;
     model.workspace.active_repo_id.clone()
 }
 
@@ -93,8 +95,8 @@ pub(super) fn merge_same(model: &mut ShellViewModel, only: Option<&str>) {
     }
 }
 
-/// 正在比的那一组留这一张，别的并过去。
-pub(super) fn keep_picture(model: &mut ShellViewModel, asset_id: &str) {
+/// 画出来的几张里留这一张，别的并过去。没画出来的不动。
+pub(super) fn keep_picture(model: &mut ShellViewModel, drawn: &Drawn, asset_id: &str) {
     let Some(repo_id) = ready(model) else {
         return;
     };
@@ -102,25 +104,20 @@ pub(super) fn keep_picture(model: &mut ShellViewModel, asset_id: &str) {
     if managed(list.and_then(|list| list.pictures.managed_by.as_ref())) {
         return;
     }
-    let group = model.duplicates.comparing();
-    let Some(group) = group.filter(|group| {
-        let mut members = group.members.iter();
-        members.any(|member| member.asset_id == asset_id)
-    }) else {
-        eprintln!("Nana 要留的那一张已经不在这一组里：{asset_id}");
+    let pictures = drawn.pictures();
+    if !pictures.iter().any(|picture| picture.asset_id == asset_id) {
+        eprintln!("Nana 要留的那一张不在画出来的几张里：{asset_id}");
         return;
-    };
+    }
     let others = || {
-        let members = group.members.iter();
-        members.filter(|member| member.asset_id != asset_id)
+        let others = pictures.iter();
+        others.filter(|picture| picture.asset_id != asset_id)
     };
-    let paths = others().map(|member| member.path.clone()).collect();
-    let seen = group.members.iter();
-    let seen = seen.map(|member| (member.asset_id.clone(), member.content_key.clone()));
+    let paths = others().map(|picture| picture.path.clone()).collect();
     let groups = vec![DuplicateMergeGroup {
         keep: asset_id.to_string(),
-        drop: others().map(|member| member.asset_id.clone()).collect(),
-        seen: Some(seen.collect::<BTreeMap<_, _>>()),
+        drop: others().map(|picture| picture.asset_id.clone()).collect(),
+        seen: Some(drawn.seen()),
     }];
     hand_over(model, DuplicateMergeRequest { repo_id, groups }, paths);
 }
@@ -219,8 +216,9 @@ fn report(
             model.status.fail(FailureSource::Duplicates, message);
         } else if !response.cancelled {
             for group in &request.groups {
-                let ids = group.drop.iter().chain([&group.keep]).collect();
-                drop_compared(model, &ids);
+                let gone = group.drop.iter().collect::<HashSet<_>>();
+                let seen = group.drop.iter().chain([&group.keep]).collect();
+                model.duplicates.drop_near(&seen, &gone);
             }
         }
         return;
@@ -254,20 +252,21 @@ fn report(
     }
     model.duplicates.drop_same(&done);
     if !failed.is_empty() {
-        Arc::make_mut(&mut model.duplicates.failures).extend(failed);
+        model.duplicates.note_failures(failed);
     }
 }
 
-/// 看着像的里面正好是这几张的一组处理好了，先拿掉。
-fn drop_compared(model: &mut ShellViewModel, ids: &HashSet<&String>) {
-    let groups = model.duplicates.near.list.iter();
-    let mut groups = groups.flat_map(|list| &list.pictures.groups);
-    let gone = groups.find(|group| {
-        let mut members = group.members.iter();
-        members.all(|member| ids.contains(&member.asset_id))
-    });
-    if let Some(key) = gone.map(|group| group.key.clone()) {
-        model.duplicates.drop_near(&key);
+/// 没并成的组重读以后散了，写在组里的原因看不到了，改在状态区说。
+pub(super) fn tell_scattered(model: &mut ShellViewModel, scattered: Scattered) {
+    let Some(error) = scattered.errors.first() else {
+        return;
+    };
+    if scattered.untold {
+        let message = words::scattered(scattered.errors.len(), error, scattered.left);
+        model.status.warn(FailureSource::Duplicates, message);
+    } else if scattered.left == 0 {
+        // 早就说过的，后来那几组也没了，不再指着它们说。
+        model.status.resolve(FailureSource::Duplicates);
     }
 }
 
@@ -281,11 +280,12 @@ pub(super) fn keep_same(model: &mut ShellViewModel, key: &str) {
         eprintln!("Nana 要都留着的那一组已经不在列表里：{key}");
         return;
     };
-    let copies = group.copies.iter();
+    let copies = group.copies.iter().map(|copy| &copy.picture);
+    let seen = copies.map(|copy| (copy.asset_id.clone(), copy.content_key.clone()));
     let request = KeepAllRequest {
         repo_id,
-        asset_ids: copies.map(|copy| copy.picture.asset_id.clone()).collect(),
         kind: DuplicateKind::Same,
+        seen: seen.collect(),
     };
     model.duplicates.working = true;
     model
@@ -294,25 +294,35 @@ pub(super) fn keep_same(model: &mut ShellViewModel, key: &str) {
         .push(DuplicateEffect::Keep(request));
 }
 
-/// 正在比的不是一回事，以后不再列在一起。
-pub(super) fn apart(model: &mut ShellViewModel) {
+/// 画出来的这几张不是一回事，以后不再列在一起。
+pub(super) fn apart(model: &mut ShellViewModel, drawn: &Drawn) {
     let Some(repo_id) = ready(model) else {
         return;
     };
-    let Some(group) = model.duplicates.comparing() else {
-        return;
-    };
-    let members = group.members.iter();
     let request = KeepAllRequest {
         repo_id,
-        asset_ids: members.map(|member| member.asset_id.clone()).collect(),
         kind: DuplicateKind::Similar,
+        seen: drawn.seen(),
     };
     model.duplicates.working = true;
     model
         .duplicates
         .effects
         .push(DuplicateEffect::Keep(request));
+}
+
+/// 撤掉刚才的「都留着」「不是一回事」，和「最近做过的事」里撤它一样。只动记录，不用让出文件。
+pub(super) fn undo_kept(model: &mut ShellViewModel) {
+    let Some(kept) = model.duplicates.kept.clone() else {
+        eprintln!("Nana 没有刚记下的都留着可撤");
+        return;
+    };
+    let undo = OperationAction::Undo;
+    let started = operations::start(model, undo, kept.operation_id, false, BTreeSet::new());
+    if let Err(error) = started {
+        eprintln!("Nana 现在不能撤销都留着：{error}");
+        model.status.warn(FailureSource::Duplicates, error);
+    }
 }
 
 /// 「都留着」「不是一回事」记好了。
@@ -324,14 +334,22 @@ pub(super) fn kept_all(
     if !settled_here(model, &request.repo_id) {
         return;
     }
-    if let Err(error) = result {
-        eprintln!("Nana 没能记下都留着：{error}");
-        let message = format!("没能记下来：{error}");
-        model.status.fail(FailureSource::Duplicates, message);
-        model.reload_duplicates();
-        return;
-    }
-    let ids = request.asset_ids.iter().collect::<HashSet<_>>();
+    let operation_id = match result {
+        Ok(operation_id) => operation_id,
+        Err(error) => {
+            eprintln!("Nana 没能记下都留着：{error}");
+            let message = format!("没能记下来：{error}");
+            model.status.fail(FailureSource::Duplicates, message);
+            model.reload_duplicates();
+            return;
+        }
+    };
+    // 早就定过的没有记录，也就没有可撤的。
+    model.duplicates.kept = operation_id.map(|operation_id| KeptAll {
+        words: words::kept_all(request.kind, request.seen.len()),
+        operation_id,
+    });
+    let ids = request.seen.keys().collect::<HashSet<_>>();
     match request.kind {
         DuplicateKind::Same => {
             let groups = model.duplicates.same.list.iter();
@@ -345,7 +363,7 @@ pub(super) fn kept_all(
                 .collect();
             model.duplicates.drop_same(&gone);
         }
-        DuplicateKind::Similar => drop_compared(model, &ids),
+        DuplicateKind::Similar => model.duplicates.drop_near(&ids, &HashSet::new()),
     }
     model.reload_duplicates();
 }
@@ -360,40 +378,24 @@ fn settled_here(model: &mut ShellViewModel, repo_id: &str) -> bool {
     true
 }
 
-/// 正在比的合成一组，和多选「合成一组」写的是同一种组。
-pub(super) fn combine(model: &mut ShellViewModel) {
+/// 画出来的这几张合成一组，和多选「合成一组」写的是同一种组。
+pub(super) fn combine(model: &mut ShellViewModel, drawn: &Drawn) {
     let Some(repo_id) = ready(model) else {
         return;
     };
-    let Some(group) = model.duplicates.comparing() else {
-        return;
-    };
-    let names = group.members.iter();
+    let names = drawn.pictures().iter();
     let names = names
-        .map(|member| words::stem(&member.filename))
+        .map(|picture| words::stem(&picture.filename))
         .collect::<Vec<_>>();
-    let title = shared_name(&names);
-    let ids = group.members.iter();
-    let ids = ids
-        .map(|member| member.asset_id.clone())
-        .collect::<Vec<_>>();
-    if !hold(model, &repo_id, ids.iter().cloned().collect()) {
+    let request = CombineRequest {
+        repo_id,
+        title: shared_name(&names),
+        seen: drawn.seen(),
+    };
+    let assets = request.seen.keys().cloned().collect();
+    if !hold(model, &request.repo_id, assets) {
         return;
     }
-    let request = MetadataBatchRequest {
-        repo_id,
-        asset_ids: ids,
-        rating: None,
-        adopt_candidates: false,
-        add_tags: Vec::new(),
-        remove_tags: Vec::new(),
-        patches: Vec::new(),
-        group: Some(ManualGroupChange {
-            id: None,
-            title: Some(title),
-        }),
-        source: None,
-    };
     model.duplicates.working = true;
     model
         .duplicates
@@ -404,23 +406,24 @@ pub(super) fn combine(model: &mut ShellViewModel) {
 /// 合成一组写完了。有几件没写成时说清楚，列表照后端的来。
 pub(super) fn combined(
     model: &mut ShellViewModel,
-    repo_id: &str,
-    asset_ids: &[String],
+    request: &CombineRequest,
     result: Result<Vec<String>, String>,
 ) {
+    let repo_id = &request.repo_id;
     if !settled_here(model, repo_id) {
         model.inspect.end_batch_write(repo_id, None);
         return;
     }
-    release(model, repo_id, |current| {
-        asset_ids.iter().any(|id| id == current)
-    });
+    release(model, repo_id, |current| request.seen.contains_key(current));
     let trouble = match &result {
         Ok(failures) => failures.first(),
         Err(error) => Some(error),
     };
     match trouble {
-        None => drop_compared(model, &asset_ids.iter().collect()),
+        None => {
+            let seen = request.seen.keys().collect();
+            model.duplicates.drop_near(&seen, &HashSet::new());
+        }
         Some(error) => {
             eprintln!("Nana 没能合成一组：{error}");
             let message = format!("没能合成一组：{error}");

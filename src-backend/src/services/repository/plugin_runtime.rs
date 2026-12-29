@@ -265,12 +265,12 @@ impl PluginCatalog {
             .find(|player| player.player_type_id == normalized)
     }
 
-    /// 启用的插件里，哪些格式会用到旁边的文件。
-    pub(super) fn nearby_extensions(&self) -> HashSet<String> {
+    /// 启用的插件里，哪些格式会用到旁边的文件、引用怎么读。写错的读清单时就不收了。
+    pub(super) fn nearby_files(&self) -> Vec<plugin::NearbyFiles> {
         let manifests = self.registrations.values().map(|entry| &entry.manifest);
         manifests
             .filter(|manifest| manifest.enabled)
-            .flat_map(nearby_extensions_of)
+            .filter_map(|manifest| nearby_files_of(manifest).ok())
             .collect()
     }
 
