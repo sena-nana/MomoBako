@@ -6,6 +6,7 @@
 //! - `rewrite`：每一处各自怎么改写，纯函数；
 //! - `records`：标签、标签组、条件、文件夹标签、动作和监视规则在操作记录里的样子；
 //! - `step`：撤销、重做时一处标签怎么走一步；
+//! - `follow`：撤销、重做改名时，标签组照用户后来放的走；
 //! - `names`：并过的旧名字指向谁，没改完的名字先不让动；
 //! - `manage`：颜色、分组；
 //! - `change`：改名、合并、删除的长任务。
@@ -13,6 +14,7 @@
 use super::*;
 
 mod change;
+mod follow;
 mod manage;
 mod names;
 mod query;

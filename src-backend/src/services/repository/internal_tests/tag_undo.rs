@@ -259,3 +259,113 @@ fn a_batch_replaces_old_names_unless_the_user_typed_them() {
         assert_eq!(desk.tags("图/a.png"), ["蓝", expected], "{source:?}");
     }
 }
+
+/// 每个标签组现在的标签，按组的编号。
+fn grouped(desk: &Desk) -> BTreeMap<String, Vec<String>> {
+    let list = desk.state().list_tags(&desk.repo_id()).expect("list");
+    let groups = list.groups.into_iter();
+    groups.map(|group| (group.group_id, group.tags)).collect()
+}
+
+fn grouped_as(groups: [(&str, &[&str]); 2]) -> BTreeMap<String, Vec<String>> {
+    let list = |tags: &[&str]| tags.iter().map(|tag| tag.to_string()).collect();
+    let groups = groups.into_iter();
+    groups
+        .map(|(group, tags)| (group.to_string(), list(tags)))
+        .collect()
+}
+
+/// 改名以后用户把新名字换了组、拿出了组，或者给没有组的放进了组：撤改名时旧名字接新名字现在的位置，
+/// 重做反过来也一样；哪个组里都不留没有素材在用的名字。
+#[test]
+fn undoing_a_rename_keeps_the_group_the_user_chose_since() {
+    let desk = |name: &str, first: &[&str]| {
+        let desk = Desk::new(name);
+        desk.group("甲组", first);
+        desk.group("乙组", &["街景"]);
+        desk
+    };
+    let put = |desk: &Desk, tag: &str, group: &str| {
+        let request = TagSaveRequest {
+            repo_id: desk.repo_id(),
+            name: tag.to_string(),
+            group_id: Some(group.to_string()),
+            ..TagSaveRequest::default()
+        };
+        desk.state().save_tag(request).expect("group");
+    };
+    let redo = |desk: &Desk, operation: &str| {
+        let (state, repo_id) = (desk.state(), &desk.bench.repo_id);
+        let done = apply(state, repo_id, OperationAction::Redo, Some(operation));
+        assert_eq!(done.expect("redo").failures, []);
+    };
+
+    // 换到乙组。
+    let moved = desk("tags-undo-regrouped", &["角色", "蓝"]);
+    let rename = renamed(&moved, "角色", "主角");
+    put(&moved, "主角", "乙组");
+    undone(&moved, &rename);
+    let there = |tag: &str| grouped_as([("甲组", &["蓝"]), ("乙组", &["街景", tag])]);
+    assert_eq!(grouped(&moved), there("角色"));
+    redo(&moved, &rename);
+    assert_eq!(grouped(&moved), there("主角"));
+    undone(&moved, &rename);
+    assert_eq!(grouped(&moved), there("角色"));
+    // 撤完又换回当时的组，重做站回当时的位置。
+    put(&moved, "角色", "甲组");
+    redo(&moved, &rename);
+    assert_eq!(
+        grouped(&moved),
+        grouped_as([("甲组", &["主角", "蓝"]), ("乙组", &["街景"])])
+    );
+
+    // 拿出组：不放回去。
+    let taken = desk("tags-undo-ungrouped", &["角色", "蓝"]);
+    let rename = renamed(&taken, "角色", "主角");
+    put(&taken, "主角", "");
+    let without = grouped_as([("甲组", &["蓝"]), ("乙组", &["街景"])]);
+    undone(&taken, &rename);
+    assert_eq!(grouped(&taken), without);
+    redo(&taken, &rename);
+    assert_eq!(grouped(&taken), without);
+
+    // 本来没有组，改名以后才放进去。
+    let added = desk("tags-undo-grouped-later", &["蓝"]);
+    let rename = renamed(&added, "角色", "主角");
+    put(&added, "主角", "乙组");
+    undone(&added, &rename);
+    assert_eq!(grouped(&added), there("角色"));
+    redo(&added, &rename);
+    assert_eq!(grouped(&added), there("主角"));
+
+    // 改名以后另外给一件打了新名字：撤完它还有素材在用，留在用户放的组里。
+    let used = desk("tags-undo-still-used", &["角色", "蓝"]);
+    let rename = renamed(&used, "角色", "主角");
+    put(&used, "主角", "乙组");
+    used.tag("图/内/c.png", &["主角"]);
+    undone(&used, &rename);
+    let both = grouped(&used).remove("乙组").expect("group");
+    assert_eq!(both.len(), 3, "{both:?}");
+    assert!(both.contains(&"角色".to_string()) && both.contains(&"主角".to_string()));
+}
+
+/// 并到本来就有的标签里：撤的时候那个标签自己的组不动，旧名字回原来的组。
+#[test]
+fn undoing_a_merge_leaves_the_other_tag_where_the_user_put_it() {
+    let desk = Desk::new("tags-undo-merge-regrouped");
+    desk.group("甲组", &["角色", "人物"]);
+    desk.group("乙组", &["街景"]);
+    let merge = renamed(&desk, "角色", "人物");
+    let request = TagSaveRequest {
+        repo_id: desk.repo_id(),
+        name: "人物".to_string(),
+        group_id: Some("乙组".to_string()),
+        ..TagSaveRequest::default()
+    };
+    desk.state().save_tag(request).expect("group");
+    undone(&desk, &merge);
+    assert_eq!(
+        grouped(&desk),
+        grouped_as([("甲组", &["角色"]), ("乙组", &["街景", "人物"])])
+    );
+}

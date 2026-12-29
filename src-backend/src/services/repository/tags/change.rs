@@ -244,6 +244,7 @@ impl Job {
         let renamed = Renamed {
             from: self.from.clone(),
             into: self.into.clone(),
+            merged: self.merged,
         };
         let renamed = serde_json::to_string(&renamed).map_err(json_error)?;
         let operation = Operation::begin(state, repo_id, origin, OperationKind::Tag, describe)?;

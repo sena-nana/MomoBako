@@ -156,6 +156,7 @@ fn stepped(
 }
 
 /// 把一行恢复成做之前（退回）或做之后（重做）的样子，同一个事务里记下这一项的新状态。
+/// 返回归来源管的有没有动，动了要写回去。
 fn restore_in(
     site: &Site<'_>,
     tx: &Transaction<'_>,
@@ -175,7 +176,8 @@ fn restore_in(
     let kind = kind_named(kind)?;
     let current = (kind.read)(site, tx, id)?;
     let what = (item.operation_id.as_str(), kind.name, id);
-    let wanted = match tags::step_record(site, tx, what, current.as_ref(), (from, to))? {
+    let stepped_tag = tags::step_record(site, tx, what, current.as_ref(), (from, to))?;
+    let wanted = match stepped_tag.row {
         Some(wanted) => wanted,
         None => stepped(current.as_ref(), from, to, kind.sparse)?,
     };
@@ -186,7 +188,7 @@ fn restore_in(
         test_support::operation_crash_point("written");
     }
     save_item(tx, item).map_err(db_error)?;
-    Ok(changed)
+    Ok(stepped_tag.beside || (changed && tags::kept_in_source(kind.name)))
 }
 
 /// 把连着的几行一起恢复，各自成不成分开说。
@@ -210,9 +212,7 @@ pub(super) fn restore(
             .map_err(db_error)?;
         let result = restore_in(site, &tx, item, direction);
         match &result {
-            Ok(changed) => {
-                in_source |= *changed && tags::kept_in_source(split_target(&item.target).0);
-            }
+            Ok(changed) => in_source |= changed,
             Err(_) => tx
                 .execute_batch("ROLLBACK TO restore_row")
                 .map_err(db_error)?,

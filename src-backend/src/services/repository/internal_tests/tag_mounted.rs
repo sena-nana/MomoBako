@@ -416,6 +416,44 @@ fn a_crash_after_the_source_is_written_loses_nothing() {
     }
 }
 
+/// 撤到一半，来源写好了、这边还没提交就断电：下次接着撤完，两边都回到原来的样子，不会撤一半留一半。
+#[test]
+fn a_crash_after_an_undo_wrote_the_source_is_carried_on() {
+    for crash in ["b.png", STATE] {
+        for synced in [false, true] {
+            let case = format!("{crash} 同步 {synced}");
+            let mounted = Mounted::new("tags-mounted-undo-crash");
+            let before = mounted.here();
+            let done = mounted.change(&["角色"], Some("人物"));
+            let operation = done.operation_id.expect("operation");
+            mounted.source.borrow_mut().crash = Some(crash);
+            let crashed = catch_unwind(AssertUnwindSafe(|| mounted.undo(&operation)));
+            assert!(crashed.is_err(), "{case}");
+            if synced {
+                mounted.sync();
+            }
+            // 随便做一件别的，开头先收拾没撤完的。
+            let state = mounted.desk.state();
+            state
+                .save_tag(TagSaveRequest {
+                    repo_id: mounted.repo_id.clone(),
+                    name: "蓝".to_string(),
+                    color: Some("#0000ff".to_string()),
+                    group_id: None,
+                })
+                .expect("color");
+            assert_eq!(mounted.here(), before, "{case}");
+            mounted.same_as_source();
+            let source = mounted.source.borrow();
+            assert_eq!(source.groups[0].1, ["街景", "角色"], "{case}");
+            let smart = source.smart_folder.as_ref().expect("smart").to_string();
+            assert!(smart.contains("角色"), "{case}：{smart}");
+            let resolved = state.resolve_tag(&mounted.repo_id, "角色");
+            assert_eq!(resolved.expect("resolve").merged_into, None, "{case}");
+        }
+    }
+}
+
 /// 断电以后那一处一时写不进去：说不准写没写成的留着，不当成没动过，写得进去了照样撤得回来。
 #[test]
 fn a_place_that_can_not_be_settled_is_still_undone_later() {
@@ -464,4 +502,26 @@ fn records_are_undone_together_and_written_once() {
     assert_eq!(outcome.failures, []);
     assert_eq!(mounted.source.borrow().state_writes, writes + 1);
     assert_eq!(mounted.source.borrow().groups[0].1, ["街景", "角色"]);
+}
+
+/// 来源里的组也跟着用户后来换的走，写回去的没有没人用的名字。
+#[test]
+fn an_undone_rename_is_written_back_to_the_group_the_user_chose() {
+    let mounted = Mounted::new("tags-mounted-regrouped");
+    let second = ("地点".to_string(), vec!["海边".to_string()]);
+    mounted.source.borrow_mut().groups.push(second);
+    mounted.sync();
+    let done = mounted.change(&["角色"], Some("主角"));
+    let request = TagSaveRequest {
+        repo_id: mounted.repo_id.clone(),
+        name: "主角".to_string(),
+        group_id: Some("地点".to_string()),
+        ..TagSaveRequest::default()
+    };
+    mounted.desk.state().save_tag(request).expect("group");
+    let outcome = mounted.undo(&done.operation_id.expect("operation"));
+    assert_eq!(outcome.failures, []);
+    let source = mounted.source.borrow();
+    assert_eq!(source.groups[0].1, ["街景"]);
+    assert_eq!(source.groups[1].1, ["海边", "角色"]);
 }

@@ -5,8 +5,10 @@
 //! - 换成现在的名字以后，当时的增减看不出来了（改名本身后来又被改名），就不能算撤完：回一句先撤那一次，
 //!   等那一次撤了再来。
 //!
-//! 改名和合并还要成对地看：新名字已经被用户去掉的，撤的时候不加旧名字；重做反过来也一样。
+//! 改名和合并还要成对地看：新名字已经被用户去掉的，撤的时候不加旧名字；重做反过来也一样。标签组也成对地看，
+//! 见 `follow`。
 
+use super::follow;
 use super::records::tags_row;
 use super::rewrite::has_tag;
 use super::*;
@@ -20,8 +22,26 @@ const RENAMED_SINCE: &str = "后来又改了名，先撤那一次";
 pub(in super::super) struct TagStep {
     /// 这件事以后才有的指向。以前就有的不算：那以后打的旧名字是用户自己要的。
     since: Renames,
-    /// 这件事是改名、合并或删除时，旧名字和新名字（都是小写）。
-    own: Option<(HashSet<String>, Option<String>)>,
+    /// 这件事是改名、合并或删除时，它换的名字。
+    pub(super) own: Option<Own>,
+}
+
+/// 改名、合并或删除自己换的名字，都是小写。
+pub(super) struct Own {
+    pub olds: HashSet<String>,
+    /// 删除没有新名字。
+    pub new: Option<String>,
+    /// 新名字本来就有。
+    pub merged: bool,
+    /// 小写的名字当时怎么写。
+    names: HashMap<String, String>,
+}
+
+impl Own {
+    /// 小写的名字和它的写法。
+    pub(super) fn named<'n>(&'n self, key: &'n str) -> (&'n str, &'n str) {
+        (key, self.names.get(key).map_or(key, String::as_str))
+    }
 }
 
 /// 改名、合并和删除在操作里留的一句，见 [`super::super::operation::Operation::with_detail`]。
@@ -29,6 +49,9 @@ pub(in super::super) struct TagStep {
 pub(super) struct Renamed {
     pub from: Vec<String>,
     pub into: Option<String>,
+    /// 新名字本来就有。
+    #[serde(default)]
+    pub merged: bool,
 }
 
 impl TagStep {
@@ -52,15 +75,22 @@ impl TagStep {
             })
             .map_err(db_error)?;
         let detail = detail.filter(|_| kind == OperationKind::Tag.as_str());
-        let own: Option<(HashSet<String>, Option<String>)> = detail
+        let own = detail
             .map(|detail| serde_json::from_str::<Renamed>(&detail).map_err(json_error))
             .transpose()?
-            .map(|own| {
-                let from = own.from.iter().map(|tag| tag_key(tag)).collect();
-                (from, own.into.map(|tag| tag_key(&tag)))
+            .map(|own| Own {
+                olds: own.from.iter().map(|tag| tag_key(tag)).collect(),
+                new: own.into.as_deref().map(tag_key),
+                merged: own.merged,
+                names: own
+                    .from
+                    .into_iter()
+                    .chain(own.into)
+                    .map(|tag| (tag_key(&tag), tag))
+                    .collect(),
             });
         let mut since = names::pointing_since(connection, repo_id, &created_at)?;
-        if let Some((olds, new)) = &own {
+        if let Some(Own { olds, new, .. }) = &own {
             // 自己留下的指向不算后来改的：监视规则比它先退。
             since.retain(|(old, now)| !(olds.contains(old) && new.as_ref() == Some(&tag_key(now))));
         }
@@ -98,7 +128,7 @@ impl TagStep {
         let added = to.iter().filter(|tag| find(from, tag).is_none());
         // 同一件事里两次改动之间用户自己增减的，不归它管。
         let own = |tag: &str| {
-            self.own.as_ref().is_none_or(|(olds, new)| {
+            self.own.as_ref().is_none_or(|Own { olds, new, .. }| {
                 let key = tag_key(tag);
                 olds.contains(&key) || new.as_ref() == Some(&key)
             })
@@ -147,7 +177,7 @@ impl TagStep {
 
     /// 改名时要加上 `tag`，和它成对的那一头在不在：不在了是用户已经把这个标签去掉了。
     fn partner_stays(&self, current: &[String], from: &[String], tag: &str) -> bool {
-        let Some((olds, new)) = &self.own else {
+        let Some(Own { olds, new, .. }) = &self.own else {
             return true;
         };
         let partner = |key: &String| match new {
@@ -167,58 +197,128 @@ impl TagStep {
     }
 }
 
-/// 标签管的几类记录现在的一行照当时从 `from` 到 `to` 走一步；不归这里管的是空的，由操作记录按列比。
+/// 标签管的几类记录走一步的结果。
+#[derive(Default)]
+pub(in super::super) struct Stepped {
+    /// 这一行要变成什么样；空的是不归这里管，由操作记录按列比。
+    pub row: Option<Option<Row>>,
+    /// 旁边的标签组跟着动了，已经写好。
+    pub beside: bool,
+}
+
+/// 标签管的几类记录现在的一行照当时从 `from` 到 `to` 走一步。
 pub(in super::super) fn step_record(
     site: &Site<'_>,
-    connection: &Connection,
+    tx: &Transaction<'_>,
     (operation_id, kind, id): (&str, &str, &str),
     current: Option<&Row>,
     (from, to): (&Option<Row>, &Option<Row>),
-) -> Result<Option<Option<Row>>, String> {
-    let step = || TagStep::load(connection, site.library(), operation_id);
+) -> Result<Stepped, String> {
+    let step = || TagStep::load(tx, site.library(), operation_id);
     if kind == TAG_GROUP_MEMBER.name {
-        let key = id.split_once('/').map_or("", |(_, key)| key);
-        if step()?.renamed_since(key) {
-            return Err(RENAMED_SINCE.to_string());
-        }
-        // 来源同步过的次序会重排，新放进去和拿出来的只看是不是它。
-        let same = |row: &Option<Row>| match (current, row) {
-            (Some(current), Some(row)) => current.get("tag") == row.get("tag"),
-            (current, row) => current.is_none() && row.is_none(),
+        return step_member(tx, site, (operation_id, id), &step()?, current, (from, to));
+    }
+    if kind == TAG_INFO.name {
+        // 指向一退一进，标签组跟着；它自己这一行按列比。
+        let pointed = |row: &Option<Row>| {
+            let row = row.as_ref();
+            row.is_some_and(|row| row.contains_key("mergedInto"))
         };
-        let whole = from.is_none() || to.is_none();
-        return Ok(match (whole && same(to), whole && same(from)) {
-            (true, _) => Some(current.cloned()),
-            (_, true) => Some(to.clone()),
-            _ => None,
-        });
-    }
-    if [FOLDER_TAGS.name, WATCH_TAGS.name].contains(&kind) {
-        let list =
-            |row: Option<&Row>| metadata_tags_from_tag_groups(row.and_then(|row| row.get("tags")));
-        let known = list(current);
-        let next = step()?.tags(&known, &list(from.as_ref()), &list(to.as_ref()))?;
-        if next == known {
-            return Ok(Some(current.cloned()));
-        }
-        let keep = kind == WATCH_TAGS.name || !next.is_empty();
-        return Ok(Some(keep.then(|| tags_row(&next))));
-    }
-    if [SMART_FOLDER.name, ACTION.name].contains(&kind) {
-        let (Some(from), Some(to)) = (from, to) else {
-            return Ok(None);
+        let beside = pointed(from) != pointed(to) && {
+            let way = (id, pointed(from));
+            follow::places(tx, site.library(), operation_id, &step()?, way)?
         };
-        let mut row = current.ok_or("已经不在了")?.clone();
-        for key in from.keys().chain(to.keys()) {
-            let next = step_value(row.get(key), from.get(key), to.get(key))?;
-            match next {
-                Some(next) => row.insert(key.clone(), next),
-                None => row.remove(key),
-            };
-        }
-        return Ok(Some(Some(row)));
+        return Ok(Stepped { row: None, beside });
     }
-    Ok(None)
+    let row = if [FOLDER_TAGS.name, WATCH_TAGS.name].contains(&kind) {
+        Some(step_list(kind, &step()?, current, (from, to))?)
+    } else if [SMART_FOLDER.name, ACTION.name].contains(&kind) {
+        step_columns(current, (from, to))?
+    } else {
+        None
+    };
+    Ok(Stepped { row, beside: false })
+}
+
+/// 标签组里的一个标签。新名字已经不在当时那一组的，旧名字不放回来，它跟到哪去由 [`follow::places`] 管。
+fn step_member(
+    tx: &Transaction<'_>,
+    site: &Site<'_>,
+    (operation_id, id): (&str, &str),
+    step: &TagStep,
+    current: Option<&Row>,
+    (from, to): (&Option<Row>, &Option<Row>),
+) -> Result<Stepped, String> {
+    let (group_id, key) = id.split_once('/').unwrap_or_default();
+    if step.renamed_since(key) {
+        return Err(RENAMED_SINCE.to_string());
+    }
+    let stay = |beside| Stepped {
+        row: Some(current.cloned()),
+        beside,
+    };
+    if let (Some(_), Some(to)) = (from, to) {
+        let tag = to.get("tag").and_then(Value::as_str);
+        return match tag.filter(|_| current.is_none() && step.own.is_some()) {
+            Some(tag) => follow::respell(tx, site.library(), key, tag).map(stay),
+            None => Ok(Stepped::default()),
+        };
+    }
+    // 来源同步过的次序会重排，新放进去和拿出来的只看是不是它。
+    let same = |row: &Option<Row>| match (current, row) {
+        (Some(current), Some(row)) => current.get("tag") == row.get("tag"),
+        (current, row) => current.is_none() && row.is_none(),
+    };
+    if same(to) {
+        return Ok(stay(false));
+    }
+    if !same(from) {
+        return Ok(Stepped::default());
+    }
+    let place = (group_id, key);
+    if to.is_some() && follow::partner_left(tx, site.library(), operation_id, step, place)? {
+        return Ok(stay(false));
+    }
+    Ok(Stepped {
+        row: Some(to.clone()),
+        beside: false,
+    })
+}
+
+/// 文件夹标签和监视规则的一串标签。
+fn step_list(
+    kind: &str,
+    step: &TagStep,
+    current: Option<&Row>,
+    (from, to): (&Option<Row>, &Option<Row>),
+) -> Result<Option<Row>, String> {
+    let list =
+        |row: Option<&Row>| metadata_tags_from_tag_groups(row.and_then(|row| row.get("tags")));
+    let known = list(current);
+    let next = step.tags(&known, &list(from.as_ref()), &list(to.as_ref()))?;
+    if next == known {
+        return Ok(current.cloned());
+    }
+    let keep = kind == WATCH_TAGS.name || !next.is_empty();
+    Ok(keep.then(|| tags_row(&next)))
+}
+
+/// 条件和动作：记着的每一列各自走一步。
+fn step_columns(
+    current: Option<&Row>,
+    (from, to): (&Option<Row>, &Option<Row>),
+) -> Result<Option<Option<Row>>, String> {
+    let (Some(from), Some(to)) = (from, to) else {
+        return Ok(None);
+    };
+    let mut row = current.ok_or("已经不在了")?.clone();
+    for key in from.keys().chain(to.keys()) {
+        match step_value(row.get(key), from.get(key), to.get(key))? {
+            Some(next) => row.insert(key.clone(), next),
+            None => row.remove(key),
+        };
+    }
+    Ok(Some(Some(row)))
 }
 
 /// 一段内容只改当时变了的那几格，别的格子后来怎么改都不管。变了的那一格要么还是 `from`，要么已经是 `to`。
@@ -275,9 +375,11 @@ mod tests {
         let pair = |(old, new): &(&str, &str)| (old.to_string(), new.to_string());
         TagStep {
             since: Renames::pointers(since.iter().map(pair)),
-            own: own.map(|(from, into)| {
-                let from = list(from).into_iter().collect();
-                (from, into.map(str::to_string))
+            own: own.map(|(from, into)| Own {
+                olds: list(from).into_iter().collect(),
+                new: into.map(str::to_string),
+                merged: false,
+                names: HashMap::new(),
             }),
         }
     }

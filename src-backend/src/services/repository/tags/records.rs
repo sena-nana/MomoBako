@@ -304,7 +304,7 @@ fn read_member(
         .map_err(db_error)
 }
 
-fn write_member(
+pub(super) fn write_member(
     repo_id: &LibraryKey,
     tx: &Transaction<'_>,
     id: &str,
