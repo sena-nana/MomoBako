@@ -217,12 +217,9 @@ impl WriteHold for Timed {
     }
 }
 
-/// 十万件的合集、五万件的文件夹：拖一件、撤销删合集各要多久。很慢，平时不跑：
-/// `cargo test -p momobako-backend --lib order_scale -- --ignored --nocapture`。
-#[test]
-#[ignore = "十万件很慢，只在需要时手动跑"]
-fn order_scale_drags_in_time() {
-    let bench = Bench::new("order-scale");
+/// 十万件的合集「甲」，其中五万件直接放在文件夹「大」里。交回合集的编号，和停着后台索引的凭证。
+fn crowded(name: &str) -> (Bench, String, impl Drop) {
+    let bench = Bench::new(name);
     let id = save(&bench, "甲", None).collection_id;
     let connection = open(&bench.state, &bench.repo_id);
     let library = library_of(&bench.state, &bench.repo_id);
@@ -249,8 +246,18 @@ fn order_scale_drags_in_time() {
         .expect("members");
     // 搜索索引在后台收这十万件，会来抢写锁，量的不是它。
     let database = PathBuf::from(connection.path().expect("path"));
-    let _still = background::pause(&database).expect("pause");
+    let still = background::pause(&database).expect("pause");
     drop(connection);
+    (bench, id, still)
+}
+
+/// 十万件的合集、五万件的文件夹：拖一件、撤销删合集各要多久。很慢，平时不跑：
+/// `cargo test --release -p momobako-backend --lib order_scale -- --ignored --nocapture`。
+/// 上限照发布档定的，撤销删合集那里约 2.1 秒；调试档要慢一倍，会压着 4 秒的线。
+#[test]
+#[ignore = "十万件很慢，只在需要时手动跑"]
+fn order_scale_drags_in_time() {
+    let (bench, id, _still) = crowded("order-scale");
     let drag = |place: &OrderContainer, moved: usize, before: usize| {
         let started = Instant::now();
         let request = ArrangeRequest {
@@ -320,6 +327,64 @@ fn order_scale_drags_in_time() {
     );
 }
 
+/// 十万件的次序撤销、重做、断电以后收拾，占写锁最久多久。跑法和 [`order_scale_drags_in_time`] 一样。
+#[test]
+#[ignore = "十万件很慢，只在需要时手动跑"]
+fn order_scale_undoes_in_turns() {
+    let (bench, id, _still) = crowded("order-scale-undo");
+    let apply = |action: OperationAction, turn: &dyn WriteHold| {
+        let request = OperationRequest {
+            repo_id: bench.repo_id.clone(),
+            action,
+            operation_id: None,
+        };
+        let applied =
+            (bench.state).apply_operation(request, turn, &NeverCancelled, &mut |_| Ok(()));
+        assert_eq!(applied.expect("撤销或重做").failures, []);
+    };
+    let timed = |what: &str, work: &dyn Fn(&Timed)| {
+        let (turn, started) = (Timed::default(), Instant::now());
+        turn.hold(&mut || {
+            work(&turn);
+            Ok(())
+        })
+        .expect("做");
+        let longest = turn.longest.get();
+        println!("{what} {:?}，占写锁最久一次 {longest:?}", started.elapsed());
+        longest
+    };
+    let limit = Duration::from_secs(2);
+    let cut = |action: OperationAction| {
+        set_operation_crash(Some(("stepped", 3)));
+        let cut = catch_unwind(AssertUnwindSafe(|| apply(action, &Alone)));
+        assert!(cut.is_err(), "断在写到一半");
+    };
+    for (name, place) in [
+        ("合集", OrderContainer::Collection(id.clone())),
+        ("文件夹", OrderContainer::Folder("大".to_string())),
+    ] {
+        Timed::default().run(&bench, &place, 9_001, 501);
+        let undo = &|turn: &Timed| apply(OperationAction::Undo, turn);
+        let redo = &|turn: &Timed| apply(OperationAction::Redo, turn);
+        assert!(timed(&format!("{name}撤销"), undo) < limit);
+        assert!(timed(&format!("{name}重做"), redo) < limit);
+        cut(OperationAction::Undo);
+        let recover =
+            &|turn: &Timed| recover_operations(&bench.state, &bench.repo_id, turn).expect("收拾");
+        assert!(timed(&format!("{name}打开时收拾"), recover) < limit);
+        cut(OperationAction::Redo);
+        // 不是打开资源库，是别的事先来：占着写锁一次收完。
+        timed(&format!("{name}被别的事顺带收拾"), &|_| {
+            save(&bench, "别的事", None);
+        });
+    }
+    let deleted = bench.state.delete_collection(&bench.repo_id, &id);
+    deleted.expect("删");
+    timed("撤销删合集", &|turn| {
+        apply(OperationAction::Undo, turn)
+    });
+}
+
 /// 排好图里的两张，再问：图里的先后，和照不照手动的看。
 fn state_of(bench: &Bench) -> (Vec<&'static str>, bool) {
     let folders = bench.state.list_folder_info(&bench.repo_id).expect("info");
@@ -351,7 +416,7 @@ fn an_order_cut_short_is_finished_next_time() {
         }));
         assert!(cut.is_err(), "{point}");
         assert!(!state_of(&bench).1, "{point}：没写完时不照手动的看");
-        recover_operations(&bench.state, &bench.repo_id).expect("收拾");
+        recover_operations(&bench.state, &bench.repo_id, &Alone).expect("收拾");
         let expected = vec!["图/b.png", "图/a.png", "图/内/c.png"];
         assert_eq!(state_of(&bench), (expected, true), "{point}");
         assert_eq!(bench.list().len(), 1);
@@ -409,7 +474,7 @@ fn a_cancelled_order_leaves_nothing_behind() {
     set_operation_crash(Some(("sliced back", 0)));
     let last = CancelAt((cancelled - 1).into());
     assert!(catch_unwind(AssertUnwindSafe(|| run(&last))).is_err());
-    recover_operations(&bench.state, &bench.repo_id).expect("收拾");
+    recover_operations(&bench.state, &bench.repo_id, &Alone).expect("收拾");
     assert_eq!((placements(&bench), state_of(&bench).1), (0, false));
 }
 

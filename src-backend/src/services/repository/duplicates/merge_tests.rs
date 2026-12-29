@@ -341,7 +341,7 @@ fn an_interrupted_merge_is_finished_and_can_be_undone() {
         crashed += 1;
         shelf
             .state
-            .recover_operations(&shelf.repo_id)
+            .recover_operations(&shelf.repo_id, &Alone)
             .expect("恢复");
         // 已经登记的那几组接过来的和进回收站的都齐，没轮到的一样没动。
         assert!(!shelf.repo_root.join(DROP).exists(), "{point}-{after}");
@@ -371,7 +371,7 @@ fn an_interrupted_undo_brings_everything_back() {
         set_operation_crash(None);
         shelf
             .state
-            .recover_operations(&shelf.repo_id)
+            .recover_operations(&shelf.repo_id, &Alone)
             .expect("恢复");
         assert_same(&shelf, &before);
     }

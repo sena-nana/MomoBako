@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use crate::backend::services::repository::{FileBrowserSnapshot, SearchSort};
 
+use super::super::collections::{Place, Unrecorded};
 use super::super::field_labels::field_label;
 use super::browse::{BrowsePending, INITIAL_PAGE_SIZE};
 use super::{DisplayMode, FileContext, FileRow, FilesEffect, FilesState};
@@ -218,13 +219,32 @@ impl FilesState {
         changed
     }
 
-    /// 眼前的列表当场排好了，后端还在记：先不重读，在途的读取也不用。
-    pub(in crate::shell) fn hold_order(&mut self) {
-        self.order_held = true;
+    /// 眼前的列表当场排好了，后端还在记：这一处先不重读，在途的读取也不用。
+    pub(in crate::shell) fn hold_order(&mut self, at: Unrecorded) {
+        self.order_held = Some(at);
+        self.pending = None;
+        self.loading_more = false;
     }
 
-    pub(in crate::shell) fn release_order(&mut self) {
-        self.order_held = false;
+    /// 这一处定下来了，不管现在看着哪里都不再挡。
+    pub(in crate::shell) fn release_order(&mut self, at: &Unrecorded) {
+        self.order_held.take_if(|held| held == at);
+    }
+
+    /// 这个文件夹的次序还没记好，静默读回来的不全。回收站没有自己的次序。
+    pub(super) fn holds_order(&self, repo_id: Option<&str>, path: &str, trash: bool) -> bool {
+        self.order_held.as_ref().is_some_and(|held| {
+            !trash
+                && repo_id == Some(held.repo_id.as_str())
+                && matches!(&held.place, Place::Folder(folder) if folder == path)
+        })
+    }
+
+    /// `place` 的次序变了，眼前看的不是它：列着的正是这个文件夹的，露出来时要重读。
+    pub(in crate::shell) fn note_order_changed(&mut self, place: &Place) {
+        if matches!(place, Place::Folder(folder) if *folder == self.current_path) {
+            self.note_rows_stale();
+        }
     }
 
     /// 眼前的列表里把 `moved` 照给的先后挪到 `before` 前面；没有 `before` 时排到最后一个 `ours` 后面。
@@ -337,7 +357,7 @@ impl FilesState {
             INITIAL_PAGE_SIZE
         };
         self.loading_more = false;
-        self.order_held = false;
+        self.order_held = None;
         self.pending = Some(BrowsePending {
             repo_id: repo_id.clone(),
             path: path.clone(),
@@ -360,14 +380,15 @@ impl FilesState {
     /// 快照是不是换排序以前请求的。
     ///
     /// 换排序总会重读，次序记好以后也会，所以过期的那一份丢掉就行，在途的读取照旧等着。不能排的资源库没有顺序可比，
-    /// 从不过期。
+    /// 从不过期。次序没记好的那一处也不用静默读回来的；离开以后又打开它时列表空着，先看读到的。
     pub(in crate::shell) fn stale_order(
         &self,
         ctx: &FileContext,
         snapshot: &FileBrowserSnapshot,
     ) -> bool {
         let order = self.order_at(&snapshot.current_path, ctx.trash);
-        let held = self.order_held && snapshot.current_path == self.current_path;
+        let held = !self.loading
+            && self.holds_order(Some(&snapshot.repo_id), &snapshot.current_path, ctx.trash);
         ctx.sortable && !ctx.is_virtual() && (held || snapshot.sort != order.request())
     }
 }

@@ -92,7 +92,7 @@ impl FilesState {
             && ctx.trash == self.trash
             && ctx.repo_id.is_some()
             && self.has_more
-            && !self.order_held
+            && !self.holds_order(ctx.repo_id.as_deref(), &self.current_path, self.trash)
             && !self.loading
             && !self.loading_more
             && !self.mutating
@@ -218,7 +218,7 @@ impl FilesState {
             eprintln!("Nana 虚拟视图不按目录静默刷新");
             return false;
         }
-        if self.order_held {
+        if self.holds_order(ctx.repo_id.as_deref(), &self.current_path, ctx.trash) {
             // 次序记好以后总要重读一次。
             return false;
         }
@@ -345,7 +345,6 @@ impl FilesState {
             silent: keep_visible,
             select_after: None,
         });
-        self.order_held = false;
         self.loading = !keep_visible;
         self.loading_more = false;
         self.virtual_rows.clear();
@@ -374,12 +373,24 @@ impl FilesState {
         true
     }
 
+    /// 侧栏打开了 `path`，请求由它自己发出：列表先停在那里等，原来在等的不再等。
+    pub(in crate::shell) fn leave_for(&mut self, path: &str) {
+        self.current_path = path.to_string();
+        self.pending = None;
+        self.loading_more = false;
+        self.loading = true;
+    }
+
     /// 侧栏再点已经显示的这一层：只记下静默重读，请求由侧栏自己发出。
     /// 列表不换成「正在读取目录」，选择留着；失败走 `pending.silent`，只记日志。
     pub(in crate::shell) fn arm_shown_reread(&mut self, repo_id: String, path: &str, trash: bool) {
         let path = directory_path(path);
         if !self.shows_directory(&path, trash) {
             eprintln!("Nana 要静默重读的不是正在显示的目录：{path}");
+            return;
+        }
+        if self.holds_order(Some(&repo_id), &path, trash) {
+            // 这次读回来的不用，次序记好以后总要重读一次。
             return;
         }
         if self

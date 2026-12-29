@@ -75,8 +75,7 @@ impl ShellViewModel {
             self.files.arm_shown_reread(repo_id, path, trash);
             return;
         }
-        self.files.current_path = path.to_string();
-        self.files.loading = true;
+        self.files.leave_for(path);
         // 非静默读取（回收站、快捷访问、从回收站回到全部或分类）先把 `error` 清掉，
         // 文件列才能写成「正在读取目录」。静默换目录不清，旧错误仍盖住加载态。
         if progress {

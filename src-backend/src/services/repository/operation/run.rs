@@ -99,6 +99,10 @@ impl<'a, 'b> Runner<'a, 'b> {
                 index = end;
                 continue;
             }
+            if self.order_in_steps(index, Direction::Forward)? {
+                index += 1;
+                continue;
+            }
             let together = self.rows_together(index, Direction::Forward);
             if together > 1 {
                 let rows = (index..index + together).collect::<Vec<_>>();
@@ -153,6 +157,10 @@ impl<'a, 'b> Runner<'a, 'b> {
                 let scope: Vec<_> = (start..end).collect();
                 self.back_group(start..end, &scope)?;
                 end = start;
+                continue;
+            }
+            if self.order_in_steps(end - 1, Direction::Back)? {
+                end -= 1;
                 continue;
             }
             let together = self.rows_together(end - 1, Direction::Back);
@@ -238,13 +246,21 @@ impl<'a, 'b> Runner<'a, 'b> {
         if !parked {
             self.cancellation.checkpoint()?;
         }
-        // 远端来源的索引做完才一起同步，借了名字、换着位置的做到一半不能给别人看见。
-        let whole = !self.borrows_names && !self.reuses_places && self.site.is_local();
+        // 远端来源的索引做完才一起同步。
+        if self.site.is_local() {
+            self.rest_if_due()?;
+        }
+        (self.emit)(done, total)
+    }
+
+    /// 占得够久了就让出写锁。借了名字、换着位置的做到一半不能给别人看见。
+    pub(super) fn rest_if_due(&self) -> Result<(), String> {
+        let whole = !self.borrows_names && !self.reuses_places;
         if let (Some(rests), Some(item), true) = (self.rests, self.items.first(), whole) {
             let repo = &self.site.repo;
             (rests.pace).rest_if_due(rests.state, repo, rests.lock, &item.operation_id)?;
         }
-        (self.emit)(done, total)
+        Ok(())
     }
 
     /// 这一步把文件改成了临时名字，而后面那一步还没把它接走。
@@ -559,7 +575,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// 从第 `index` 项起朝这个方向，有几项一起走。挂载的资源库整份写回来源，连着的几行一起走、只写一次；
-    /// 本地的和同一组的一项一项来。
+    /// 本地的、同一组的和整批次序一项一项来。
     fn rows_together(&self, index: usize, direction: Direction) -> usize {
         let states = match direction {
             Direction::Forward => [ItemState::Pending, ItemState::Moving],
@@ -570,6 +586,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 && item.group.is_none()
                 && states.contains(&item.state)
                 && !records::is_elsewhere(item)
+                && !records::is_placement_order(item)
         };
         if self.site.is_local() || !joins(&&self.items[index]) {
             return 1;

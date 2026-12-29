@@ -63,7 +63,7 @@ pub(in super::super) fn apply_operation(
 ) -> Result<OperationOutcome, String> {
     let (repo, mut connection) = open_repository(state, &request.repo_id)?;
     let lock = OperationLock::acquire(state, &repo)?;
-    recover::recover(state, &repo, &lock, &mut connection)?;
+    recover::recover(state, &repo, &lock, &mut connection, Some(turn))?;
     if !lock.lenders().is_empty() {
         return Err(BUSY.to_string());
     }
@@ -226,7 +226,7 @@ pub(in super::super) fn carry_on(
 ) -> Result<(Header, Vec<Item>, Direction), String> {
     let (repo, mut connection) = open_repository(state, repo_id)?;
     let lock = OperationLock::acquire(state, &repo)?;
-    recover::recover(state, &repo, &lock, &mut connection)?;
+    recover::recover(state, &repo, &lock, &mut connection, None)?;
     let mut header = load_header(&connection, &repo.library, operation_id)?;
     let direction = match back(&header)? {
         true => Direction::Back,

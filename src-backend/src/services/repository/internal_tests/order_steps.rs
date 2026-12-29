@@ -1,0 +1,328 @@
+//! 整批次序分批写、分批撤的时候别人进来：新放进合集的、新放进文件夹的都接在最后；撤销、重做、断电以后收拾也让出
+//! 写锁，断在哪一步都接得上。
+
+use super::collections::{members, save};
+use super::operation::{apply, Bench};
+use super::*;
+use crate::services::repository::collections::{always_slice, OrderTask};
+use crate::services::repository::operation::{recover_operations, rest_at_every_step};
+use crate::services::repository::test_support::set_operation_crash;
+use serde_json::json;
+use std::cell::{Cell, RefCell};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// 每次让出写锁时来一次，告诉它是第几次。
+struct Visitor<'a>(Cell<usize>, Box<dyn Fn(usize) + 'a>);
+
+impl WriteHold for Visitor<'_> {
+    fn hold(&self, work: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+        work()
+    }
+
+    fn outside(&self, work: &mut dyn FnMut()) -> Result<(), String> {
+        work();
+        let visit = self.0.replace(self.0.get() + 1);
+        (self.1)(visit);
+        Ok(())
+    }
+}
+
+fn visitor<'a>(visit: impl Fn(usize) + 'a) -> Visitor<'a> {
+    Visitor(Cell::new(0), Box::new(visit))
+}
+
+/// 没有人进来，只数让了几次。
+fn nobody() -> Visitor<'static> {
+    visitor(|_| {})
+}
+
+fn sliced(name: &str) -> Bench {
+    always_slice();
+    rest_at_every_step();
+    Bench::new(name)
+}
+
+fn paths(bench: &Bench, query: EntryQuery) -> Vec<String> {
+    let query = EntryQuery {
+        sort: vec![SearchSort::ascending("manual")],
+        ..query
+    };
+    let found = bench.state.list_entries(&bench.repo_id, query, None);
+    let rows = found.expect("list").list.rows.into_iter();
+    rows.map(|row| row.path).collect()
+}
+
+fn in_folder(bench: &Bench) -> Vec<String> {
+    let within = Condition::field("asset.folder", "within", json!("图"));
+    paths(bench, EntryQuery::of(within))
+}
+
+fn in_collection(bench: &Bench, id: &str) -> Vec<String> {
+    let query = EntryQuery {
+        collection_id: Some(id.to_string()),
+        ..EntryQuery::default()
+    };
+    paths(bench, query)
+}
+
+/// 头一次把 `moved` 拖到 `before` 前面，别的照名称补。
+fn drag(
+    bench: &Bench,
+    place: &OrderContainer,
+    (moved, before): (&str, &str),
+    turn: &dyn WriteHold,
+) -> Result<(), String> {
+    let request = ArrangeRequest {
+        repo_id: bench.repo_id.clone(),
+        container: place.clone(),
+        move_ids: vec![bench.id(moved).to_string()],
+        before: Some(bench.id(before).to_string()),
+        sort: vec![SearchSort::ascending("path")],
+        seed: None,
+    };
+    change(bench, OrderChange::Arrange(request), turn)
+}
+
+fn change(bench: &Bench, change: OrderChange, turn: &dyn WriteHold) -> Result<(), String> {
+    let task = OrderTask {
+        state: &bench.state,
+        cancellation: &NeverCancelled,
+        report: &|_| {},
+        held: &|work| work(turn),
+    };
+    task.run(change)
+}
+
+fn go(bench: &Bench, action: OperationAction, turn: &dyn WriteHold) -> OperationOutcome {
+    let request = OperationRequest {
+        repo_id: bench.repo_id.clone(),
+        action,
+        operation_id: None,
+    };
+    let applied = (bench.state).apply_operation(request, turn, &NeverCancelled, &mut |_| Ok(()));
+    let outcome = applied.expect("apply");
+    assert_eq!(outcome.failures, []);
+    outcome
+}
+
+fn create(bench: &Bench, name: &str) {
+    let request = FileCreateRequest {
+        repo_id: bench.repo_id.clone(),
+        parent_path: Some("图".to_string()),
+        name: name.to_string(),
+    };
+    bench.state.create_file(request).expect("新文件");
+}
+
+/// 合集里从前到后，次序和名字正好倒着，照名字补的时候好几件要换位置。
+const INSIDE: [&str; 4] = ["图/内/c.png", "图/b.png", "图/a.png", "别处/d.png"];
+/// 照名字补好、再把 a 拖到 d 前面以后。
+const DRAGGED: [&str; 4] = ["图/a.png", "别处/d.png", "图/b.png", "图/内/c.png"];
+
+/// 正照名字看着的一个合集，里面有 [`INSIDE`]。
+fn full(bench: &Bench) -> (String, OrderContainer) {
+    let id = save(bench, "甲", None).collection_id;
+    members(bench, &id, &INSIDE, &[]);
+    let place = OrderContainer::Collection(id.clone());
+    let plain = ManualOrderRequest {
+        repo_id: bench.repo_id.clone(),
+        container: place.clone(),
+        on: false,
+        sort: vec![SearchSort::ascending("path")],
+        seed: None,
+    };
+    change(bench, OrderChange::SetManual(plain), &nobody()).expect("照名字看");
+    (id, place)
+}
+
+/// 新建一个文件，放进合集。
+fn put(bench: &Bench, id: &str, name: &str) {
+    create(bench, name);
+    let connection = grouping::open(&bench.state, &bench.repo_id);
+    let sql = "SELECT asset_id FROM assets WHERE path = ?1";
+    let path = format!("图/{name}");
+    let fresh = connection.query_row(sql, [path], |row| row.get(0));
+    let request = CollectionMembersRequest {
+        repo_id: bench.repo_id.clone(),
+        collection_id: id.to_string(),
+        add: vec![fresh.expect("素材")],
+        remove: Vec::new(),
+    };
+    let added = bench.state.set_collection_members(request);
+    assert_eq!(added.expect("放进去").added, 1);
+}
+
+/// `at` 从头试到尾，每次让出写锁的时候都有人进来过。
+fn at_every_rest(least: usize, run: impl Fn(usize) -> usize) {
+    let mut at = 0;
+    while run(at) > at + 1 {
+        at += 1;
+    }
+    assert!(at + 1 >= least, "只让了 {} 次", at + 1);
+}
+
+/// 写的途中先后放进来两件：都在最后，先来的在前。
+#[test]
+fn members_added_midway_go_last() {
+    at_every_rest(2, |at| {
+        let bench = sliced("order-late-members");
+        let (id, place) = full(&bench);
+        let late = visitor(|visit| {
+            if visit == at {
+                // 名字在前的后来，不是照名字排的。
+                put(&bench, &id, "1.png");
+                put(&bench, &id, "0.png");
+            }
+        });
+        drag(&bench, &place, ("图/a.png", "别处/d.png"), &late).expect("拖");
+        let expected = [&DRAGGED[..], &["图/1.png", "图/0.png"]].concat();
+        assert_eq!(in_collection(&bench, &id), expected, "第 {at} 次");
+        late.0.get()
+    });
+}
+
+/// 撤销和重做的途中放进来的也接在最后。
+#[test]
+fn members_added_while_undoing_go_last() {
+    for action in [OperationAction::Undo, OperationAction::Redo] {
+        at_every_rest(2, |at| {
+            let bench = sliced("order-late-undo");
+            let (id, place) = full(&bench);
+            drag(&bench, &place, ("图/a.png", "别处/d.png"), &nobody()).expect("拖");
+            if action == OperationAction::Redo {
+                go(&bench, OperationAction::Undo, &nobody());
+            }
+            let late = visitor(|visit| {
+                if visit == at {
+                    put(&bench, &id, "0.png");
+                }
+            });
+            go(&bench, action, &late);
+            let inside = match action {
+                OperationAction::Undo => INSIDE,
+                OperationAction::Redo => DRAGGED,
+            };
+            let expected = [&inside[..], &["图/0.png"]].concat();
+            assert_eq!(
+                in_collection(&bench, &id),
+                expected,
+                "{action:?} 第 {at} 次"
+            );
+            late.0.get()
+        });
+    }
+}
+
+/// 写到一半文件夹里多了两个文件：都在最后，先来的在前。
+#[test]
+fn files_added_midway_go_last_in_a_folder() {
+    let place = OrderContainer::Folder("图".to_string());
+    at_every_rest(2, |at| {
+        let bench = sliced("order-late-files");
+        let late = visitor(|visit| {
+            if visit == at {
+                // 收集时间只到秒时也分得出先后。
+                create(&bench, "1 先来.png");
+                thread::sleep(Duration::from_millis(1_100));
+                create(&bench, "0 后来.png");
+            }
+        });
+        drag(&bench, &place, ("图/b.png", "图/a.png"), &late).expect("拖");
+        let mut order = in_folder(&bench);
+        order.retain(|path| !path.starts_with("图/内"));
+        let expected = ["图/b.png", "图/a.png", "图/1 先来.png", "图/0 后来.png"];
+        assert_eq!(order, expected, "第 {at} 次");
+        late.0.get()
+    });
+}
+
+/// 撤销、重做一整批次序时让出写锁：别人能做别的；同一个地方再排、再撤一件都要等。
+#[test]
+fn undoing_an_order_lets_others_in() {
+    let place = OrderContainer::Folder("图".to_string());
+    let bench = sliced("order-undo-turns");
+    drag(&bench, &place, ("图/b.png", "图/a.png"), &nobody()).expect("拖");
+    let dragged = in_folder(&bench);
+    for action in [OperationAction::Undo, OperationAction::Redo] {
+        let refused = RefCell::new(0);
+        let between = visitor(|visit| {
+            let again = drag(&bench, &place, ("图/b.png", "图/a.png"), &nobody());
+            if again.is_err_and(|error| error.contains("还没记完")) {
+                *refused.borrow_mut() += 1;
+            }
+            let busy = apply(&bench.state, &bench.repo_id, OperationAction::Undo, None);
+            assert!(busy.is_err());
+            // 撤的时候做了新的事就不能再重做，所以只在重做时改名。
+            if visit == 0 && action == OperationAction::Redo {
+                bench.rename("别处/d.png", "改了名.png").expect("改名");
+            }
+        });
+        go(&bench, action, &between);
+        // 两项之间各让一次，次序那一项里有两件，写每一件以前也让。
+        assert!(between.0.get() >= 4, "{action:?} 让过：{}", between.0.get());
+        assert_eq!(*refused.borrow(), between.0.get(), "{action:?}");
+    }
+    assert_eq!(in_folder(&bench), dragged);
+}
+
+/// 撤到一半、重做到一半断电：下次接着走完，收拾的时候也让出写锁。
+#[test]
+fn an_undo_cut_short_is_finished_in_turns() {
+    let place = OrderContainer::Folder("图".to_string());
+    for action in [OperationAction::Undo, OperationAction::Redo] {
+        for left in 0..2 {
+            let case = format!("{action:?} 写完第 {left} 批");
+            let bench = sliced("order-undo-cut");
+            let start = in_folder(&bench);
+            drag(&bench, &place, ("图/b.png", "图/a.png"), &nobody()).expect("拖");
+            let dragged = in_folder(&bench);
+            let expected = match action {
+                OperationAction::Undo => &start,
+                OperationAction::Redo => {
+                    go(&bench, OperationAction::Undo, &nobody());
+                    &dragged
+                }
+            };
+            set_operation_crash(Some(("stepped", left)));
+            let cut = catch_unwind(AssertUnwindSafe(|| go(&bench, action, &nobody())));
+            assert!(cut.is_err(), "{case}");
+            let turns = nobody();
+            recover_operations(&bench.state, &bench.repo_id, &turns).expect("收拾");
+            assert!(turns.0.get() > 0, "{case}：收拾时也让");
+            assert_eq!(in_folder(&bench), *expected, "{case}");
+            let done = bench.list().len();
+            assert_eq!(done, usize::from(action == OperationAction::Redo), "{case}");
+            // 收拾好以后还能照常来回。
+            let back = match action {
+                OperationAction::Undo => OperationAction::Redo,
+                OperationAction::Redo => OperationAction::Undo,
+            };
+            go(&bench, back, &nobody());
+        }
+    }
+}
+
+/// 照手动的看着、整批重新隔开过的：撤销时换次序的一起换，谁也看不到乱着的一半。
+#[test]
+fn an_order_on_view_is_undone_at_once() {
+    let bench = sliced("order-undo-on-view");
+    let (id, place) = full(&bench);
+    drag(&bench, &place, ("图/a.png", "别处/d.png"), &nobody()).expect("拖");
+    let connection = grouping::open(&bench.state, &bench.repo_id);
+    // 换成都一样的次序，再排时只能整批重新隔开。
+    let same = "UPDATE placements SET rank = 'V'";
+    connection.execute(same, []).expect("一样");
+    let before = in_collection(&bench, &id);
+    drag(&bench, &place, (&before[3], &before[0]), &nobody()).expect("再拖");
+    let after = in_collection(&bench, &id);
+    assert_ne!(before, after);
+    let watched = visitor(|_| {
+        let now = in_collection(&bench, &id);
+        assert!(now == before || now == after, "乱着的一半：{now:?}");
+    });
+    go(&bench, OperationAction::Undo, &watched);
+    assert!(watched.0.get() > 0);
+    assert_eq!(in_collection(&bench, &id), before);
+    go(&bench, OperationAction::Redo, &watched);
+    assert_eq!(in_collection(&bench, &id), after);
+}

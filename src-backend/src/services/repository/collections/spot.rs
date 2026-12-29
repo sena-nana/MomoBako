@@ -73,18 +73,7 @@ impl Spot {
         connection: &Connection,
         library: &LibraryKey,
     ) -> Result<bool, String> {
-        let table = match self.kind {
-            ContainerKind::Collection => ("collections", "collection_id"),
-            ContainerKind::Folder => ("folder_info", "folder_id"),
-        };
-        exists(
-            connection,
-            &format!(
-                "SELECT 1 FROM {} WHERE repo_id = ?1 AND {} = ?2 AND manual_order != 0",
-                table.0, table.1
-            ),
-            &[&library, &self.id],
-        )
+        self.container().is_manual(connection, library)
     }
 
     pub(super) fn set_manual(

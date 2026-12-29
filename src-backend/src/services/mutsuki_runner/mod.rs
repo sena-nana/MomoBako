@@ -7,6 +7,7 @@ mod operations;
 mod protocols;
 mod task_runtime;
 
+pub(crate) use operations::WriteTurn;
 pub use protocols::{
     DuplicatesMerge, EagleImport, EntryCopy, EntryDelete, EntryGather, EntryMove, EntryTake,
     MetadataLookup, OperationApply, OrderChanged, OrganizePlanRun, OrganizeRun, PlaybackPrepare,

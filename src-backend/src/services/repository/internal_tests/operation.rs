@@ -608,7 +608,7 @@ fn another_process_holding_the_lock_is_not_disturbed() {
         .expect("正在做");
     bench
         .state
-        .recover_operations(&bench.repo_id)
+        .recover_operations(&bench.repo_id, &Alone)
         .expect("不等也不收拾");
     let state: String = connection
         .query_row("SELECT state FROM operations", [], |row| row.get(0))

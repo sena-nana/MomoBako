@@ -102,6 +102,25 @@ impl<'i> Container<'i> {
         Self { kind, id }
     }
 
+    /// 现在是不是按手动次序看。
+    pub(super) fn is_manual(
+        &self,
+        connection: &Connection,
+        library: &LibraryKey,
+    ) -> Result<bool, String> {
+        let (table, id) = match self.kind {
+            ContainerKind::Collection => ("collections", "collection_id"),
+            ContainerKind::Folder => ("folder_info", "folder_id"),
+        };
+        exists(
+            connection,
+            &format!(
+                "SELECT 1 FROM {table} WHERE repo_id = ?1 AND {id} = ?2 AND manual_order != 0"
+            ),
+            &[&library, &self.id],
+        )
+    }
+
     /// 在操作记录里的编号，整批次序用。
     pub(super) fn path(&self) -> String {
         format!("{}/{}", self.kind.as_str(), self.id)
@@ -112,7 +131,7 @@ impl<'i> Container<'i> {
         format!("{}/{asset_id}", self.path())
     }
 
-    fn parse(text: &'i str) -> Result<Self, String> {
+    pub(super) fn parse(text: &'i str) -> Result<Self, String> {
         let (kind, id) = text.split_once('/').unwrap_or((text, ""));
         let kind = match kind {
             "collection" => ContainerKind::Collection,

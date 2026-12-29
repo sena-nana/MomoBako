@@ -414,7 +414,7 @@ fn a_step_that_cannot_be_settled_does_not_block_the_library() {
         .expect("好了");
     bench
         .state
-        .recover_operations(&bench.repo_id)
+        .recover_operations(&bench.repo_id, &Alone)
         .expect("recover");
     assert_eq!(bench.read::<String>(stuck), "done");
     let moved = bench.operations()[0].clone();

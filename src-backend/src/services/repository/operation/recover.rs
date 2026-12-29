@@ -6,24 +6,27 @@
 use super::super::collections::settle_purges;
 use super::*;
 
-/// 打开资源库时收拾上次断掉的。别的进程正在动这个库时由它负责，这里不等。
+/// 打开资源库时收拾上次断掉的。别的进程正在动这个库时由它负责，这里不等。整批次序照 `turn` 隔一会儿让出写锁。
 pub(in super::super) fn recover_operations(
     state: &RepositoryState,
     repo_id: &str,
+    turn: &dyn WriteHold,
 ) -> Result<(), String> {
     let (repo, mut connection) = open_repository(state, repo_id)?;
     match OperationLock::try_acquire(&state.root, &repo)? {
-        Some(lock) => recover(state, &repo, &lock, &mut connection),
+        Some(lock) => recover(state, &repo, &lock, &mut connection, Some(turn)),
         None => Ok(()),
     }
 }
 
-/// 拿着恢复锁调用。绝大多数时候一件也没有，只查一次表。
+/// 拿着恢复锁调用。绝大多数时候一件也没有，只查一次表。没有 `turn` 的是正要做别的事的，占着写锁一次收完：
+/// 它接着就要改库，不能在这里放别人进来。
 pub(super) fn recover(
     state: &RepositoryState,
     repo: &RepositoryRecord,
     lock: &OperationLock,
     connection: &mut Connection,
+    turn: Option<&dyn WriteHold>,
 ) -> Result<(), String> {
     if let Err(error) = settle_purges(connection, repo) {
         purge_unsettled(repo, &error);
@@ -43,11 +46,13 @@ pub(super) fn recover(
     let tx = connection.transaction().map_err(db_error)?;
     settle(&tx, &state.root, repo, &going_on)?;
     tx.commit().map_err(db_error)?;
+    let pace = turn.map(Pace::new);
+    let rests = pace.as_ref().map(|pace| Rests { state, lock, pace });
     for mut header in unfinished {
         if header.kind == OperationKind::Organize {
             continue;
         }
-        if let Err(error) = finish_interrupted(state, repo, connection, &mut header) {
+        if let Err(error) = finish_interrupted(state, repo, connection, &mut header, rests) {
             // 收拾不了的不能挡住别的事，留着下次再试。
             log_operation(
                 "error",
@@ -66,6 +71,7 @@ fn finish_interrupted(
     repo: &RepositoryRecord,
     connection: &mut Connection,
     header: &mut Header,
+    rests: Option<Rests<'_>>,
 ) -> Result<(), String> {
     let mut items = load_items(connection, &header.operation_id)?;
     let added = items
@@ -96,6 +102,8 @@ fn finish_interrupted(
         &NeverCancelled,
         &mut quiet,
     )?;
+    // 别的事断掉时文件可能正移到一半，收完以前不让别人进来。
+    runner.rests = rests.filter(|_| header.kind == OperationKind::Arrange);
     match direction {
         Direction::Forward => runner.forward()?,
         Direction::Back => runner.back()?,

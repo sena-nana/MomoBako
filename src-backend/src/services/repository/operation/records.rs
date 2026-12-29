@@ -62,6 +62,11 @@ pub(super) fn is_placement(item: &Item) -> bool {
     split_target(&item.target).0 == collections::PLACEMENT.name
 }
 
+/// 一个地方的整批次序。
+pub(super) fn is_placement_order(item: &Item) -> bool {
+    item.what == What::Record && split_target(&item.target).0 == collections::PLACEMENT_ORDER.name
+}
+
 /// 后来又被改过时的说法，和元数据的一样。
 pub(in super::super) const CHANGED_SINCE: &str = "后来又改过，没有动它";
 
@@ -173,6 +178,40 @@ fn stepped(
     }
     Ok(Some(row))
 }
+
+/// 整批次序照记着的走这个方向，要改的多时分成几批，见 [`collections::order_steps`]。别的种类、一次写得完的交回空的。
+/// 外面的错误是读不了库，里面的是后来又改过。
+pub(super) fn order_steps(
+    site: &Site<'_>,
+    connection: &Connection,
+    item: &Item,
+    direction: Direction,
+) -> Result<Option<OrderSteps>, String> {
+    let (Some(Place::Record { value: before }), Some(Place::Record { value: after })) =
+        (&item.before, &item.after)
+    else {
+        return Ok(None);
+    };
+    let (from, to) = match direction {
+        Direction::Forward => (before, after),
+        Direction::Back => (after, before),
+    };
+    let (kind, id) = split_target(&item.target);
+    let order = &collections::PLACEMENT_ORDER;
+    if kind != order.name {
+        return Ok(None);
+    }
+    let current = (order.read)(site, connection, id)?;
+    // 后来又改过的照平常走，由它说没做成。
+    let Ok(Some(wanted)) = stepped(current.as_ref(), from, to, order.sparse) else {
+        return Ok(None);
+    };
+    let current = current.unwrap_or_default();
+    collections::order_steps(site, connection, id, &current, &wanted)
+}
+
+/// 整批次序分成的几批，见 [`order_steps`]。
+pub(super) type OrderSteps = Vec<Vec<(String, Option<String>)>>;
 
 /// 把一行恢复成做之前（退回）或做之后（重做）的样子，同一个事务里记下这一项的新状态。
 /// 返回归来源管的有没有动，动了要写回去。

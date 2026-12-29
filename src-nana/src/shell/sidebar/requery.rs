@@ -9,6 +9,7 @@
 //! 每次查询有自己的号（[`SidebarState::query_seq`]），条件、排序换过以后，先发出的那次回来不算。
 
 use super::SidebarState;
+use crate::shell::collections::Unrecorded;
 use crate::shell::files::content::{RETRIES, RETRY_MS};
 
 /// 两次静默重查之间至少隔这么久。
@@ -26,8 +27,8 @@ pub(super) struct Requery {
     due_ms: Option<u64>,
     /// 连着几次没查成。
     tries: u64,
-    /// 眼前的次序是刚排的，后端还没记好：这个视图先不重查，记好以后总要查一次。
-    held: Option<String>,
+    /// 哪里的次序是刚排的，后端还没记好，和看着它的那个视图：先不重查，记好以后总要查一次。
+    held: Option<(Unrecorded, String)>,
 }
 
 impl SidebarState {
@@ -47,20 +48,23 @@ impl SidebarState {
     }
 
     /// 眼前的结果当场排好了：在途的查询作废，记好以前不重查。
-    pub(in crate::shell) fn hold_order(&mut self) {
+    pub(in crate::shell) fn hold_order(&mut self, at: Unrecorded) {
         self.next_query();
         self.smart_loading = false;
-        self.requery.held.clone_from(&self.active_smart_folder_id);
+        self.requery.held = self.active_smart_folder_id.clone().map(|view| (at, view));
     }
 
-    pub(in crate::shell) fn release_order(&mut self) {
-        self.requery.held = None;
+    /// 这一处定下来了，不管现在看着哪里都不再挡。
+    pub(in crate::shell) fn release_order(&mut self, at: &Unrecorded) {
+        self.requery.held.take_if(|(held, _)| held == at);
     }
 
     /// 改过素材、发现文件变了以后请一次重查。查询在途时等它回来，刚查过时等到间隔够了。
     pub(in crate::shell) fn requery_quietly(&mut self) {
         let requery = &mut self.requery;
-        if requery.held.is_some() && requery.held == self.active_smart_folder_id {
+        let active = self.active_smart_folder_id.as_ref();
+        let mut held = requery.held.iter();
+        if held.any(|(_, view)| Some(view) == active) {
             return;
         }
         if self.smart_loading || requery.quiet {

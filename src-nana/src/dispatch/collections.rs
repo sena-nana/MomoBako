@@ -1,5 +1,7 @@
 //! 读写合集和文件夹的说明、图标、颜色。
 
+use std::time::{Duration, Instant};
+
 use super::task_guard::{NO_SERVICES, TaskHost, spawn_service};
 use crate::MomoBakoApplication;
 use crate::backend::app::RepositoryCollections;
@@ -41,13 +43,19 @@ fn order(app: &MomoBakoApplication, context: &impl TaskHost, task_id: String, ch
     }
 }
 
+/// 要关窗口时最多等资源库腾出手来这么久，几处一共。
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
+
 /// 要关窗口了：没存好的名字和说明当场写完，不走任务线程，关掉以后它们不一定还在。都写成了返回真。
+///
+/// 界面线程在这里等，别的事一直占着资源库时到点就算没存上，由调用方问用户。
 pub(crate) fn save_words(app: &mut MomoBakoApplication) -> bool {
     let effects = app.shell.collections.words_to_save();
     let mut saved = true;
+    let until = Instant::now() + CLOSE_WAIT;
     for effect in effects {
         let services = app.services.as_ref().ok_or_else(|| NO_SERVICES.to_string());
-        let service = services.map(|services| services.collections.clone());
+        let service = services.map(|services| services.collections.clone().waiting_until(until));
         let message = answer(effect, service);
         saved &= !matches!(&message, CollectionMessage::Saved { result: Err(_), .. });
         app.shell.reduce(collection_message(message));

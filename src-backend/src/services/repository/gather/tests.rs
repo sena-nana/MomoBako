@@ -90,7 +90,9 @@ impl Yard {
 
     pub(super) fn recover(&self) {
         let (state, repo_id) = (&self.bench.state, &self.bench.repo_id);
-        state.recover_operations(repo_id).expect("operations");
+        state
+            .recover_operations(repo_id, &Alone)
+            .expect("operations");
         state.recover_gathering(repo_id).expect("gathering");
     }
 }

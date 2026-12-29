@@ -11,7 +11,7 @@ use crate::backend::services::repository::{CANCELLED, OrderChange};
 
 use super::super::ShellViewModel;
 use super::super::status::FailureSource;
-use super::{CollectionEffect, Place, heading, order};
+use super::{CollectionEffect, Place, Unrecorded, heading, order};
 
 /// 等过这么久才说正在记次序。
 const SLOW_MS: u64 = 300;
@@ -152,8 +152,17 @@ pub(super) fn recorded(model: &mut ShellViewModel, task_id: &str, result: Result
             model.status.fail(FailureSource::Collections, message);
         }
     }
-    if here && !waits {
-        order::refresh(model, &job.place);
+    if waits {
+        return;
+    }
+    let at = Unrecorded {
+        repo_id: job.repo_id,
+        place: job.place,
+    };
+    // 眼前是别处、别的资源库也放开。
+    order::release(model, &at);
+    if here {
+        order::refresh(model, &at.place);
         model.collections.reload();
     }
 }

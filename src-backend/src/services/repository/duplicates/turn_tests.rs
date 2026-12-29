@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use super::library_tests::Shelf;
 use super::merge_tests::*;
 use super::*;
+use crate::services::repository::collections::{always_slice, OrderTask};
 use crate::services::repository::operation::rest_at_every_step;
 
 /// 让出写锁的时候做一下别的，数着让了几次。
@@ -107,7 +108,7 @@ fn others_get_in_between_groups() {
         assert!(refused.expect_err("还没做完").contains("没做完"));
         shelf
             .state
-            .recover_operations(&shelf.repo_id)
+            .recover_operations(&shelf.repo_id, &Alone)
             .expect("别的窗口来恢复");
         assert!(shelf.repo_root.join("二/3.txt").exists());
     });
@@ -129,6 +130,45 @@ fn others_get_in_between_groups() {
     assert_eq!(undo(&shelf, OperationAction::Undo).failures, []);
     shelf.sync();
     assert_same(&shelf, &before);
+}
+
+/// 合集的次序写到一半时合并：留下的那份替进合集，接在最后，不落在写了一半的中间。
+#[test]
+fn a_copy_merged_while_its_collection_is_ordered_goes_last() {
+    let (shelf, mut groups) = pairs("turn-order", 1);
+    for (path, rank) in [("二/0.txt", "a"), ("别的.txt", "k")] {
+        collect(&shelf, "c", path, Some(rank));
+    }
+    always_slice();
+    rest_at_every_step();
+    let turn = Between::new(|rest| {
+        if rest == 1 {
+            merge(&shelf, std::mem::take(&mut groups));
+        }
+    });
+    let request = ArrangeRequest {
+        repo_id: shelf.repo_id.clone(),
+        container: OrderContainer::Collection("c".to_string()),
+        move_ids: vec![shelf.id("别的.txt")],
+        before: Some(shelf.id("二/0.txt")),
+        sort: vec![SearchSort::ascending("path")],
+        seed: None,
+    };
+    let task = OrderTask {
+        state: &shelf.state,
+        cancellation: &NeverCancelled,
+        report: &|_| {},
+        held: &|work| turn.hold(&mut || work(&turn)),
+    };
+    task.run(OrderChange::Arrange(request)).expect("排");
+    assert!(turn.rests.get() > 0);
+    let sql = "SELECT group_concat(path) FROM (
+                 SELECT path FROM placements JOIN assets USING (asset_id)
+                 WHERE container_id = 'c' ORDER BY rank)";
+    let order = shelf
+        .open()
+        .query_row(sql, [], |row| row.get::<_, String>(0));
+    assert_eq!(order.expect("次序"), "别的.txt,一/0.txt");
 }
 
 /// 撤销也让；这时候又做了新的事，撤着的就不能再重做。

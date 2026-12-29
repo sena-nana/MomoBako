@@ -89,7 +89,7 @@ fn recovery_checks_the_group_before_going_on() {
         later.happen(&shelf);
         shelf
             .state
-            .recover_operations(&shelf.repo_id)
+            .recover_operations(&shelf.repo_id, &Alone)
             .expect("恢复");
         assert!(shelf.repo_root.join(DROP).exists(), "{later:?}");
         assert_eq!(metadata(&shelf, KEEP)["rating"], json!(0), "{later:?}");
@@ -120,7 +120,7 @@ fn recovery_puts_back_a_group_it_cannot_finish() {
     fs::rename(&gone, &aside).expect("拿走");
     shelf
         .state
-        .recover_operations(&shelf.repo_id)
+        .recover_operations(&shelf.repo_id, &Alone)
         .expect("恢复");
     assert!(shelf.repo_root.join("二/a.txt").exists());
     fs::rename(aside, gone).expect("放回来");

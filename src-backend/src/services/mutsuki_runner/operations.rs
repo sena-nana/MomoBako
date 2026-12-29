@@ -476,7 +476,7 @@ impl<'a> RepositoryTaskExecutor<'a> {
 }
 
 /// 做很久的事怎么占写锁。头一次排队时可以取消；做起来以后再占回来要等到为止，半路丢下会停在一半。
-struct WriteTurn<'a> {
+pub(crate) struct WriteTurn<'a> {
     lock: &'a Mutex<()>,
     cancellation: &'a dyn CancellationCheck,
     held: RefCell<Option<MutexGuard<'a, ()>>>,
@@ -484,7 +484,7 @@ struct WriteTurn<'a> {
 }
 
 impl<'a> WriteTurn<'a> {
-    fn new(lock: &'a Mutex<()>, cancellation: &'a dyn CancellationCheck) -> Self {
+    pub(crate) fn new(lock: &'a Mutex<()>, cancellation: &'a dyn CancellationCheck) -> Self {
         Self {
             lock,
             cancellation,
