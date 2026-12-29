@@ -110,6 +110,7 @@ fn a_smaller_version_is_listed_after_the_larger_one() {
     assert_eq!(facts.same_ratio, sized.then_some(true));
     let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
     assert_eq!((same.groups.len(), same.similar_count), (1, Some(1)));
+    assert_eq!(same.similar_pending, 0);
 }
 
 /// 换过内容的重新看，旧的结果不再算数；换过封面的不拿封面比。
@@ -281,5 +282,21 @@ fn the_background_look_can_be_paused() {
     thread::sleep(Duration::from_millis(200));
     assert_eq!(looked(), then);
     drop(paused);
+    assert_eq!(similar(&shelf, Closeness::Very).groups.len(), 1);
+}
+
+/// 合成了一组的不再问；拆开以后又出现。只有一部分在组里的照样列。
+#[test]
+fn pictures_already_put_into_one_group_are_left_out() {
+    let shelf = album("similar-combined");
+    let group = json!({ "id": "g1", "title": "海报" });
+    assert_eq!(similar(&shelf, Closeness::Very).groups.len(), 1);
+    shelf.describe("海报.png", "manualGroup", group.clone());
+    assert_eq!(similar(&shelf, Closeness::Very).groups.len(), 1);
+    shelf.describe("下载/海报 (1).jpg", "manualGroup", group);
+    assert_eq!(similar(&shelf, Closeness::Very).groups.len(), 0);
+    let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+    assert_eq!(same.similar_count, Some(0));
+    shelf.describe("海报.png", "manualGroup", json!({ "id": "g2", "title": "海报" }));
     assert_eq!(similar(&shelf, Closeness::Very).groups.len(), 1);
 }

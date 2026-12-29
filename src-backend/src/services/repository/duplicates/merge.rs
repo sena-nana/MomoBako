@@ -10,6 +10,12 @@ use super::handover::{hand_over, Copy, Extras};
 use super::*;
 use crate::services::repository::operation::{entry_name, file_stamp};
 
+/// 文件归来源自己管时，来源的名字。文件进了它的回收站就不由这边撤，所以不能并。
+pub(super) fn managed_by(repo: &RepositoryRecord) -> Option<String> {
+    let backend = &repo.summary.backend;
+    (!repository_supports_local_root_access(repo)).then(|| backend.name.clone())
+}
+
 /// 核对过的一组。
 struct Checked {
     keep: Copy,
@@ -30,11 +36,10 @@ impl RepositoryState {
         self.ensure_initialized()?;
         refuse_repeats(&request.groups)?;
         let repo = self.load_repository_record(&request.repo_id)?;
-        if !repository_supports_local_root_access(&repo) {
-            return Err(
-                "这个资源库的文件归来源自己管，进了它的回收站就撤不回来，先不能在这里并"
-                    .to_string(),
-            );
+        if let Some(source) = managed_by(&repo) {
+            return Err(format!(
+                "这个资源库的文件由 {source} 管，进了它的回收站就撤不回来，不能在这里并"
+            ));
         }
         let mut response = DuplicateMergeResponse {
             repo_id: request.repo_id.clone(),

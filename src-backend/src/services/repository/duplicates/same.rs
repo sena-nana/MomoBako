@@ -3,6 +3,7 @@
 use super::analysis::{self, MAIN_PLACE};
 use super::dismissed::Dismissed;
 use super::picture::{describe, Described};
+use super::merge::managed_by;
 use super::*;
 
 const RATING: &str = "rating";
@@ -38,7 +39,10 @@ impl RepositoryState {
         let mut described = describe(self, &repo, &connection, &ids)?;
         let mut collections = collections_of(&connection, &repo.library, &ids).map_err(db_error)?;
         let root = Path::new(&repo.summary.path);
-        let mut same = SameFiles::default();
+        let mut same = SameFiles {
+            managed_by: managed_by(&repo),
+            ..SameFiles::default()
+        };
         for (key, ids) in found {
             let copies = ids.iter().filter_map(|id| described.remove(id)).collect();
             if let Some((mut group, files)) = arrange_copies(key, copies, root) {
@@ -55,7 +59,7 @@ impl RepositoryState {
             (taken(two).cmp(&taken(one))).then_with(|| one.key.cmp(&two.key))
         });
         analysis::start(&connection, &repo, false);
-        same.similar_count = similar::count(&repo, &connection)?;
+        (same.similar_count, same.similar_pending) = similar::count(&repo, &connection)?;
         Ok(same)
     }
 }
@@ -140,18 +144,26 @@ fn arrange_copies(key: String, copies: Vec<Described>, root: &Path) -> Option<(S
         })
         .collect();
     copies.sort_by_cached_key(|(picture, added, ..)| collected_order(added, &picture.path));
-    let (kept, _, _, kept_file) = copies.first().filter(|_| copies.len() > 1)?;
-    let (kept, kept_file, size_bytes) = (kept.asset_id.clone(), *kept_file, kept.size_bytes);
-    let known: Vec<_> = copies.iter().filter_map(|(.., file)| *file).collect();
-    let files = copies.len() - known.len() + known.iter().collect::<HashSet<_>>().len();
+    let kept = &copies.first().filter(|_| copies.len() > 1)?.0;
+    let (kept, size_bytes) = (kept.asset_id.clone(), kept.size_bytes);
+    let mut numbers = HashMap::new();
+    let mut files = 0;
     let copies = copies
         .into_iter()
-        .map(|(picture, added, rating, file)| SameCopy {
-            same_file: picture.asset_id != kept && file.is_some() && file == kept_file,
-            picture,
-            added_at: Some(added),
-            rating,
-            collections: Vec::new(),
+        .map(|(picture, added, rating, file)| {
+            let known = file.and_then(|file| numbers.get(&file).copied());
+            let disk_file = known.unwrap_or_else(|| {
+                numbers.extend(file.map(|file| (file, files)));
+                files += 1;
+                files - 1
+            });
+            SameCopy {
+                picture,
+                disk_file,
+                added_at: Some(added),
+                rating,
+                collections: Vec::new(),
+            }
         })
         .collect();
     let group = SameGroup {

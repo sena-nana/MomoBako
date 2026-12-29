@@ -7,6 +7,7 @@ use std::sync::{LazyLock, PoisonError};
 use super::analysis::{self, Looked};
 use super::dismissed::Dismissed;
 use super::fingerprint::Fingerprint;
+use super::merge::managed_by;
 use super::near::group_similar;
 use super::picture::{describe, Described};
 use super::same::collected_order;
@@ -54,6 +55,7 @@ impl RepositoryState {
             groups,
             pending,
             total,
+            managed_by: managed_by(&repo),
         })
     }
 
@@ -66,16 +68,18 @@ impl RepositoryState {
     }
 }
 
-/// 很像的有几组，按看过的算。一张都还没看过时没有。
+/// 很像的有几组，按看过的算，和还有几张没看过。一张都还没看过时没有组数。
 pub(super) fn count(
     repo: &RepositoryRecord,
     connection: &Connection,
-) -> Result<Option<usize>, String> {
+) -> Result<(Option<usize>, usize), String> {
     let (looked, total) = analysis::load(connection, repo).map_err(db_error)?;
-    if looked.is_empty() && total > 0 {
-        return Ok(None);
+    let pending = total - looked.len();
+    if looked.is_empty() && pending > 0 {
+        return Ok((None, pending));
     }
-    groups(repo, connection, looked, Closeness::Very).map(|groups| Some(groups.len()))
+    let groups = groups(repo, connection, looked, Closeness::Very)?;
+    Ok((Some(groups.len()), pending))
 }
 
 /// 要拿来比的一张。
@@ -100,6 +104,8 @@ fn groups(
         (&candidate.asset_id, &candidate.content_key).hash(&mut hasher);
     }
     dismissed.mark(&mut hasher);
+    let combined = combined(connection, &repo.library).map_err(db_error)?;
+    combined.hash(&mut hasher);
     let mark = hasher.finish();
     let place = (PathBuf::from(&repo.summary.path), closeness);
     let kept = || GROUPED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -117,13 +123,36 @@ fn groups(
             .iter()
             .map(|at| (names[*at].0.as_str(), names[*at].1.as_str()))
             .collect();
-        dismissed.settles(&members)
+        let together = combined.get(members[0].0);
+        let together = together.filter(|id| {
+            let mut others = members.iter();
+            others.all(|(member, _)| combined.get(*member) == Some(*id))
+        });
+        together.is_some() || dismissed.settles(&members)
     };
     let found = group_similar(&prints, closeness, settled, || false).unwrap_or_default();
     let named = |group: Vec<usize>| group.into_iter().map(|at| names[at].0.clone()).collect();
     let groups: Groups = Arc::new(found.into_iter().map(named).collect());
     kept().insert(place, (mark, groups.clone()));
     Ok(groups)
+}
+
+/// 用户合成了组的素材各在哪一组。已经合在一组的看着像，不用再问。
+fn combined(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+) -> Result<BTreeMap<String, String>, rusqlite::Error> {
+    connection
+        .prepare(
+            "SELECT metadata.asset_id, json_extract(metadata.value_json, '$.id') FROM metadata
+             JOIN assets ON assets.asset_id = metadata.asset_id
+             WHERE metadata.key = ?1 AND assets.repo_id = ?2
+               AND json_type(metadata.value_json, '$.id') = 'text'",
+        )?
+        .query_map(params![MANUAL_GROUP_KEY, repo_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect()
 }
 
 /// 有得比的图，大的在前。内容一样的只留一张，和一样的那边留的是同一份。

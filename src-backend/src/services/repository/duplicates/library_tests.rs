@@ -58,8 +58,8 @@ impl Shelf {
         put_test_metadata(&self.open(), &self.id(path), key, &value).expect("写元数据");
     }
 
-    /// 每组的路径，和是不是同一个文件。
-    fn same(&self) -> (Vec<Vec<(String, bool)>>, i64) {
+    /// 每组的路径，和是磁盘上的第几个文件。
+    fn same(&self) -> (Vec<Vec<(String, usize)>>, i64) {
         let same = self.state.list_same(&self.repo_id).expect("找一样的");
         for group in &same.groups {
             assert_eq!(group.kept, group.copies[0].picture.asset_id);
@@ -67,7 +67,7 @@ impl Shelf {
         let groups = same.groups.into_iter().map(|group| {
             let copies = group.copies.into_iter();
             copies
-                .map(|copy| (copy.picture.path, copy.same_file))
+                .map(|copy| (copy.picture.path, copy.disk_file))
                 .collect()
         });
         (groups.collect(), same.freeable)
@@ -113,8 +113,8 @@ fn copies_are_grouped_and_the_first_collected_is_kept() {
     }
     let long = "一样的内容，长一点".len() as i64;
     let expected = vec![
-        copies(&[("乙/大的 (1).txt", false), ("甲/大的.txt", false)]),
-        copies(&[("丙.txt", false), ("丁/丙.txt", false)]),
+        copies(&[("乙/大的 (1).txt", 0), ("甲/大的.txt", 1)]),
+        copies(&[("丙.txt", 0), ("丁/丙.txt", 1)]),
     ];
     assert_eq!(shelf.same(), (expected, long + "短".len() as i64));
 
@@ -140,9 +140,9 @@ fn a_hard_link_is_told_apart_and_frees_nothing() {
         shelf.describe(path, "addedToLibraryAt", "2026-01-01T09:00:00Z".into());
     }
     let expected = copies(&[
-        ("甲.txt", false),
-        ("丙/另存.txt", false),
-        ("乙乙/甲.txt", true),
+        ("甲.txt", 0),
+        ("丙/另存.txt", 1),
+        ("乙乙/甲.txt", 0),
     ]);
     assert_eq!(shelf.same(), (vec![expected], "内容".len() as i64));
 }
@@ -202,7 +202,7 @@ fn a_copy_carries_what_the_page_shows() {
     assert_eq!(picture.filename, "甲.PNG");
     let written = serde_json::to_value(copy).expect("写成 JSON");
     assert_eq!(written["assetId"], serde_json::json!(picture.asset_id));
-    assert_eq!(written["sameFile"], serde_json::json!(false));
+    assert_eq!(written["diskFile"], serde_json::json!(0));
 }
 
 /// 只有整张图缩小得来的缩略图才拿去比。

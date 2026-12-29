@@ -28,8 +28,8 @@ pub struct DuplicatePicture {
 pub struct SameCopy {
     #[serde(flatten)]
     pub picture: DuplicatePicture,
-    /// 和要留的那份在磁盘上是同一个文件（硬链接），去掉它不省空间。
-    pub same_file: bool,
+    /// 磁盘上是组里的第几个文件，从 0 数。编号一样的是同一个文件的几个名字（硬链接），少一个不省空间。
+    pub disk_file: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub added_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,6 +68,11 @@ pub struct SameFiles {
     /// 看着像的（很像的那一档）有几组，按现在看过的算。一张图都还没看过时没有。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub similar_count: Option<usize>,
+    /// 还有几张图没看过，`similar_count` 里没有它们。
+    pub similar_pending: usize,
+    /// 文件归来源自己管时，来源的名字：能看、能说都留着，不能并。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
 }
 
 /// 是哪一种重复。
@@ -129,10 +134,13 @@ pub struct SimilarPictures {
     pub pending: usize,
     /// 一共有几张能比的图。
     pub total: usize,
+    /// 文件归来源自己管时，来源的名字：能看、能说都留着，不能并。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
 }
 
 /// 「都留着」「不是一回事」。
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeepAllRequest {
     pub repo_id: String,
@@ -141,14 +149,14 @@ pub struct KeepAllRequest {
 }
 
 /// 并成一份。
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DuplicateMergeRequest {
     pub repo_id: String,
     pub groups: Vec<DuplicateMergeGroup>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DuplicateMergeGroup {
     /// 留下的那份。

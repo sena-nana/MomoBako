@@ -606,6 +606,7 @@ fn a_library_owned_by_its_source_is_not_merged() {
     };
     let listed = shelf.state.list_same(&shelf.repo_id).expect("一样的");
     assert_eq!(listed.groups.len(), 1);
+    assert_eq!(listed.managed_by, None, "自己的文件夹，能并");
     Connection::open(&shelf.state.registry_path)
         .and_then(|registry| {
             registry.execute(
