@@ -170,18 +170,14 @@ pub(super) const STATE_TABLES: [ContentColumns; 8] = [
 ];
 
 /// 来源里互为别名的素材，和它们的硬链接。
-pub(super) const RELATION_TABLES: [ContentColumns; 5] = [
+pub(super) const RELATION_TABLES: [ContentColumns; 4] = [
     ("asset_alias_groups", "alias_group_id, source"),
-    ("asset_alias_members", "alias_group_id, asset_id, path, role"),
+    (
+        "asset_alias_members",
+        "alias_group_id, asset_id, path, role",
+    ),
     ("hardlink_groups", "group_id, content_hash, size_bytes"),
-    (
-        "hardlink_members",
-        "group_id, asset_id, path, link_state",
-    ),
-    (
-        "hardlink_candidates",
-        "candidate_id, new_asset_id, new_path, existing_asset_id, existing_path, content_hash, size_bytes",
-    ),
+    ("hardlink_members", "group_id, asset_id, path, link_state"),
 ];
 
 type Contents = Vec<Vec<Vec<rusqlite::types::Value>>>;

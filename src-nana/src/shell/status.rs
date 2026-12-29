@@ -46,7 +46,7 @@ pub enum FailureSource {
     Directory,
     /// 侧栏文件夹树读取。
     FolderTree,
-    /// 文件夹树的「刷新」：同步仓库，再重读摘要、硬链接候选和目录树。
+    /// 文件夹树的「刷新」：同步仓库，再重读摘要和目录树。
     Sync,
     /// 智能文件夹的读取、查询和删除。
     SmartFolder,

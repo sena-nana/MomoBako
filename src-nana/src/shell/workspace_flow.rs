@@ -13,7 +13,7 @@ use super::{
 };
 
 impl ShellViewModel {
-    /// 变更以后刷新工作区（仓库动作执行完、确认硬链接以后）：静默重读
+    /// 变更以后刷新工作区（仓库动作执行完以后）：静默重读
     /// 仓库摘要；当前不在回收站、也不是智能文件夹时非静默地重读当前目录，选择留着，任务弹层出「读取目录」。
     /// 已经换了仓库就不读。
     pub(super) fn reload_after_mutation(&mut self, repo_id: &str) {
@@ -374,13 +374,12 @@ impl ShellViewModel {
         }
     }
 
-    /// 同一个仓库刷新时在后台重读侧栏（目录树、智能文件夹、播放集）、
-    /// 仓库动作和硬链接候选。
+    /// 同一个仓库刷新时在后台重读侧栏（目录树、智能文件夹、播放集）
+    /// 和仓库动作。
     fn reload_repository_side_data(&mut self, repo_id: &str) {
         let panel = self.workspace.panel;
         self.sidebar.refresh_after_structure(repo_id, panel);
         self.admin.queue_actions(Some(repo_id.to_string()));
-        self.files.check_hardlinks(repo_id);
         self.files.check_organize_plans(repo_id);
     }
 

@@ -10,14 +10,12 @@ use crate::backend::services::repository::{
 
 use super::files::{FileDialog, FilesMessage, ProtocolFolderTree};
 use super::repo_operation::{CLIMB_INTERVAL_MS, FINISH_LINGER_MS};
-use super::workspace_dialogs::HardlinkView;
 use super::workspace_refresh::SilentMessage;
 use super::{
-    FilesEffect, HardlinkPrompt, LibraryCategory, ShellMessage, ShellPage, ShellViewModel,
-    WorkspaceEffect, WorkspacePanel,
+    FilesEffect, LibraryCategory, ShellMessage, ShellPage, ShellViewModel, WorkspaceEffect,
+    WorkspacePanel,
 };
 
-mod hardlinks;
 mod operations;
 mod sidebar_tree;
 
@@ -74,15 +72,6 @@ fn reloaded_at(model: &ShellViewModel, current_path: String) -> ShellMessage {
     }))
 }
 
-/// 启动后读到一条硬链接候选的文件页（inbox/cover.png 与 cover.png 哈希一致），之前排下的请求清掉。
-fn hardlink_page() -> (ShellViewModel, String) {
-    let mut model = super::acceptance_scene("hardlink-dialog");
-    let repo_id = model.workspace.active_repo_id.clone().expect("活动仓库");
-    let _ = model.files.take_effects();
-    let _ = model.workspace.take_effects();
-    (model, repo_id)
-}
-
 fn protocol_tree(path: &str, nodes: Vec<FileTreeNode>) -> Option<ProtocolFolderTree> {
     Some(ProtocolFolderTree {
         repo_id: "acceptance-repo".into(),
@@ -97,7 +86,6 @@ fn finished(folder_tree: Option<ProtocolFolderTree>) -> FilesMessage {
         repo_id: "acceptance-repo".into(),
         result: Ok(()),
         reload: true,
-        hardlinks: false,
         folder_tree,
     }
 }

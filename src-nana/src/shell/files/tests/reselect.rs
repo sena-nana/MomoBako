@@ -10,7 +10,6 @@ fn an_eagle_import_with_a_prior_selection_selects_what_came_in() {
         repo_id: "repo".into(),
         reload: result.is_ok(),
         result,
-        hardlinks: false,
         folder_tree: None,
     };
     let import = |selected: bool, result| {
@@ -45,7 +44,6 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
         repo_id: "repo".into(),
         result: Ok(()),
         reload: true,
-        hardlinks: false,
         folder_tree: None,
     };
 
@@ -160,7 +158,6 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
             repo_id: "repo".into(),
             result: Err("移动失败".into()),
             reload: false,
-            hardlinks: false,
             folder_tree: None,
         },
     );

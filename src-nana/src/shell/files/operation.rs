@@ -213,9 +213,6 @@ impl FilesState {
         self.copy_reselect = None;
         self.move_reselect = None;
         self.import_followup = None;
-        self.hardlinks.clear();
-        self.skipped_hardlinks.clear();
-        self.forget_hardlink_reads();
         self.tag_draft.clear();
         self.detail_asset_id.clear();
         self.detail_metadata.clear();

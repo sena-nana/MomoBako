@@ -1,25 +1,19 @@
-//! 文件页的对话框：重命名、复制到文件夹、导入路径和硬链接确认，导出资源库在
+//! 文件页的对话框：重命名、复制到文件夹和导入路径，导出资源库在
 //! `shell/workspace_dialogs/export.rs`。它们是浮层槽位里的一块（`OverlayKey::FileDialog` /
 //! `OverlayKey::ExportDialog`），外壳走统一对话框框架：文件变更进行中三种关闭手势都不关，
-//! 点外面等于取消，硬链接确认点外面等于跳过。
+//! 点外面等于取消。
 //!
 //! 对话框常驻：同一种对话框打开期间只改绑定的字段，输入框用
 //! `.model` 加草稿信号受控；换一种对话框时浮层块按身份换块。
 
-use crate::theme_map::tiers;
-use nana_ui_core::SpacingStep;
 use std::sync::Arc;
 
 use nana_ui::icons_tabler::{ARCHIVE, COPY, FILE_PLUS, FOLDER_OPEN, FOLDER_SYMLINK, PENCIL};
-use nana_ui::runtime::view::{AnyView, IntoView, Signal, fields, signal, widget};
-use nana_ui::runtime::{LengthSpec, RadiusTier, SemanticColorRole, Stack};
+use nana_ui::runtime::view::{AnyView, signal};
 use nana_ui::{ButtonKind, DialogSize, Icon};
 
 use super::files::{FileDialog, FilesMessage, FilesState};
-use super::files_view::style;
-use super::view_part_overlay::dialog::{
-    DialogFrame, MODAL_CARD, action, footer, text_field, wrapping_text,
-};
+use super::view_part_overlay::dialog::{DialogFrame, MODAL_CARD, action, footer, text_field};
 use super::view_part_overlay::session::{Draft, Projected};
 use super::{ShellMessage, ShellViewModel};
 
@@ -82,7 +76,7 @@ fn import_draft(files: &FilesState) -> &str {
 /// 重命名对话框宽 `min(460px, 92vw)`。
 const RENAME_DIALOG: DialogSize = DialogSize::capped(460.0, 92.0);
 
-/// 文本对话框的配置。硬链接确认和关着的时候是 `None`。
+/// 文本对话框的配置。关着的时候是 `None`。
 ///
 /// 宽度和标题图标：改名是 `PencilLine`、460 宽，复制是 `Copy`，其余是默认宽。三种导入的
 /// 图标按动作取，和文件页别的对话框一样
@@ -170,8 +164,7 @@ fn text_dialog_spec(dialog: FileDialog) -> Option<TextDialog> {
             "导入",
             import_draft,
         ),
-        FileDialog::Hardlink
-        | FileDialog::RenameBatch
+        FileDialog::RenameBatch
         | FileDialog::Organize
         | FileDialog::OrganizePlan
         | FileDialog::Closed => return None,
@@ -207,7 +200,6 @@ impl TextDialogView {
 /// 文件变更对话框。没有打开时不占位。
 pub(super) fn file_dialog(model: &ShellViewModel) -> Option<AnyView> {
     match model.files.dialog {
-        FileDialog::Hardlink => hardlink_dialog(model),
         FileDialog::RenameBatch => rename::rename_dialog(model),
         FileDialog::Organize => organize::organize_dialog(model),
         FileDialog::OrganizePlan => organize::plan_dialog(model),
@@ -262,105 +254,6 @@ fn text_dialog(model: &ShellViewModel, dialog: FileDialog) -> Option<AnyView> {
         .busy(busy)
         .dialog(body, footer(None, buttons)),
     )
-}
-
-/// 硬链接确认要显示的东西：队列里当前这一条。
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct HardlinkView {
-    pub message: String,
-    pub existing_path: String,
-    pub new_path: String,
-    /// 确认请求在途，或者确认以后的候选重读还没回来（整轮刷新都算在变更里）。
-    pub busy: bool,
-    pub confirm: String,
-}
-
-impl HardlinkView {
-    pub(crate) fn project(model: &ShellViewModel) -> Option<Self> {
-        let files = &model.files;
-        if files.dialog != FileDialog::Hardlink {
-            return None;
-        }
-        let prompt = files.current_hardlink()?;
-        Some(Self {
-            message: prompt.message(),
-            existing_path: prompt.existing_path.clone(),
-            new_path: prompt.new_path.clone(),
-            busy: files.hardlink_busy(),
-            confirm: if files.hardlink_busy() {
-                "处理中..."
-            } else {
-                "加入关联"
-            }
-            .to_string(),
-        })
-    }
-}
-
-/// 硬链接候选：说明一段，两条路径放在浅底框里，底部跳过和加入关联。点外面等于跳过；
-/// 跳过一条以后队列里的下一条原地换上。
-fn hardlink_dialog(model: &ShellViewModel) -> Option<AnyView> {
-    let view = signal(HardlinkView::project(model)?);
-    Projected::register(view, HardlinkView::project);
-    let busy = move || view.with(|view| view.busy);
-    let skip = || file_message(FilesMessage::SkipHardlink);
-    let message = widget(wrapping_text(13.0, 19.5, SemanticColorRole::Text))
-        .key("file-hardlink-message")
-        .prop::<String, fields::text::value>(move || view.with(|view| view.message.clone()));
-    let paths = widget(
-        Stack::column(0.0)
-            .gap_step(SpacingStep::Sm)
-            .width(LengthSpec::Fill)
-            .padding_step(SpacingStep::Lg, SpacingStep::Lg)
-            .surface(SemanticColorRole::Subtle)
-            .border(SemanticColorRole::BorderSoft, tiers::hairline_px())
-            .with_layout(|layout| tiers::border(layout, 1))
-            .radius(RadiusTier::Md),
-    )
-    .children((
-        path_line(
-            view,
-            |view| view.existing_path.clone(),
-            "file-hardlink-existing",
-        ),
-        path_line(view, |view| view.new_path.clone(), "file-hardlink-new"),
-    ))
-    .key("file-hardlink-paths");
-    let body = widget(
-        Stack::column(0.0)
-            .gap_step(SpacingStep::Xl)
-            .width(LengthSpec::Fill),
-    )
-    .children((message, paths));
-    let buttons = vec![
-        action("跳过", ButtonKind::Ghost, busy, "file-hardlink-skip", skip),
-        action(
-            move || view.with(|view| view.confirm.clone()),
-            ButtonKind::Primary,
-            busy,
-            "file-hardlink-confirm",
-            || file_message(FilesMessage::ConfirmHardlink),
-        ),
-    ];
-    Some(
-        DialogFrame::new("hardlink-dialog", || "加入硬链接关联".to_string(), skip)
-            .size(MODAL_CARD)
-            .title_icon(COPY)
-            .busy(busy)
-            .dialog(body, footer(None, buttons)),
-    )
-}
-
-/// 路径框里的一行：12px 弱色、任意处折行。
-fn path_line(
-    view: Signal<HardlinkView>,
-    read: fn(&HardlinkView) -> String,
-    key: &'static str,
-) -> AnyView {
-    widget(style::wrapping(style::small_muted(String::new())))
-        .key(key)
-        .prop::<String, fields::text::value>(move || view.with(read))
-        .into_any()
 }
 
 #[cfg(test)]

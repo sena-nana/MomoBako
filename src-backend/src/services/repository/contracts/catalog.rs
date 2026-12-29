@@ -46,7 +46,6 @@ pub struct SyncResult {
     pub unchanged_assets: i64,
     pub deleted_assets: i64,
     pub created_events: i64,
-    pub hardlink_candidates: i64,
     /// 页面上看得见的有没有变：素材、文件夹，或者来源管理的那些。
     #[serde(default)]
     pub changed: bool,

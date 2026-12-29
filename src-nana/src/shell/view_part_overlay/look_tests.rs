@@ -24,7 +24,7 @@ struct Look {
 }
 
 /// 各对话框的期望：默认 520，导出 560，智能文件夹 720；处理文件夹、删除
-/// 智能文件夹、删除资源库和删除插件是危险口气；复制、硬链接、导出和删除插件标题前有图标。
+/// 智能文件夹、删除资源库和删除插件是危险口气；复制、导出和删除插件标题前有图标。
 fn expected_look(name: &str) -> Look {
     let plain = |size| Look {
         size,
@@ -42,7 +42,7 @@ fn expected_look(name: &str) -> Look {
             danger: true,
             icon: Some(ALERT_TRIANGLE),
         },
-        "copy-dialog" | "hardlink-dialog" => Look {
+        "copy-dialog" => Look {
             size: MODAL_CARD,
             danger: false,
             icon: Some(COPY),

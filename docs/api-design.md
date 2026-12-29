@@ -253,7 +253,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
     - Copies out of a password-protected archive are plain text on disk. Their folder name ends in `-secret`, so that a half-deleted one is still recognised, and it stays locked until it is gone. They are removed one hour after being handed over, or at once when they were not handed over (tried again every 5 minutes while another program has them open), when the program exits, and at startup whatever their age (after a crash). Once the program is exiting, takes still running stop and cannot make their folder again.
 - `POST /repositories/{repoId}:sync`
   - Trigger incremental scan and emit filesystem events
-  - Response keeps the existing `SyncResult` counters: `scannedFiles`, `createdAssets`, `updatedAssets`, `deletedAssets`, `createdEvents`, plus `hardlinkCandidates`, and adds `unchangedAssets` and `changed`
+  - Response keeps the existing `SyncResult` counters: `scannedFiles`, `createdAssets`, `updatedAssets`, `deletedAssets`, `createdEvents`, and adds `unchangedAssets` and `changed`
     - `updatedAssets` counts assets this sync really rewrote. `unchangedAssets` counts files that were found and needed no write: `scannedFiles - createdAssets - updatedAssets`, never below 0. Before, every known file counted as updated.
     - `changed` is `true` when something a page shows is different: an asset was created, rewritten, moved or marked missing, the folder list changed, or the state a source manages (folder notes, quick access, tag groups, smart folders, actions, trash) changed. A client that already shows the library reads it again only then.
   - **Unchanged files are left alone.** No asset row, metadata, tag, event (`asset.scanned`) or search-index queue entry is written for a file when all of these hold:
@@ -280,7 +280,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - Desktop UI may expose local sync progress as phased client state (`scanning`, `writing`, `refreshing`, `complete`) without changing this transport contract
   - Sync updates repository indexes only; thumbnail generation is handled by the thumbnail API after content is visible
   - Newly discovered image assets automatically receive `metadata.thumbnailPalette`, up to five dominant `#RRGGBB` colors, primary first. Palette extraction failures are ignored so imports and syncs can continue.
-  - Local filesystem scans store real `sha256:<hex>` content hashes on assets. When a newly discovered file has the same content hash as an existing active asset and is not already in a hardlink group, sync records a pending hardlink candidate instead of auto-linking it.
+  - Local filesystem scans store real `sha256:<hex>` content hashes on assets. Files with the same content are listed by `duplicates:same`; sync never links or asks about them.
   - Source backends may attach `status`, `sharedAssetId`, `tags`, and `thumbnailLocalAbsolutePath` to discovered files. The host mirrors them into asset status, alias/shared-asset relations, searchable tags, and entry thumbnail caches.
   - After a source scan, the host may call `filesystem.describeRepositoryState` to refresh source-managed `folder_metadata`, `repository_shortcuts`, `tag_groups`, `smart_folders`, `repository_actions`, and `source_trash_entries`. The listing, the tree and this state are fetched in pages (see [分批交回](#分批交回)); the scan can be cancelled between pages, and nothing is marked missing until every page has arrived.
 - File browser requests may include `specialLocation: "trash"` to browse `.momo/trash` without exposing internal repository directories in normal browsing. A deleted entry is stored as `<name>~<id>.<extension>`, so its place is never used again; `name` in the response is the original name and `path` the place in the trash. Older entries without an id keep working.
@@ -337,11 +337,6 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - Local filesystem repositories use `hardlinkPreferred` by default. File copies try to create hard links first and fall back to ordinary copies if the platform, filesystem, volume boundary, network location, or permissions reject the link.
   - Directory copies create the destination directory tree and apply the same per-file hardlink-preferred behavior recursively.
   - Successful hard links create or reuse `hardlink_groups` by content hash and record `hardlink_members`; fallback copies are recorded with `linkState: "copiedFallback"`.
-- `GET /repositories/{repoId}/hardlinks:candidates`
-  - Returns pending same-hash candidates discovered by sync.
-- `POST /repositories/{repoId}/hardlinks:confirm`
-  - Request body includes `candidateId`
-  - Confirms a pending candidate and joins both assets into the same hardlink group only when their stored content hashes and sizes still match.
 - `GET /repositories/{repoId}/snapshot`
   - `RepositorySnapshot` returns repository summary, folder summaries, indexed asset summaries, metadata field registry, overview, optional `playlists`, optional `quickAccess`, and optional `tagGroups`.
   - `assets[].lastAccessedAt` records the latest successful open, preview, or playback access time for each asset and powers the desktop "最近使用" category.

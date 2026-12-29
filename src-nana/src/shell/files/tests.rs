@@ -9,7 +9,7 @@ use crate::backend::services::repository::{
 use super::super::ShellViewModel;
 use super::{
     DisplayMode, FileContext, FileDialog, FileRow, FilesEffect, FilesMessage, FilesState,
-    HardlinkPrompt, SelectionMode,
+    SelectionMode,
 };
 
 mod browse;

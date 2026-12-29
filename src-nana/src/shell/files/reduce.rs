@@ -22,13 +22,6 @@ use super::{
 };
 use crate::backend::services::repository::AssetDetail;
 
-/// 文件页里 Escape 能关掉的一层。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FilesLayer {
-    Hardlink,
-    Dialog,
-}
-
 impl FilesState {
     pub(in crate::shell) fn reduce(&mut self, ctx: &FileContext, message: FilesMessage) {
         match message {
@@ -127,12 +120,6 @@ impl FilesState {
             FilesMessage::EmptyTrash => {
                 self.mutate_trash(ctx, "empty", Vec::new(), None);
             }
-            FilesMessage::SkipHardlink => {
-                self.skip_hardlink();
-            }
-            FilesMessage::ConfirmHardlink => {
-                self.confirm_hardlink(ctx);
-            }
             FilesMessage::MutationSnapshot {
                 result,
                 created_name,
@@ -144,7 +131,6 @@ impl FilesState {
             FilesMessage::ProtocolFinished {
                 result,
                 reload,
-                hardlinks,
                 folder_tree,
                 ..
             } => {
@@ -154,23 +140,10 @@ impl FilesState {
                 } else if folder_tree.is_some() {
                     eprintln!("Nana 协议失败，不把文件夹树写入侧栏");
                 }
-                self.note_protocol_finished(ctx, result, reload, hardlinks);
+                self.note_protocol_finished(ctx, result, reload);
             }
             // 结果要写进工具页，由壳层入口处理。
             FilesMessage::EagleImportSettled { .. } => {}
-            FilesMessage::HardlinksLoaded { epoch, result } => self.note_hardlinks(epoch, result),
-            FilesMessage::HardlinksRefreshed { epoch, result } => {
-                self.note_hardlinks_silent(epoch, result)
-            }
-            FilesMessage::HardlinksChecked {
-                epoch,
-                result: Ok(prompts),
-            } => self.note_hardlinks_synced(epoch, prompts),
-            FilesMessage::HardlinksChecked {
-                epoch,
-                result: Err(error),
-            } => self.note_hardlinks_check_failed(epoch, &error),
-            FilesMessage::HardlinkConfirmed { result, .. } => self.note_hardlink_confirmed(result),
             FilesMessage::NoteError(error) => self.note_error(error),
             FilesMessage::ThumbnailSaved { repo_id, path, .. }
                 if ctx.repo_id.as_ref() != Some(&repo_id) =>
@@ -195,17 +168,9 @@ impl FilesState {
         }
     }
 
-    /// Escape 现在能关掉文件页的哪一层：硬链接确认、文件对话框（右键菜单开着时 Escape 由
-    /// 框架交给菜单）。变更进行中的对话框和处理中的硬链接确认（含确认以后等候选重读）不关，
-    /// 没有可关的为 `None`。
-    pub(crate) fn escape_layer(&self) -> Option<FilesLayer> {
-        if self.dialog == FileDialog::Hardlink {
-            (!self.hardlink_busy()).then_some(FilesLayer::Hardlink)
-        } else if self.dialog != FileDialog::Closed && !self.mutating {
-            Some(FilesLayer::Dialog)
-        } else {
-            None
-        }
+    /// Escape 现在能不能关掉文件页的对话框（右键菜单开着时 Escape 由框架交给菜单）。变更进行中的不关。
+    pub(crate) fn dialog_escapes(&self) -> bool {
+        self.dialog != FileDialog::Closed && !self.mutating
     }
 
     /// 元数据保存读回的素材：同一素材的文件行（当前目录和智能文件夹结果里的）换上读回的元数据和索引标签。
@@ -225,13 +190,9 @@ impl FilesState {
         self.edit_assets(|id| id == asset_id, edit);
     }
 
-    /// Escape 关掉文件页最上面的一层，顺序见 [`Self::escape_layer`]。没有可关的返回 false，交给壳层继续处理。
+    /// Escape 关掉文件页的对话框。没有可关的返回 false，交给壳层继续处理。
     pub(crate) fn dismiss_overlay(&mut self) -> bool {
-        match self.escape_layer() {
-            Some(FilesLayer::Hardlink) => self.skip_hardlink(),
-            Some(FilesLayer::Dialog) => self.close_dialog(),
-            None => false,
-        }
+        self.dialog_escapes() && self.close_dialog()
     }
 }
 
@@ -388,10 +349,6 @@ pub(in crate::shell) fn reduce(
             return None;
         }
     }
-    if let FilesMessage::HardlinkConfirmed { repo_id, result } = message {
-        super::hardlink::finish_confirm(model, &repo_id, result);
-        return None;
-    }
     if let FilesMessage::Batch(message) = message {
         super::batch::reduce(model, message);
         return None;
@@ -436,12 +393,9 @@ pub(in crate::shell) fn reduce(
             Ok(_) => Ok(()),
             Err(error) => Err(error),
         };
-        model.files.note_protocol_finished(
-            &FileContext::from_model(model),
-            protocol,
-            reload,
-            false,
-        );
+        model
+            .files
+            .note_protocol_finished(&FileContext::from_model(model), protocol, reload);
         if reload {
             // Eagle 导入成功后同样重读摘要。
             queue_snapshot_after_file_change(model, false);

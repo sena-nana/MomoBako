@@ -317,7 +317,6 @@ fn a_move_that_ends_on_the_covers_leaves_nothing_to_delete() {
         repo_id,
         result: Ok(()),
         reload: true,
-        hardlinks: false,
         folder_tree: None,
     }));
     assert!(!model.files.mutating);

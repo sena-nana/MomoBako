@@ -447,7 +447,6 @@ fn protocol_tree_replaces_the_sidebar_folders() {
             repo_id: "acceptance-repo".into(),
             result: Err("移动失败".into()),
             reload: false,
-            hardlinks: false,
             folder_tree: protocol_tree("", vec![tree_node("should-not", 1, vec![])]),
         },
     );
@@ -527,7 +526,6 @@ fn protocol_tree_replaces_the_sidebar_folders() {
             repo_id: "acceptance-repo".into(),
             result: Ok(()),
             reload: false,
-            hardlinks: false,
             folder_tree: protocol_tree("", vec![tree_node("late-tree", 1, vec![])]),
         },
     );

@@ -501,7 +501,6 @@ fn a_late_result_of_another_repository_is_ignored() {
                 repo_id: "别的".into(),
                 reload: result.is_ok(),
                 result,
-                hardlinks: false,
                 folder_tree: None,
             },
         );
@@ -546,7 +545,6 @@ fn returning_to_a_repository_keeps_its_change_locked() {
             repo_id: here,
             result: Ok(()),
             reload: true,
-            hardlinks: false,
             folder_tree: None,
         },
     );

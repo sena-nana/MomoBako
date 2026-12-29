@@ -21,7 +21,6 @@ impl Commit<'_> {
             changed.extend(parcel.target.clone());
             files.extend(files_in(parcel));
         }
-        // 是用户刚挑过要不要都留的，不再问要不要合成硬链接。
         // 取的时候算过的哈希一起交过去，没再变的不用拿着写锁又读一遍。
         let settled = self
             .placed

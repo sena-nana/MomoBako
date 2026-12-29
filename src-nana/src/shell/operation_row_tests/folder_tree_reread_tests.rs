@@ -225,7 +225,6 @@ fn folder_selection_rereads_sidebar_tree() {
             repo_id: "acceptance-repo".into(),
             result: Err("移动失败".into()),
             reload: false,
-            hardlinks: false,
             folder_tree: protocol_tree("", vec![tree_node("nope", 1, vec![])]),
         },
     );

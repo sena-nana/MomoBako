@@ -1,6 +1,6 @@
 //! 文件浏览与变更状态（文件表面的 ViewModel）。
 //!
-//! 管目录读取、选择、文件变更、复制目标和硬链接候选确认。这里放列表行、对话框、服务请求、消息和状态本身，
+//! 管目录读取、选择、文件变更和复制目标。这里放列表行、对话框、服务请求、消息和状态本身，
 //! 归约按功能分在子模块：
 //! - `shell/files/reduce.rs`：壳层入口、消息分派和 Escape 分层；
 //! - `shell/files/browse.rs`：读目录、分页和静默重读；
@@ -8,7 +8,7 @@
 //! - `shell/files/batch.rs`：多选时批量改标签和评分；
 //! - `shell/files/navigate.rs`：键盘移动选择、全选、取消选择和要先确认的删除；
 //! - `shell/files/mutation.rs`：变更守卫、对话框提交和变更结果；
-//! - `shell/files/hardlink.rs`：硬链接候选的读取、确认和跳过；
+//! - `shell/files/hardlink.rs`：硬链接状态的文案；
 //! - `shell/files/thumbnail.rs`：缩略图的空闲预取、尺寸写回和自定义缩略图；
 //! - `shell/files/covers.rs`：搜索结果行的封面；
 //! - `shell/files/ensure.rs`：浏览时逐条请后端生成还没有的缩略图；
@@ -68,7 +68,6 @@ pub use content::{ContentPage, RowContent, VirtualQuery};
 pub use display::{DisplayMode, ThumbnailScale, display_mode_path};
 pub use ensure::EnsuredThumbnail;
 pub(in crate::shell) use grouping::{Folded, fold};
-pub use hardlink::HardlinkPrompt;
 pub(crate) use hardlink::hardlink_label;
 pub(in crate::shell) use kind_view::progress;
 pub(super) use library_rows::LibraryRows;
@@ -79,7 +78,6 @@ pub(super) use navigate::next_slot;
 pub use navigate::{MoveStep, NavigationKey};
 pub(super) use operation::{FileOperation, ReadProgress};
 pub use organize::{OrganizeEffect, OrganizeMessage};
-pub use reduce::FilesLayer;
 pub(super) use reduce::{follow_selection, leave_preview, note_detail, note_saved, reduce};
 pub use rename_batch::{RenameMessage, RenameOutcome};
 pub(super) use row_list::{ListedVersion, RowList};
@@ -321,7 +319,6 @@ pub enum FileDialog {
     Import,
     ImportArchive,
     ImportEagle,
-    Hardlink,
 }
 
 /// 当前仓库和面板决定哪些变更允许发生。
@@ -451,25 +448,6 @@ pub enum FilesEffect {
         repo_id: String,
         action: String,
         paths: Vec<String>,
-    },
-    /// 复制以后读候选。`epoch` 是请求时候选列表的版本，结果按它认过期（见 `shell/files/hardlink.rs`）。
-    LoadHardlinks {
-        repo_id: String,
-        epoch: u64,
-    },
-    /// 结构更新静默重读候选。不打开对话框，失败不写入页面错误。
-    RefreshHardlinks {
-        repo_id: String,
-        epoch: u64,
-    },
-    /// 启动和换仓库后在后台查一次候选，确认以后也用它重读。失败只记日志。
-    CheckHardlinks {
-        repo_id: String,
-        epoch: u64,
-    },
-    ConfirmHardlink {
-        repo_id: String,
-        candidate_id: String,
     },
     LoadAsset {
         repo_id: String,
@@ -622,8 +600,6 @@ pub enum FilesMessage {
     RestoreSelected,
     RestoreAll,
     EmptyTrash,
-    SkipHardlink,
-    ConfirmHardlink,
     /// 新建、重命名和回收站变更的结果。`repo_id` 是提交时的资源库，换了资源库就丢掉。
     MutationSnapshot {
         repo_id: String,
@@ -635,33 +611,12 @@ pub enum FilesMessage {
         repo_id: String,
         result: Result<(), String>,
         reload: bool,
-        hardlinks: bool,
         folder_tree: Option<ProtocolFolderTree>,
     },
     /// Eagle 导入长任务返回：成功时是结果卡，失败时是原因。
     EagleImportSettled {
         repo_id: String,
         result: Result<EagleImportReport, String>,
-    },
-    /// 复制以后读到的候选。`epoch` 是请求时候选列表的版本，比现在旧的结果丢掉。
-    HardlinksLoaded {
-        epoch: u64,
-        result: Result<Vec<HardlinkPrompt>, String>,
-    },
-    /// 静默刷新结果。只替换候选，不改对话框和页面错误。
-    HardlinksRefreshed {
-        epoch: u64,
-        result: Result<Vec<HardlinkPrompt>, String>,
-    },
-    /// 启动和换仓库后查到的候选：换掉列表，没有别的对话框时有候选就弹出确认。
-    HardlinksChecked {
-        epoch: u64,
-        result: Result<Vec<HardlinkPrompt>, String>,
-    },
-    /// 确认硬链接的结果：成功时是确认掉的候选。`repo_id` 是确认时的仓库。
-    HardlinkConfirmed {
-        repo_id: String,
-        result: Result<String, String>,
     },
     /// 查询结果的一批内容。`repo_id` 是请求时的资源库。
     ContentLoaded {
@@ -789,12 +744,6 @@ pub struct FilesState {
     /// 这次重命名的新名字。成功快照里同名的那一条变成选择。
     rename_select: Option<String>,
     copy_sources: Vec<String>,
-    hardlinks: Vec<HardlinkPrompt>,
-    skipped_hardlinks: Vec<String>,
-    /// 候选列表的版本：确认结果回来、换仓库时加一，之前发出的读取回来时已经过期，见 `shell/files/hardlink.rs`。
-    hardlink_epoch: u64,
-    /// 确认结果回来以后在重读候选：确认框的按钮禁用，读回来（或读失败）才放开。
-    pub(super) hardlink_rereading: bool,
     pending: Option<BrowsePending>,
     /// 导入提交时记下的改选。协议成功并排下重读以后挪到那次读取上，目录快照对上才用。
     import_followup: Option<ImportFollowup>,

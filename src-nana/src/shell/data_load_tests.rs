@@ -15,7 +15,7 @@ use crate::shell::route_startup::StartupView;
 use crate::shell::view_part_primary::RouteKey;
 use crate::shell::view_part_sidebar::project::SidebarView;
 use crate::shell::workspace::SettingsWait;
-use crate::shell::{FilesEffect, FilesMessage, HardlinkPrompt};
+use crate::shell::{FilesEffect, FilesMessage};
 use crate::shell::{
     ShellMessage, ShellPage, ShellViewModel, SidebarEffect, SidebarMessage, StartupStatus,
     WorkspaceEffect, WorkspacePanel,

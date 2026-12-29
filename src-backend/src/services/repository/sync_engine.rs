@@ -337,10 +337,6 @@ fn clear_source_shared_asset_relations(
     tx: &Transaction<'_>,
     repo_id: &LibraryKey,
 ) -> Result<(), rusqlite::Error> {
-    tx.execute(
-        "DELETE FROM hardlink_candidates WHERE repo_id = ?1",
-        [repo_id],
-    )?;
     tx.execute("DELETE FROM hardlink_members WHERE repo_id = ?1", [repo_id])?;
     tx.execute("DELETE FROM hardlink_groups WHERE repo_id = ?1", [repo_id])?;
     tx.execute(
@@ -459,7 +455,6 @@ pub(super) fn upsert_discovered_asset(
     repo: &RepositoryRecord,
     file: &DiscoveredFile,
     existing_record: Option<ExistingAssetRecord>,
-    skip_hardlink_candidate: bool,
     update: FileUpdate<'_>,
     source_metadata_keys: &[String],
     now: &str,
@@ -600,16 +595,6 @@ pub(super) fn upsert_discovered_asset(
         },
         now,
     )?;
-    if !file.is_virtual && !skip_hardlink_candidate {
-        record_hardlink_candidate_for_new_asset(
-            tx,
-            &repo.library,
-            &asset_id,
-            &file.relative_path,
-            &content_hash,
-            file.size_bytes,
-        )?;
-    }
     insert_default_metadata(
         tx,
         &asset_id,

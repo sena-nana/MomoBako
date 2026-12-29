@@ -529,32 +529,6 @@ pub(super) fn file_start_sha256(
     }
 }
 
-pub(super) fn file_content_hash_and_size(path: &Path) -> Result<Option<(String, i64)>, String> {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(io_error(error)),
-    };
-    if !metadata.is_file() {
-        return Ok(None);
-    }
-    let size_bytes = i64::try_from(metadata.len())
-        .map_err(|_| "file size exceeds supported range".to_string())?;
-    let content_hash = file_sha256_hash(path)?;
-    Ok(Some((content_hash, size_bytes)))
-}
-
-pub(super) fn current_file_matches_content(
-    path: &Path,
-    expected_hash: &str,
-    expected_size_bytes: i64,
-) -> Result<bool, String> {
-    let Some((content_hash, size_bytes)) = file_content_hash_and_size(path)? else {
-        return Ok(false);
-    };
-    Ok(content_hash == expected_hash && size_bytes == expected_size_bytes)
-}
-
 pub(super) fn is_content_hash(value: &str) -> bool {
     let Some(hex) = value.strip_prefix("sha256:") else {
         return false;

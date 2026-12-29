@@ -2198,22 +2198,6 @@ CREATE TABLE IF NOT EXISTS hardlink_members (
 CREATE INDEX IF NOT EXISTS idx_hardlink_members_repo_path
 ON hardlink_members(repo_id, path);
 
-CREATE TABLE IF NOT EXISTS hardlink_candidates (
-  candidate_id TEXT PRIMARY KEY,
-  repo_id TEXT NOT NULL,
-  new_asset_id TEXT NOT NULL,
-  new_path TEXT NOT NULL,
-  existing_asset_id TEXT NOT NULL,
-  existing_path TEXT NOT NULL,
-  content_hash TEXT NOT NULL,
-  size_bytes INTEGER NOT NULL,
-  created_at TEXT NOT NULL,
-  FOREIGN KEY(repo_id) REFERENCES repositories(repo_id)
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_hardlink_candidates_unique
-ON hardlink_candidates(repo_id, new_asset_id, existing_asset_id);
-
 CREATE TABLE IF NOT EXISTS asset_alias_groups (
   alias_group_id TEXT PRIMARY KEY,
   repo_id TEXT NOT NULL,

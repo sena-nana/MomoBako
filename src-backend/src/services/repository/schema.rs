@@ -90,7 +90,7 @@ pub(super) const PLUGIN_SDK_VERSION: &str = "2";
 
 /// 按内容找素材的索引，替掉只有哈希的那一个。
 ///
-/// 大小和更新时间也排在里面：找「内容一样、最近改过的一件」时第一条就是，几万件内容相同也不用逐条看、再排序。
+/// 大小和更新时间也排在里面：内容一样的挨在一起，按内容和大小找不用再逐条看、再排序。
 pub(super) const ASSET_CONTENT_INDEX_SQL: &str = r#"
 DROP INDEX IF EXISTS idx_assets_repo_hash;
 CREATE INDEX IF NOT EXISTS idx_assets_repo_content
@@ -295,22 +295,6 @@ CREATE TABLE IF NOT EXISTS hardlink_members (
 
 CREATE INDEX IF NOT EXISTS idx_hardlink_members_repo_path
 ON hardlink_members(repo_id, path);
-
-CREATE TABLE IF NOT EXISTS hardlink_candidates (
-  candidate_id TEXT PRIMARY KEY,
-  repo_id TEXT NOT NULL,
-  new_asset_id TEXT NOT NULL,
-  new_path TEXT NOT NULL,
-  existing_asset_id TEXT NOT NULL,
-  existing_path TEXT NOT NULL,
-  content_hash TEXT NOT NULL,
-  size_bytes INTEGER NOT NULL,
-  created_at TEXT NOT NULL,
-  FOREIGN KEY(repo_id) REFERENCES repositories(repo_id)
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_hardlink_candidates_unique
-ON hardlink_candidates(repo_id, new_asset_id, existing_asset_id);
 
 CREATE TABLE IF NOT EXISTS asset_alias_groups (
   alias_group_id TEXT PRIMARY KEY,

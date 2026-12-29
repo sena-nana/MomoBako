@@ -2,8 +2,7 @@
 
 use super::*;
 
-/// 只看这些路径。`settled` 里的是刚写进来的，带着算好的哈希；和别的素材内容一样时，不再记下来问用户要不要
-/// 合成硬链接。
+/// 只看这些路径。`settled` 里的是刚写进来的，带着算好的哈希，不用再读一遍。
 pub(super) fn sync_repository_changed_paths(
     service_root: &Path,
     tx: &Transaction<'_>,
@@ -102,8 +101,7 @@ pub(super) fn sync_repository_changed_paths(
         moved.extend(carried);
     }
     drop(paths);
-    let settled = |path: &str| settled.contains_key(path);
-    run.write_changed(&mut files, &known, &moved, &HeldMoves::default(), &settled)
+    run.write_changed(&mut files, &known, &moved, &HeldMoves::default())
         .map_err(sync_sql_error)?;
 
     let now = now_rfc3339();
@@ -131,7 +129,6 @@ pub(super) fn sync_repository_changed_paths(
         &missing_paths,
     )?;
 
-    result.hardlink_candidates = count_pending_hardlink_candidates(tx, &repo.library).unwrap_or(0);
     // 文件夹的增减在提交以后由监听照发一次更新，这里不另外比。
     result.changed = true;
     Ok(result)

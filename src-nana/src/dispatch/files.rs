@@ -97,19 +97,11 @@ pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
                     parent_path: parent,
                     mode: Some("hardlinkPreferred".into()),
                 };
-                protocol::dispatch_protocol(
-                    app,
-                    context,
-                    repo,
-                    "复制",
-                    true,
-                    true,
-                    move |tasks| {
-                        tasks
-                            .run::<EntryCopy>(request)
-                            .map(|output| Some(output.result))
-                    },
-                );
+                protocol::dispatch_protocol(app, context, repo, "复制", true, move |tasks| {
+                    tasks
+                        .run::<EntryCopy>(request)
+                        .map(|output| Some(output.result))
+                });
             }
             FilesEffect::Move {
                 repo_id,
@@ -124,19 +116,11 @@ pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
                     source_paths: sources,
                     parent_path: parent,
                 };
-                protocol::dispatch_protocol(
-                    app,
-                    context,
-                    repo,
-                    "移动",
-                    false,
-                    true,
-                    move |tasks| {
-                        tasks
-                            .run::<EntryMove>(request)
-                            .map(|output| Some(output.result))
-                    },
-                );
+                protocol::dispatch_protocol(app, context, repo, "移动", true, move |tasks| {
+                    tasks
+                        .run::<EntryMove>(request)
+                        .map(|output| Some(output.result))
+                });
             }
             FilesEffect::ImportEagle {
                 repo_id,
@@ -183,27 +167,19 @@ pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
                 expected,
             } => {
                 let repo = repo_id.clone();
-                protocol::dispatch_protocol(
-                    app,
-                    context,
-                    repo,
-                    "删除",
-                    false,
-                    true,
-                    move |tasks| {
-                        if paths.is_empty() {
-                            return Ok(None);
-                        }
-                        tasks
-                            .run::<EntryDelete>(EntryDeleteRequest::Batch {
-                                repo_id,
-                                paths,
-                                mode,
-                                expected,
-                            })
-                            .map(|output| output.result.snapshot)
-                    },
-                );
+                protocol::dispatch_protocol(app, context, repo, "删除", true, move |tasks| {
+                    if paths.is_empty() {
+                        return Ok(None);
+                    }
+                    tasks
+                        .run::<EntryDelete>(EntryDeleteRequest::Batch {
+                            repo_id,
+                            paths,
+                            mode,
+                            expected,
+                        })
+                        .map(|output| output.result.snapshot)
+                });
             }
             FilesEffect::MutateTrash {
                 repo_id,
@@ -215,33 +191,6 @@ pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
                 folder,
                 asset_ids,
             } => effects::dispatch_content(app, context, repo_id, folder, asset_ids),
-            FilesEffect::LoadHardlinks { repo_id, epoch } => protocol::dispatch_hardlinks(
-                app,
-                context,
-                repo_id,
-                protocol::HardlinkRead::Load,
-                epoch,
-            ),
-            FilesEffect::RefreshHardlinks { repo_id, epoch } => protocol::dispatch_hardlinks(
-                app,
-                context,
-                repo_id,
-                protocol::HardlinkRead::Refresh,
-                epoch,
-            ),
-            FilesEffect::CheckHardlinks { repo_id, epoch } => protocol::dispatch_hardlinks(
-                app,
-                context,
-                repo_id,
-                protocol::HardlinkRead::Check,
-                epoch,
-            ),
-            FilesEffect::ConfirmHardlink {
-                repo_id,
-                candidate_id,
-            } => {
-                protocol::dispatch_confirm_hardlink(app, context, repo_id, candidate_id);
-            }
             FilesEffect::LoadAsset { repo_id, asset_id } => {
                 let ask = app.shell.detail_asks.ask();
                 protocol::dispatch_asset(app, context, repo_id, asset_id, ask)

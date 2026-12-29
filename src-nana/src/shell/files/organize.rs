@@ -393,7 +393,7 @@ impl FilesState {
         }));
     }
 
-    /// 读到的计划里有没做完的就问用户。别的对话框开着时不打断，等下次读；硬链接确认让一让，关掉以后再回来。
+    /// 读到的计划里有没做完的就问用户。别的对话框开着时不打断，等下次读。
     fn note_plans(&mut self, plans: Vec<OrganizePlanSummary>) {
         let unfinished = plans.into_iter().find(|plan| {
             matches!(
@@ -404,12 +404,7 @@ impl FilesState {
         let Some(plan) = unfinished else {
             return;
         };
-        let free = match self.dialog {
-            FileDialog::Closed => true,
-            FileDialog::Hardlink => !self.hardlink_busy(),
-            _ => false,
-        };
-        if self.mutating || !free {
+        if self.mutating || self.dialog != FileDialog::Closed {
             eprintln!(
                 "Nana 有没做完的整理，现在开着别的对话框，先不问：{}",
                 plan.plan_id
@@ -420,16 +415,12 @@ impl FilesState {
         self.dialog = FileDialog::OrganizePlan;
     }
 
-    /// 关掉计划对话框，先不处理。排着硬链接确认时把它放回来。
+    /// 关掉计划对话框，先不处理。
     pub(super) fn dismiss_plan(&mut self) {
         if let Some(OrganizeNotice::Unfinished(plan)) = self.organize.notice.take() {
             self.organize.dismissed.insert(plan.plan_id);
         }
-        self.dialog = if self.current_hardlink().is_some() {
-            FileDialog::Hardlink
-        } else {
-            FileDialog::Closed
-        };
+        self.dialog = FileDialog::Closed;
     }
 }
 

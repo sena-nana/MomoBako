@@ -16,7 +16,6 @@ fn copy_reselects_by_source_name_in_the_target_directory() {
         repo_id: "repo".into(),
         result: Ok(()),
         reload: true,
-        hardlinks: false,
         folder_tree: None,
     };
 
@@ -131,7 +130,6 @@ fn copy_reselects_by_source_name_in_the_target_directory() {
             repo_id: "repo".into(),
             result: Ok(()),
             reload: true,
-            hardlinks: false,
             folder_tree: None,
         },
     );
@@ -170,7 +168,6 @@ fn copy_reselects_by_source_name_in_the_target_directory() {
             repo_id: "repo".into(),
             result: Err("复制失败".into()),
             reload: false,
-            hardlinks: false,
             folder_tree: None,
         },
     );

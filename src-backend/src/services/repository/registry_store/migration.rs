@@ -384,22 +384,6 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
         CREATE INDEX IF NOT EXISTS idx_hardlink_members_repo_path
         ON hardlink_members(repo_id, path);
 
-        CREATE TABLE IF NOT EXISTS hardlink_candidates (
-          candidate_id TEXT PRIMARY KEY,
-          repo_id TEXT NOT NULL,
-          new_asset_id TEXT NOT NULL,
-          new_path TEXT NOT NULL,
-          existing_asset_id TEXT NOT NULL,
-          existing_path TEXT NOT NULL,
-          content_hash TEXT NOT NULL,
-          size_bytes INTEGER NOT NULL,
-          created_at TEXT NOT NULL,
-          FOREIGN KEY(repo_id) REFERENCES repositories(repo_id)
-        );
-
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_hardlink_candidates_unique
-        ON hardlink_candidates(repo_id, new_asset_id, existing_asset_id);
-
         CREATE TABLE IF NOT EXISTS asset_alias_groups (
           alias_group_id TEXT PRIMARY KEY,
           repo_id TEXT NOT NULL,
@@ -604,6 +588,10 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
         operation::convert_organize_plans(connection)?;
         // 撤销和重做改由操作记录管，不再逐个素材记走到哪次修订。
         connection.execute_batch("DROP TABLE IF EXISTS revision_cursors;")?;
+    }
+    if previous_version < 7 {
+        // 重复的改在「重复的」页里处理，不再登记哪两件等着问要不要合成硬链接。
+        connection.execute_batch("DROP TABLE IF EXISTS hardlink_candidates;")?;
     }
     super::super::search_index::create_tables(connection)?;
     connection.execute(

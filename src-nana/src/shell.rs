@@ -112,8 +112,8 @@ pub(crate) use files::ProtocolFolderTree;
 pub(crate) use files::local_time::clock;
 pub use files::{
     BatchChange, BatchMessage, BatchOutcome, ContentPage, DisplayMode, EnsuredThumbnail, FileRow,
-    FilesEffect, FilesMessage, HardlinkPrompt, OrganizeEffect, OrganizeMessage, RenameMessage,
-    RenameOutcome, VirtualQuery, display_mode_path,
+    FilesEffect, FilesMessage, OrganizeEffect, OrganizeMessage, RenameMessage, RenameOutcome,
+    VirtualQuery, display_mode_path,
 };
 pub(crate) use inspect::NativeLoad;
 pub(crate) use inspect::awaiting_stream_frame;

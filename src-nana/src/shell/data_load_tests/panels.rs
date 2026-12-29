@@ -1,4 +1,4 @@
-//! 侧栏播放集、新建播放集、日志面板、运行中任务与仓库绑定后读取动作和硬链接的测试。
+//! 侧栏播放集、新建播放集、日志面板、运行中任务与仓库绑定后读取动作的测试。
 
 use super::*;
 
@@ -370,11 +370,10 @@ fn running_tasks_feed_the_popover_and_the_footer_count() {
     );
 }
 
-/// 启动或换仓库绑定侧栏时，在后台读仓库动作和硬链接候选：
-/// 读回的动作让侧栏多出「动作」入口；候选在没有别的对话框时弹出确认，后台读取失败只记日志。
+/// 启动或换仓库绑定侧栏时，在后台读仓库动作，读回的动作让侧栏多出「动作」入口。
 /// 同一个仓库再绑一次不重读。
 #[test]
-fn binding_a_repository_reads_actions_and_hardlinks() {
+fn binding_a_repository_reads_its_actions() {
     let mut model = started(REPO);
     let admin = admin_effects(&mut model);
     assert!(
@@ -383,15 +382,6 @@ fn binding_a_repository_reads_actions_and_hardlinks() {
         ),
         "绑定仓库要读动作：{admin:?}"
     );
-    let files = model.files.take_effects();
-    let epoch = files
-        .iter()
-        .find_map(|effect| match effect {
-            FilesEffect::CheckHardlinks { repo_id, epoch } if repo_id == REPO => Some(*epoch),
-            _ => None,
-        })
-        .expect("绑定仓库要查硬链接候选");
-
     assert_eq!(SidebarView::project(&model).nav.actions, 0);
     model.reduce(ShellMessage::Admin(AdminMessage::ActionsLoaded {
         repo_id: REPO.into(),
@@ -402,23 +392,6 @@ fn binding_a_repository_reads_actions_and_hardlinks() {
         1,
         "读回动作后侧栏有「动作」入口"
     );
-
-    model.reduce(ShellMessage::Files(FilesMessage::HardlinksChecked {
-        epoch,
-        result: Err("索引被占用".into()),
-    }));
-    assert!(model.files.error.is_empty(), "后台读取失败不写进文件列表");
-    let prompt = HardlinkPrompt {
-        id: "c-1".into(),
-        new_path: "b.png".into(),
-        existing_path: "a.png".into(),
-        size_label: "1 KB".into(),
-    };
-    model.reduce(ShellMessage::Files(FilesMessage::HardlinksChecked {
-        epoch,
-        result: Ok(vec![prompt]),
-    }));
-    assert_eq!(model.files.dialog, FileDialog::Hardlink, "有候选就弹出确认");
 
     let generation = model.workspace.list_generation;
     model.reduce(ShellMessage::RepositorySnapshotLoaded {
