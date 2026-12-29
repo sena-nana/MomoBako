@@ -371,6 +371,10 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: TagsMessage) {
             }
         }
         TagsMessage::SetDraft(field, of, text) => {
+            if field == TagField::Name {
+                let place = old_name::Place::Rename(of.clone());
+                model.tags.old_name.retyped(&place, &text);
+            }
             if let Some(key) = draft_key(model, field, &of) {
                 model.tags.drafts.insert(key, text);
             }

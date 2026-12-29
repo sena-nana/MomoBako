@@ -100,6 +100,20 @@ fn half_typed_words_wait_for_their_own_selection() {
     assert!(current(&back).is_none(), "别的资源库里路径一样也不算");
 }
 
+/// 同样几项换个先后选出来还是它，不当成换了选择。
+#[test]
+fn the_same_items_in_another_order_are_the_same_selection() {
+    let mut model = scene();
+    let id = id(&model);
+    let mut selected = model.files.selected_paths().to_vec();
+    selected.reverse();
+    model.files.set_selected_paths(selected.clone());
+    assert_eq!(current(&model).map(|edit| edit.id), Some(id));
+    selected.pop();
+    model.files.set_selected_paths(selected);
+    assert!(current(&model).is_none(), "少一项就不是它了");
+}
+
 fn confirm_now(model: &mut ShellViewModel) -> BatchChange {
     let id = id(model);
     send(model, SourceEditMessage::Confirm(id));

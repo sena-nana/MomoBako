@@ -398,13 +398,44 @@ fn a_tag_typed_for_a_selection_is_not_written_to_another() {
     let batch = |message| ShellMessage::Files(FilesMessage::Batch(message));
     model.reduce(batch(BatchMessage::SetTagDraft("海边".into())));
     model.reduce(batch(BatchMessage::SubmitTagDraft("海边".into())));
+    let selected = model.files.selected_paths().to_vec();
     model.reduce(ShellMessage::Files(FilesMessage::ClearSelection));
     model.files.take_effects();
     answer_new(&mut model);
     let effects = model.files.take_effects();
     let wrote = |effect: &FilesEffect| matches!(effect, FilesEffect::BatchMetadata { .. });
     assert!(!effects.iter().any(wrote), "{effects:?}");
+    assert_eq!(selection_draft(&model), "");
+    model.files.set_selected_paths(selected);
     assert_eq!(selection_draft(&model), "海边");
+}
+
+/// 字记在选中的那几项上：改选别的后看不到，回车也写不过去；先后不同的同几项还是它。
+#[test]
+fn a_half_typed_tag_belongs_to_the_items_selected_then() {
+    let mut model = acceptance_scene("source-edit");
+    let batch = |message| ShellMessage::Files(FilesMessage::Batch(message));
+    model.reduce(batch(BatchMessage::SetTagDraft("海边".into())));
+    let mut selected = model.files.selected_paths().to_vec();
+    model.files.set_selected_paths(selected[1..].to_vec());
+    assert_eq!(selection_draft(&model), "", "少了一项就是另外的几项");
+    model.reduce(batch(BatchMessage::SetTagDraft("街景".into())));
+    selected.reverse();
+    model.files.set_selected_paths(selected.clone());
+    assert_eq!(selection_draft(&model), "海边");
+
+    // 问的工夫里只是先后变了，照写。
+    model.reduce(batch(BatchMessage::SubmitTagDraft("海边".into())));
+    selected.reverse();
+    model.files.set_selected_paths(selected.clone());
+    model.files.take_effects();
+    answer_new(&mut model);
+    let effects = model.files.take_effects();
+    let wrote = |effect: &FilesEffect| matches!(effect, FilesEffect::BatchMetadata { .. });
+    assert!(effects.iter().any(wrote), "{effects:?}");
+    assert_eq!(selection_draft(&model), "", "加好了才清掉");
+    model.files.set_selected_paths(selected[1..].to_vec());
+    assert_eq!(selection_draft(&model), "街景", "别的几项打的还在");
 }
 
 /// 问旧名字时又改了字：先前那次的答复不算数。
@@ -428,6 +459,60 @@ fn typing_on_drops_the_pending_question() {
     model.reduce(old_name_message(OldNameMessage::Resolved { ask, result }));
     assert!(model.tags.old_name.waiting().is_none());
     assert_eq!(asset_draft(&model), "角色设定");
+}
+
+/// 标签页改名也一样：答复还没到、正等着选、正在断开旧名字，三处又改了字都作废，后打的字还在。
+#[test]
+fn typing_on_while_renaming_drops_the_pending_question() {
+    let old = |now: Option<&str>| {
+        Ok(ResolvedTag {
+            name: "主角".into(),
+            merged_into: now.map(str::to_string),
+        })
+    };
+    for step in 0..3 {
+        let mut model = plain();
+        commit_name(&mut model, "角色", "主角");
+        let ask = model.tags.old_name.ask_id();
+        let resolved = |result| old_name_message(OldNameMessage::Resolved { ask, result });
+        if step > 0 {
+            model.reduce(resolved(old(Some("人物"))));
+            assert!(model.tags.old_name.waiting().is_some());
+        }
+        if step > 1 {
+            model.reduce(old_name_message(OldNameMessage::KeepTyped));
+        }
+        let more = "主角们".to_string();
+        send(
+            &mut model,
+            TagsMessage::SetDraft(TagField::Name, "角色".into(), more),
+        );
+        assert!(model.tags.old_name.waiting().is_none(), "第 {step} 种");
+        model.reduce(match step {
+            0 => resolved(old(None)),
+            1 => old_name_message(OldNameMessage::UseCurrent),
+            _ => old_name_message(OldNameMessage::Kept {
+                ask,
+                result: Ok(()),
+            }),
+        });
+        assert!(runs(&mut model).is_empty(), "第 {step} 种：不按旧字改");
+        assert_eq!(carded(&model), None);
+        assert_eq!(draft(&model, TagField::Name, "角色"), "主角们");
+    }
+}
+
+/// 在别处打字不算改了这一处。
+#[test]
+fn typing_elsewhere_keeps_the_pending_question() {
+    let mut model = plain();
+    commit_name(&mut model, "角色", "主角");
+    let elsewhere = TagsMessage::SetDraft(TagField::Merge, "角色".into(), "人".into());
+    send(&mut model, elsewhere);
+    let other = TagsMessage::SetDraft(TagField::Name, "常用".into(), "常".into());
+    send(&mut model, other);
+    answer_new(&mut model);
+    assert_eq!(names(&runs(&mut model)[0]), ("角色", Some("主角")));
 }
 
 /// 撤销会连带退回条件、文件夹和动作，动了哪些就重读哪些。

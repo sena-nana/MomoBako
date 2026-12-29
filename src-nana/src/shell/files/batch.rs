@@ -635,8 +635,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
     match message {
         BatchMessage::SetTagDraft(value) => old_name::set_selection_draft(model, value),
         BatchMessage::SubmitTagDraft(value) => {
-            let selected = model.files.selected_paths().to_vec();
-            old_name::ask(model, old_name::Place::Selection(selected), value);
+            old_name::ask_for_selection(model, value);
         }
         BatchMessage::Apply(change) => {
             // 点了候选，找它用的那几个字就用完了。

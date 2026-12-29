@@ -1,12 +1,12 @@
 //! 用户打了一个标签名：先问后端它是不是已经并掉、改掉的旧名字。是的话不替用户决定，在输入框下面问是用现在的名字，
 //! 还是另建一个（[`super::old_name_view`]）。单件详情、多选和标签页改名都走这里。
 //!
-//! 打的字按「哪个资源库的哪个素材」记着（[`OldNameState::typed`]）：点了别处、换了素材、换了资源库再回来都还在，
+//! 打的字按「哪个资源库的哪个素材」或「选中的哪几项」记着（[`OldNameState::typed`]）：点了别处、换了素材、换了资源库再回来都还在，
 //! 加好了才清掉。问的时候记着是给谁打的，回来时已经换了素材就仍写给原来那个，写不了就留着字说明白。
 
 use std::collections::BTreeMap;
 
-use super::super::asset_key::AssetKey;
+use super::super::asset_key::{AssetKey, SelectionKey};
 use super::super::files::{BatchChange, FileContext};
 use super::super::inspect::InspectMessage;
 use super::super::status::FailureSource;
@@ -14,13 +14,13 @@ use super::super::{ShellMessage, ShellViewModel, files};
 use super::change;
 use super::{Resolved, TagEditing, TagField, TagsEffect, TagsMessage, tags_message};
 
-/// 名字是给谁打的。
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// 名字是给谁打的，也是打到一半的字按什么记。
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Place {
     Asset(AssetKey),
     /// 选中的几项，是打字那时候的选择。
-    Selection(Vec<String>),
-    /// 给这个标签改名。
+    Selection(SelectionKey),
+    /// 给这个标签改名。它的字和标签页别处的一起记在 [`super::TagsState::drafts`]。
     Rename(String),
 }
 
@@ -57,18 +57,11 @@ pub(crate) struct Asked {
     pub now: Option<String>,
 }
 
-/// 单件和多选各有一个输入框，草稿分开记。
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum TypedIn {
-    Asset(AssetKey),
-    Selection(String),
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OldNameState {
     asked: Option<Asked>,
     asks: u64,
-    typed: BTreeMap<TypedIn, String>,
+    typed: BTreeMap<Place, String>,
 }
 
 impl OldNameState {
@@ -85,6 +78,13 @@ impl OldNameState {
         self.asked = None;
     }
 
+    /// `place` 那里的字现在是 `text`。和正问着的不一样了，问的就不是它了，晚到的答复不算数。
+    /// 三个能打标签名的地方都走这里；在别处打字不算。
+    pub(super) fn retyped(&mut self, place: &Place, text: &str) {
+        self.asked
+            .take_if(|asked| asked.place == *place && asked.typed != text.trim());
+    }
+
     /// 等着用户选的那个名字，还没问回来的不算。
     pub(crate) fn waiting(&self) -> Option<&Asked> {
         self.asked.as_ref().filter(|asked| asked.now.is_some())
@@ -99,48 +99,51 @@ impl OldNameState {
 
 /// 单件详情里打到一半的标签名。
 pub(crate) fn asset_draft(model: &ShellViewModel) -> String {
-    let asset = model.inspect.current_asset().map(TypedIn::Asset);
-    read(model, asset)
+    let place = model.inspect.current_asset().map(Place::Asset);
+    let typed = place.and_then(|place| model.tags.old_name.typed.get(&place));
+    typed.cloned().unwrap_or_default()
 }
 
 /// 多选时打到一半的标签名。
 pub(crate) fn selection_draft(model: &ShellViewModel) -> String {
-    let repo_id = model.workspace.active_repo_id.clone();
-    read(model, repo_id.map(TypedIn::Selection))
+    let mut typed = model.tags.old_name.typed.iter();
+    let typed = typed.find(|(place, _)| match place {
+        Place::Selection(selection) => selection.is_current(model),
+        _ => false,
+    });
+    typed.map(|(_, text)| text.clone()).unwrap_or_default()
 }
 
-fn read(model: &ShellViewModel, key: Option<TypedIn>) -> String {
-    let typed = key.and_then(|key| model.tags.old_name.typed.get(&key));
-    typed.cloned().unwrap_or_default()
-}
-
-fn write(model: &mut ShellViewModel, key: Option<TypedIn>, text: String) {
-    let Some(key) = key else {
+fn write(model: &mut ShellViewModel, place: Option<Place>, text: String) {
+    let Some(place) = place else {
         eprintln!("Nana 没有在看的东西，不记打的标签名");
         return;
     };
     let state = &mut model.tags.old_name;
-    if let Some(asked) = &state.asked
-        && asked.typed != text.trim()
-    {
-        // 字改了，问的就不是它了。
-        state.asked = None;
-    }
+    state.retyped(&place, &text);
     if text.is_empty() {
-        state.typed.remove(&key);
+        state.typed.remove(&place);
     } else {
-        state.typed.insert(key, text);
+        state.typed.insert(place, text);
     }
 }
 
 pub(crate) fn set_asset_draft(model: &mut ShellViewModel, text: String) {
-    let asset = model.inspect.current_asset().map(TypedIn::Asset);
-    write(model, asset, text);
+    let place = model.inspect.current_asset().map(Place::Asset);
+    write(model, place, text);
 }
 
 pub(crate) fn set_selection_draft(model: &mut ShellViewModel, text: String) {
-    let repo_id = model.workspace.active_repo_id.clone();
-    write(model, repo_id.map(TypedIn::Selection), text);
+    let place = SelectionKey::current(model).map(Place::Selection);
+    write(model, place, text);
+}
+
+/// 给选中的几项打好了。
+pub(crate) fn ask_for_selection(model: &mut ShellViewModel, typed: String) {
+    match SelectionKey::current(model) {
+        Some(selection) => ask(model, Place::Selection(selection), typed),
+        None => eprintln!("Nana 没有选中的，不加标签：{typed}"),
+    }
 }
 
 /// 打好了，问后端。同一个名字正等着用户选时再按一次回车，就是用现在的名字。
@@ -287,11 +290,11 @@ fn accept(model: &mut ShellViewModel, asked: Asked, name: String) {
                 }
                 files::write_batch(model, &ctx, BatchChange::AddTag(name), single);
             }
-            model.tags.old_name.typed.remove(&TypedIn::Asset(asset));
+            model.tags.old_name.typed.remove(&Place::Asset(asset));
         }
-        Place::Selection(selected) => {
-            if model.files.selected_paths() != selected.as_slice() {
-                refuse(model, &asked, "选中的换过了，再按一次回车");
+        Place::Selection(selection) => {
+            if !selection.is_current(model) {
+                refuse(model, &asked, "选中的换过了，选回那几项再按一次回车");
                 return;
             }
             if model.files.batch_busy() {
@@ -300,8 +303,7 @@ fn accept(model: &mut ShellViewModel, asked: Asked, name: String) {
             }
             let ctx = FileContext::from_model(model);
             files::write_batch(model, &ctx, BatchChange::AddTag(name), None);
-            let key = TypedIn::Selection(asked.repo_id);
-            model.tags.old_name.typed.remove(&key);
+            model.tags.old_name.typed.remove(&asked.place);
         }
     }
 }
@@ -315,7 +317,7 @@ pub(super) fn settle(model: &mut ShellViewModel) {
         Place::Asset(asset) => {
             model.inspect.current_asset().as_ref() == Some(asset) && model.inspect.tag_menu_open()
         }
-        Place::Selection(selected) => model.files.selected_paths() == selected.as_slice(),
+        Place::Selection(selection) => selection.is_current(model),
         Place::Rename(tag) => {
             let editing = TagEditing {
                 field: TagField::Name,

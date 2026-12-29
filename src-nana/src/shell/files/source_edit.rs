@@ -9,6 +9,7 @@ use crate::backend::services::repository::{
 };
 
 use super::super::ShellViewModel;
+use super::super::asset_key::SelectionKey;
 use super::batch::{self, BatchChange};
 use super::{FileContext, FilesEffect};
 
@@ -52,8 +53,7 @@ pub enum SourceEditMessage {
 #[derive(Clone, Debug)]
 pub(in crate::shell) struct SourceEdit {
     pub id: u64,
-    repo_id: String,
-    selection: Vec<String>,
+    selection: SelectionKey,
     asset_ids: Vec<String>,
     pub how: SourceHow,
     pub from: String,
@@ -121,10 +121,8 @@ impl SourceEdits {
 
 /// 给现在选中的这几项开着的那一栏。
 pub(in crate::shell) fn current(model: &ShellViewModel) -> Option<&SourceEdit> {
-    let repo_id = model.workspace.active_repo_id.as_deref()?;
-    let selected = model.files.selected_paths();
     let mut edits = model.source_edits.edits.iter();
-    edits.find(|edit| edit.repo_id == repo_id && edit.selection == selected)
+    edits.find(|edit| edit.selection.is_current(model))
 }
 
 /// 「改来源网址」现在能不能点；`None` 时不列。
@@ -166,11 +164,8 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: SourceEditMessage) {
 
 fn open(model: &mut ShellViewModel) {
     let ctx = FileContext::from_model(model);
-    let Some(repo_id) = ctx
-        .repo_id
-        .clone()
-        .filter(|_| offered(model, &ctx) == Some(true))
-    else {
+    let selection = SelectionKey::current(model);
+    let Some(selection) = selection.filter(|_| offered(model, &ctx) == Some(true)) else {
         eprintln!("Nana 选中的现在不能改来源");
         return;
     };
@@ -179,12 +174,10 @@ fn open(model: &mut ShellViewModel) {
     }
     let rows = model.files.batch_rows(&ctx).into_iter();
     let asset_ids = rows.filter_map(|row| row.asset_id.clone()).collect();
-    let selection = model.files.selected_paths().to_vec();
     let state = &mut model.source_edits;
     state.ids += 1;
     state.edits.push(SourceEdit {
         id: state.ids,
-        repo_id,
         selection,
         asset_ids,
         how: SourceHow::default(),
@@ -218,7 +211,7 @@ fn preview(model: &mut ShellViewModel, id: u64) {
     };
     edit.asking = Some(ask);
     let request = LinkChangePreviewRequest {
-        repo_id: edit.repo_id.clone(),
+        repo_id: edit.selection.repo_id.clone(),
         asset_ids: edit.asset_ids.clone(),
         link,
     };
@@ -252,7 +245,7 @@ fn previewed(model: &mut ShellViewModel, ask: u64, result: Result<LinkChangePrev
 
 fn confirm(model: &mut ShellViewModel, id: u64) {
     let ready = current(model).filter(|edit| edit.id == id && edit.settled() && edit.changed() > 0);
-    let change = ready.and_then(|edit| Some((edit.repo_id.clone(), edit.change()?)));
+    let change = ready.and_then(|edit| Some((edit.selection.repo_id.clone(), edit.change()?)));
     let Some((repo_id, link)) = change.filter(|_| !model.files.batch_busy()) else {
         eprintln!("Nana 现在不能改来源：第 {id} 次");
         return;
