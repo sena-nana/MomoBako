@@ -337,6 +337,17 @@ fn the_first_drag_keeps_what_was_seen() {
     let id = save(&bench, "甲", None).collection_id;
     let place = OrderContainer::Collection(id.clone());
     members(&bench, &id, &["图/内/c.png", "图/b.png", "图/a.png"], &[]);
+    assert!(list(&bench)[0].manual_order, "新建的先照放进来的先后");
+    bench
+        .state
+        .set_manual_order(ManualOrderRequest {
+            repo_id: bench.repo_id.clone(),
+            container: place.clone(),
+            on: false,
+            sort: by("name"),
+            seed: None,
+        })
+        .expect("改按名字");
     // 屏幕上按名字排：a b c，把 c 拖到 b 前面。
     arrange(
         &bench,
@@ -528,4 +539,36 @@ fn a_folder_has_its_own_order() {
     assert_eq!(placements(&bench), 2);
     assert!(bench.undo().failures.is_empty());
     assert_eq!(placements(&bench), 3);
+}
+
+/// 在合集里数取值：只数名单里的，和条件一起用；别处的同名取值不混进来。
+#[test]
+fn facets_count_inside_a_collection() {
+    let bench = Bench::new("collections-facets");
+    let id = save(&bench, "甲", None).collection_id;
+    let empty = save(&bench, "空的", None).collection_id;
+    members(&bench, &id, &["图/a.png", "别处/d.png"], &[]);
+    let total = |collection_id: Option<&str>, folder: &str| {
+        let condition = Condition::field("asset.folder", "within", folder);
+        let scope = EntryScope {
+            repo_id: bench.repo_id.clone(),
+            condition,
+            collection_id: collection_id.map(str::to_string),
+        };
+        let request = FacetRequest {
+            scope,
+            fields: vec!["extension".into()],
+            limit: None,
+        };
+        bench.state.load_facets(request).map(|facets| {
+            let counted = facets.facets[0].values.iter().map(|value| value.count);
+            (facets.total, counted.sum::<usize>())
+        })
+    };
+    assert_eq!(total(None, "").expect("整个库").0, FILES.len());
+    assert_eq!(total(Some(&id), ""), Ok((2, 2)));
+    assert_eq!(total(Some(&id), "图"), Ok((1, 1)), "合集和条件都要满足");
+    assert_eq!(total(Some(&empty), ""), Ok((0, 0)));
+    let missing = total(Some("没有"), "");
+    assert!(missing.is_err() || missing == Ok((0, 0)));
 }

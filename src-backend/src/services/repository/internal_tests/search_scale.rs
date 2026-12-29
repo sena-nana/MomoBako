@@ -439,6 +439,7 @@ fn changing_one_condition_answers_within_the_target() {
             scope: EntryScope {
                 repo_id: repo_id.clone(),
                 condition: Condition::default(),
+                ..EntryScope::default()
             },
             fields: ["asset.kind", "tags", "rating", "artist"]
                 .map(str::to_string)

@@ -74,6 +74,7 @@ pub(super) fn write_folders(
                 icon: node.icon.clone(),
                 color: node.color.clone(),
                 note: node.note.clone(),
+                manual_order: true,
                 ..Collection::default()
             };
             ensure_collection(tx, touched, wanted)?;

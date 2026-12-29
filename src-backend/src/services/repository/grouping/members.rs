@@ -86,6 +86,7 @@ pub(in super::super) fn load_members(
     let scope = EntryScope {
         repo_id: repo_id.to_string(),
         condition: chosen.condition.clone(),
+        ..EntryScope::default()
     };
     let context = ScopeContext::open(state, scope)?;
     let group_by = checked_group_by(&chosen.group_by)?;
@@ -143,7 +144,7 @@ fn chosen_assets(
 ) -> Result<Vec<(AssetSummary, BTreeMap<String, serde_json::Value>)>, String> {
     let scope = EntryScope {
         repo_id: request.repo_id.clone(),
-        condition: Condition::default(),
+        ..EntryScope::default()
     };
     let ScopeContext {
         repo,
@@ -255,7 +256,7 @@ mod tests {
         state.sync_repository(sync).unwrap();
         let scope = EntryScope {
             repo_id: repo_id.clone(),
-            condition: Condition::default(),
+            ..EntryScope::default()
         };
         let context = ScopeContext::open(&state, scope).unwrap();
         let connection = &context.connection;

@@ -108,6 +108,7 @@ pub(super) fn check(library: &Library) {
     let scope = || EntryScope {
         repo_id: repo_id.clone(),
         condition: Condition::field("asset.kind", "is", vec!["anime"]),
+        ..EntryScope::default()
     };
     let mut grouped = 0;
     for view in declared["views"].as_array().expect("声明的视图") {

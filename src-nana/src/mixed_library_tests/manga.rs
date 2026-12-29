@@ -144,6 +144,7 @@ pub(super) fn check(library: &Library) {
     let scope = || EntryScope {
         repo_id: repo_id.clone(),
         condition: Condition::field("asset.kind", "is", vec!["manga"]),
+        ..EntryScope::default()
     };
     for (id, label) in [("series", "潮汐邮局"), ("authors", "林屿")] {
         let views = declared["views"].as_array().expect("声明的视图");

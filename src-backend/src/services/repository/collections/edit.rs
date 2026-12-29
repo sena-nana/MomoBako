@@ -39,6 +39,8 @@ pub(in super::super) fn save_collection(
     };
     let mut wanted = old.clone().unwrap_or_else(|| Collection {
         collection_id: format!("collection-{}", unique_suffix(&request.repo_id)),
+        // 放进来的先后就是头一份次序。
+        manual_order: true,
         ..Collection::default()
     });
     if let Some(name) = name {

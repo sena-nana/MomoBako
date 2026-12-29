@@ -147,6 +147,7 @@ pub(super) fn check(library: &Library) {
         let scope = || EntryScope {
             repo_id: repo_id.clone(),
             condition: Condition::field("asset.kind", "is", vec![kind]),
+            ..EntryScope::default()
         };
         let views = declared["views"].as_array().expect("声明的视图");
         let found = query.load_groups(GroupRequest {

@@ -562,6 +562,7 @@ fn ask(model: &mut ShellViewModel) {
         scope: EntryScope {
             repo_id,
             condition: Condition::all(outside.into_iter().chain(editing.others())),
+            ..EntryScope::default()
         },
         field: leaf.field.clone(),
         limit: Some(VALUES),

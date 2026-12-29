@@ -180,7 +180,7 @@ fn read_list(
 }
 
 /// 合集里的素材编号，不是看合集时没有。它们里面藏在整件文件夹里的也要单独列。
-fn members_of(
+pub(super) fn members_of(
     connection: &Connection,
     repo: &RepositoryRecord,
     collection_id: Option<&str>,

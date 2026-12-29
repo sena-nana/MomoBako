@@ -4,6 +4,7 @@
 //! 每个文件不再单独查一次库。
 
 use super::browser::{sort_selected, DirectorySorts};
+use super::entry_list::members_of;
 use super::field_values::*;
 use super::*;
 
@@ -17,6 +18,8 @@ struct ScopeContext {
     repo: RepositoryRecord,
     connection: Connection,
     condition: Condition,
+    /// 只看一个合集时，它里面的素材；连同据此单独列出的整件文件夹。
+    members: Option<(Vec<String>, WholeFolders)>,
     /// 启用的素材类型，按类型筛选和给条目写类型时用。
     kinds: Arc<AssetKinds>,
 }
@@ -26,23 +29,35 @@ impl ScopeContext {
         state.ensure_initialized()?;
         let repo = state.load_repository_record(&scope.repo_id)?;
         let connection = state.open_repository_connection(&repo)?;
+        let kinds = AssetKinds::load(state);
+        let members = match &scope.collection_id {
+            Some(collection_id) => {
+                let mut whole =
+                    WholeFolders::load(&connection, &repo.library, &kinds).map_err(db_error)?;
+                let ids = members_of(&connection, &repo, Some(collection_id), &mut whole)?;
+                Some((ids.unwrap_or_default().into_iter().collect(), whole))
+            }
+            None => None,
+        };
         Ok(Self {
             repo,
             connection,
             condition: scope.condition,
-            kinds: AssetKinds::load(state),
+            members,
+            kinds,
         })
     }
 
     /// 一个条件可能命中的文件。`fields` 是条件以外还要读的字段。
     fn candidates(&self, condition: &Condition, fields: &[&str]) -> Result<Candidates, String> {
-        Candidates::load(
-            &self.connection,
-            &self.repo,
-            &self.kinds,
-            condition,
-            Wanted::Fields(fields),
-        )
+        let (connection, repo, kinds) = (&self.connection, &self.repo, &self.kinds);
+        let wanted = Wanted::Fields(fields);
+        match &self.members {
+            Some((ids, whole)) => {
+                Candidates::load_among(connection, repo, kinds, whole, condition, wanted, Some(ids))
+            }
+            None => Candidates::load(connection, repo, kinds, condition, wanted),
+        }
         .map_err(db_error)
     }
 

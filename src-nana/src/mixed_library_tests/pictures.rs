@@ -233,6 +233,7 @@ pub(super) fn check(library: &Library) {
                 .into_iter()
                 .chain(camera.map(|camera| Condition::field("camera", "is", vec![camera]))),
         ),
+        ..EntryScope::default()
     };
     let mut grouped = 0;
     for view in declared["views"].as_array().expect("声明的视图") {
