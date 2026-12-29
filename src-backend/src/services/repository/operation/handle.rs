@@ -3,7 +3,7 @@
 use super::*;
 
 /// 句子怎么写，参数是做成了几项。
-type Describe<'a> = Box<dyn Fn(usize) -> String + 'a>;
+pub(super) type Describe<'a> = Box<dyn Fn(usize) -> String + 'a>;
 
 /// 要写进资源库的一项，都是相对路径。
 #[derive(Debug, Clone)]
@@ -52,13 +52,13 @@ impl Expected {
 /// 正在做的一件事。
 pub(in super::super) struct Operation<'a> {
     state: &'a RepositoryState,
-    site: Site<'a>,
-    connection: Connection,
-    header: Header,
-    describe: Describe<'a>,
+    pub(super) site: Site<'a>,
+    pub(super) connection: Connection,
+    pub(super) header: Header,
+    pub(super) describe: Describe<'a>,
     /// 库里已经有这一件了。
-    recorded: bool,
-    items: Vec<Item>,
+    pub(super) recorded: bool,
+    pub(super) items: Vec<Item>,
     /// 说好要写到哪几处 → 第几项。
     added: HashMap<String, usize>,
     /// 改过元数据的素材 → 第几项。
@@ -711,10 +711,18 @@ pub(super) fn counted<'i>(items: impl Iterator<Item = &'i Item> + Clone) -> usiz
         .clone()
         .filter(|item| item.what == What::Metadata)
         .count();
-    match entries + fields {
-        0 => items.count(),
-        count => count,
-    }
+    // 库里的记录是跟着别的改的，只有它们时才算；放进、拿出合集的一件素材算一项，顺带改的不算。
+    let records = items.clone().filter(|item| item.what == What::Record);
+    let placed = records.clone().filter(|item| records::is_placement(item));
+    [
+        entries + fields,
+        placed.count(),
+        records.count(),
+        items.count(),
+    ]
+    .into_iter()
+    .find(|count| *count > 0)
+    .unwrap_or(0)
 }
 
 /// 一个文件从头到尾走的几步。借了临时名字的有两步，其余一步。

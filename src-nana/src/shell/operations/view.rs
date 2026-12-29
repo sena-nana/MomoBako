@@ -4,8 +4,8 @@
 //! 刚撤过、有几项没退回的，逐项列在那一行里。状态和动作在 `operations.rs`。
 
 use nana_ui::icons_tabler::{
-    ALERT_CIRCLE, COPY, DOWNLOAD, FILE_PLUS, FOLDER_SYMLINK, PENCIL, PUZZLE, RELOAD, RESTORE, TAG,
-    TEMPLATE, TRASH,
+    ALERT_CIRCLE, ARROWS_SORT, COPY, COPY_CHECK, DOWNLOAD, FILE_PLUS, FOLDER_SYMLINK, NOTE, PENCIL,
+    PUZZLE, RELOAD, RESTORE, STACK_2, TAG, TAGS, TEMPLATE, TRASH,
 };
 use nana_ui::runtime::view::{
     AnyView, Computed, IntoView, Signal, callout, computed, css, each, fields, signal, widget,
@@ -97,6 +97,11 @@ fn icon(kind: OperationKind) -> Icon {
         OperationKind::Metadata => TAG,
         OperationKind::Organize => TEMPLATE,
         OperationKind::Plugin => PUZZLE,
+        OperationKind::Collection => STACK_2,
+        OperationKind::Arrange => ARROWS_SORT,
+        OperationKind::FolderInfo => NOTE,
+        OperationKind::Tag => TAGS,
+        OperationKind::Duplicate => COPY_CHECK,
     }
 }
 

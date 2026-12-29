@@ -67,6 +67,7 @@ pub(in super::super) fn apply_operation(
         moved: Vec::new(),
         asset_ids: Vec::new(),
         files_changed: false,
+        record_kinds: Vec::new(),
         failures: Vec::new(),
     };
     let header = match &request.operation_id {
@@ -117,7 +118,16 @@ pub(in super::super) fn apply_operation(
         .map(|(_, now)| now)
         .collect::<Vec<_>>();
     outcome.changed = counted(changed.iter().copied());
-    outcome.files_changed = changed.iter().any(|item| item.what != What::Metadata);
+    outcome.files_changed = changed
+        .iter()
+        .any(|item| !matches!(item.what, What::Metadata | What::Record));
+    outcome.record_kinds = changed
+        .iter()
+        .filter(|item| item.what == What::Record)
+        .map(|item| records::split_target(&item.target).0.to_string())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
     outcome.asset_ids = changed
         .iter()
         .filter(|item| item.what == What::Metadata)
@@ -127,6 +137,7 @@ pub(in super::super) fn apply_operation(
         .iter()
         .filter_map(|journey| journey.moved(direction))
         .collect();
+    let site = Site::new(&state.root, &repo)?;
     outcome.failures = items
         .iter()
         // 当初就没做成的不算，只说这一次没走成的。
@@ -136,7 +147,7 @@ pub(in super::super) fn apply_operation(
         })
         .filter_map(|item| {
             Some(OperationFailure {
-                path: summary::shown_path(&connection, item).ok()?,
+                path: summary::shown(&site, &connection, item).ok()?.into_text(),
                 error: item.error.clone()?,
             })
         })
@@ -155,12 +166,7 @@ pub(in super::super) fn apply_operation(
             "failures": outcome.failures,
         }),
     );
-    outcome.operation = Some(summary::summarize(
-        state,
-        &Site::new(&state.root, &repo)?,
-        &connection,
-        &header,
-    )?);
+    outcome.operation = Some(summary::summarize(state, &site, &connection, &header)?);
     Ok(outcome)
 }
 
@@ -370,7 +376,7 @@ pub(super) fn needs_sync(site: &Site<'_>, items: &[Item]) -> bool {
                 }
                 What::Folder => true,
                 What::EmptyFolder => !site.is_local(),
-                What::Metadata => false,
+                What::Metadata | What::Record => false,
             }
     })
 }

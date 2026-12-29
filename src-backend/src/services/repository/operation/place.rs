@@ -5,8 +5,8 @@
 use super::*;
 
 /// 一个资源库所在的地方。
-pub(super) struct Site<'a> {
-    pub(super) service_root: &'a Path,
+pub(in super::super) struct Site<'a> {
+    pub(in super::super) service_root: &'a Path,
     pub repo: RepositoryRecord,
     pub root: PathBuf,
     /// 解开链接以后的根目录，核对目标在不在资源库里面。远端来源没有。
@@ -40,7 +40,7 @@ impl<'a> Site<'a> {
         self.canonical_root.is_some()
     }
 
-    pub(super) fn library(&self) -> &LibraryKey {
+    pub(in super::super) fn library(&self) -> &LibraryKey {
         &self.repo.library
     }
 
@@ -48,7 +48,7 @@ impl<'a> Site<'a> {
         match place {
             Place::Path { path, .. } => self.root.join(path),
             Place::Trash { path, .. } => repository_trash_dir(&self.root).join(path),
-            Place::Revision { .. } => PathBuf::new(),
+            Place::Revision { .. } | Place::Record { .. } => PathBuf::new(),
         }
     }
 

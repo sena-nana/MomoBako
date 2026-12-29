@@ -32,6 +32,7 @@ mod open_scale;
 pub(super) mod operation;
 mod operation_changes;
 mod operation_places;
+mod operation_records;
 mod operation_recovery;
 mod operation_scale;
 mod organize;
