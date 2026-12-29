@@ -280,11 +280,15 @@ impl DuplicatesState {
     pub(in crate::shell) fn clear(&mut self) {
         self.same.drop_list();
         self.near.drop_list();
+        let last = std::mem::take(&mut self.repo_id);
+        let last = Some(last).filter(|repo_id| !repo_id.is_empty());
+        let forget = last.map(|repo_id| DuplicateEffect::Forget { repo_id });
         *self = Self {
             page: self.page,
             closeness: self.closeness,
             same: std::mem::take(&mut self.same),
             near: std::mem::take(&mut self.near),
+            effects: forget.into_iter().collect(),
             ..Self::default()
         };
     }

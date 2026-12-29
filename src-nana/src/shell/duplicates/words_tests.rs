@@ -14,7 +14,7 @@ fn listed(groups: Vec<SameGroup>) -> SameList {
 }
 
 fn words_of(group: &SameGroup) -> (GroupWords, Vec<CopyWords>) {
-    group_words(group, &group.kept, false)
+    group_words(group, &group.kept, false, false)
 }
 
 /// 画板上那三组，一字不差。
@@ -81,7 +81,7 @@ fn groups_that_break_a_set_are_left_out() {
         "多的这份是「椅子」里的，移走后「椅子」可能缺文件"
     );
     let own = group.copies[1].picture.asset_id.clone();
-    assert!(group_words(&group, &own, false).0.torn.is_empty());
+    assert!(group_words(&group, &own, false, false).0.torn.is_empty());
 
     let list = listed(vec![group.clone()]);
     let left = list.together(&Default::default());
@@ -121,7 +121,7 @@ fn how_sure_a_set_is_follows_how_it_was_known() {
 /// 一次画不完的写清一共几张、先比几张、剩几张，进回收站的只有画出来的。
 #[test]
 fn a_large_group_says_how_many_are_left() {
-    let words = compared(&crowd(40).groups[0], Closeness::Very, None);
+    let words = compared(&crowd(40).groups[0], Closeness::Very, None, false);
     assert!(
         words[0].ends_with("一共 40 张，先比画出来的 24 张，剩下 16 张留在组里接着比。"),
         "{}",
@@ -142,7 +142,7 @@ fn a_managed_library_is_only_looked_at() {
     let about = same_about(&list, &list.together(&Default::default()));
     assert_eq!(about, "这个库的文件由 某个来源 管，只能看，不能在这里并。");
     let group = &list.files.groups[0];
-    let (words, copies) = group_words(group, &group.kept, true);
+    let (words, copies) = group_words(group, &group.kept, true, false);
     assert!(words.fate.is_empty() && words.torn.is_empty());
     assert!(copies.iter().all(|copy| !copy.note.contains("并")));
 }
@@ -191,7 +191,7 @@ fn only_facts_that_were_read_are_told() {
         ]
     );
     let poster = &list.groups[0];
-    let words = compared(poster, Closeness::Very, None);
+    let words = compared(poster, Closeness::Very, None, false);
     assert_eq!(
         words,
         [
@@ -217,7 +217,7 @@ fn only_facts_that_were_read_are_told() {
     };
     assert_eq!(near_fact(&unknown), "");
     assert_eq!(
-        compared(&unknown, Closeness::Somewhat, None)[0].find("大"),
+        compared(&unknown, Closeness::Somewhat, None, false)[0].find("大"),
         None
     );
 }
@@ -228,7 +228,7 @@ fn an_unread_size_is_not_zero() {
     let mut poster = near_board().groups[0].clone();
     (poster.members[1].width, poster.members[1].height) = (None, None);
     poster.facts.same_pixels = None;
-    let words = compared(&poster, Closeness::Very, None);
+    let words = compared(&poster, Closeness::Very, None, false);
     assert_eq!(words[0], "看着一样。");
     let facts = picture_facts(&poster, &poster.members[0]);
     assert!(!facts[0].strong);

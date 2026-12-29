@@ -319,7 +319,7 @@ fn same_words(signals: DuplicateSignals) -> AnyView {
     };
     let mergeable = move || {
         let any = together.with(|together| together.groups > 0);
-        (here() && !managed() && any).then(|| !signals.busy() && !reading())
+        (here() && !managed() && !reading() && any).then(|| !signals.busy())
     };
     let apart = move || match here() && !managed() {
         true if reading() => words::READING.into(),
@@ -412,7 +412,7 @@ fn near_words(signals: DuplicateSignals) -> AnyView {
             let words = list.as_ref().and_then(|list| {
                 let group = list.0.group(&current)?;
                 let managed = list.0.pictures.managed_by.as_deref();
-                let mut words = words::compared(group, closeness, managed);
+                let mut words = words::compared(group, closeness, managed, list.0.pictures.reading);
                 Some(std::mem::take(&mut words[part]))
             });
             words.unwrap_or_default()

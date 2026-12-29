@@ -113,6 +113,11 @@ pub(super) fn near_title(list: Option<&SimilarPictures>) -> String {
 /// 引用还没读完，现在全部并好可能拆散别的。
 pub(super) const READING: &str = "还在看有没有别的文件用着它们，看完就能全部并好。";
 
+/// 同上，写在一样的一组里，和 [`torn`] 同一个地方。
+const READING_COPIES: &str = "还没看完有没有别的文件用着多的";
+/// 同上，写在正在比的一组前面。
+const READING_PICTURES: &str = "还没看完有没有别的文件用着它们。";
+
 /// 去一样的那一页的词。
 pub(super) fn same_link(list: Option<&SameList>) -> String {
     match list.map_or(0, |list| list.files.groups.len()) {
@@ -146,6 +151,7 @@ pub(super) fn compared(
     group: &SimilarGroup,
     closeness: Closeness,
     managed: Option<&str>,
+    reading: bool,
 ) -> [String; 3] {
     let areas = group.members.iter().map(pixels).collect::<Option<Vec<_>>>();
     let first_is_largest = areas.is_some_and(|areas| match areas.as_slice() {
@@ -181,7 +187,8 @@ pub(super) fn compared(
             (_, false) => format!("画出来的其余 {} 张", count(shown - 1)),
         };
         let fate = format!("留一张，{others}进回收站，标签和来历并过来，能撤；");
-        return [about, fate, "或者".into()];
+        let unread = if reading { READING_PICTURES } else { "" };
+        return [format!("{about}{unread}"), fate, "或者".into()];
     };
     [about, look_only(name), "可以".into()]
 }
@@ -288,11 +295,12 @@ pub(super) struct CopyWords {
     pub note: String,
 }
 
-/// 一样的一组怎么写。`kept` 是要留的那份的编号，`managed` 是不能并。
+/// 一样的一组怎么写。`kept` 是要留的那份的编号，`managed` 是不能并，`reading` 是引用还没读完。
 pub(super) fn group_words(
     group: &SameGroup,
     kept: &str,
     managed: bool,
+    reading: bool,
 ) -> (GroupWords, Vec<CopyWords>) {
     let copies = &group.copies;
     let places = places(copies);
@@ -332,6 +340,10 @@ pub(super) fn group_words(
     let torn = match managed {
         true => String::new(),
         false => torn(&sets.collect::<Vec<_>>()),
+    };
+    let torn = match reading && !managed && torn.is_empty() {
+        true => READING_COPIES.to_string(),
+        false => torn,
     };
     let notes = copies.iter().enumerate().map(|(index, copy)| {
         if managed {
