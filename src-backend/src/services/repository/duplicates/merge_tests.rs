@@ -484,6 +484,98 @@ fn a_group_that_cannot_be_trashed_is_put_back() {
     assert!(!shelf.repo_root.join("二/b.txt").exists());
 }
 
+/// 接封面时先复制了一张，这一组后来没并成，那一张不留在缓存里。
+#[test]
+fn a_group_put_back_leaves_no_cover_behind() {
+    let shelf = furnished("merge-cover-left");
+    fs::write(shelf.repo_root.join("丁.txt"), "一样").expect("写文件");
+    shelf.sync();
+    let kept_covers = || {
+        let repo = shelf.state.load_repository_record(&shelf.repo_id);
+        let root = shelf
+            .state
+            .repository_thumbnail_root(&repo.expect("资源库"));
+        let mut found = Vec::new();
+        let mut folders = vec![root.expect("缩略图目录")];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                match entry.path().is_dir() {
+                    true => folders.push(entry.path()),
+                    false => found.push(entry.path()),
+                }
+            }
+        }
+        found.sort();
+        found
+    };
+    let before = kept_covers();
+    let taken = shelf.repo_root.join("丁.txt");
+    interrupt_operation(move || fs::remove_file(taken).expect("拿走"));
+    let response = merge(&shelf, vec![group(&shelf, KEEP, &[DROP, "丁.txt"])]);
+    assert_eq!((response.merged, response.failures.len()), (0, 1));
+    assert_eq!(kept_covers(), before);
+}
+
+/// 数着拿了几次写锁。
+#[derive(Default)]
+struct Counted(Cell<usize>);
+
+impl WriteHold for Counted {
+    fn hold(&self, work: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+        self.0.set(self.0.get() + 1);
+        Alone.hold(work)
+    }
+
+    fn outside(&self, work: &mut dyn FnMut()) -> Result<(), String> {
+        Alone.outside(work)
+    }
+}
+
+/// 一批里几组都退了回来，也只在最后重扫一次，不是每组一次。
+#[test]
+fn several_groups_put_back_are_scanned_once() {
+    /// 每组移走第一个以后，把第二个拿走。
+    fn take_next(mut left: Vec<PathBuf>) {
+        let Some(next) = left.pop() else { return };
+        interrupt_operation(move || {
+            fs::remove_file(next).expect("拿走");
+            take_next(left);
+        });
+    }
+    let holds = |count: usize| {
+        let shelf = Shelf::new("merge-one-scan", &[]);
+        let path = |at: usize, folder: &str| format!("{folder}/{at}.txt");
+        for at in 0..3 {
+            for folder in ["一", "二", "三"] {
+                let file = shelf.repo_root.join(path(at, folder));
+                fs::create_dir_all(file.parent().expect("上一层")).expect("建文件夹");
+                fs::write(file, format!("第 {at} 组")).expect("写文件");
+            }
+        }
+        shelf.sync();
+        let groups = (0..count)
+            .map(|at| group(&shelf, &path(at, "一"), &[&path(at, "二"), &path(at, "三")]))
+            .collect();
+        let gone = (0..count).rev();
+        take_next(
+            gone.map(|at| shelf.repo_root.join(path(at, "三")))
+                .collect(),
+        );
+        let request = DuplicateMergeRequest {
+            repo_id: shelf.repo_id.clone(),
+            groups,
+        };
+        let turn = Counted::default();
+        let merged = shelf
+            .state
+            .merge_duplicates(request, &turn, &NeverCancelled, &|_| {});
+        assert_eq!(merged.expect("合并").failures.len(), count);
+        turn.0.get()
+    };
+    // 剩下没动的组多，扫一次要写的步数会多一点。
+    assert!(holds(3) <= holds(1));
+}
+
 /// 并完以后用户又改过的，撤的时候留着并说明。
 #[test]
 fn what_changed_later_survives_the_undo() {
