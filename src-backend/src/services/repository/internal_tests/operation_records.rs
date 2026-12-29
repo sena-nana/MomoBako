@@ -327,6 +327,9 @@ fn schema_6_gains_the_new_tables() {
         "tag_changes",
         "duplicate_dismissed",
         "analysis",
+        "purged_folders",
+        "eagle_items",
+        "operation_groups",
     ];
     let connection = open(&bench.state, &bench.repo_id);
     let database = PathBuf::from(connection.path().expect("database path"));
@@ -382,6 +385,15 @@ fn schema_6_gains_the_new_tables() {
             })
             .expect(table);
         assert_eq!(count, 0, "{table}");
+    }
+    // 开发中先后加的几列也在。
+    for (table, column) in [
+        ("folder_info", "source_folder_id"),
+        ("operation_items", "group_number"),
+    ] {
+        let sql = "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)";
+        let there = connection.query_row(sql, [table, column], |row| row.get::<_, bool>(0));
+        assert!(there.expect("columns"), "{table}.{column}");
     }
     drop(connection);
     assert!(database
