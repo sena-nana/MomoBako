@@ -559,12 +559,12 @@ A collection is a named set of assets that never touches files. An asset is in o
 - `collections` in the library database: `collection_id`, `repo_id`, `parent_id`, `name`, `icon`, `color`, `note`, `manual_order`, `sort_order`, `created_at`, `updated_at`. Deleting one deletes the ones inside it and their placements, never an asset. A collection cannot be moved into itself or below itself. Sibling names may repeat.
 - `placements`: `repo_id`, `container_kind` (`collection` or `folder`), `container_id` (a collection id, or a folder id, empty for the top level), `asset_id`, `rank`, `added_at`. For a collection a row is membership and order. For a folder it is only order: membership stays what is on disk, and a row whose asset is no longer in that folder is ignored and dropped when the folder is arranged next. `rank` is text that sorts bytewise and always leaves room for one in between, so moving one asset writes one row.
 - An asset in the trash keeps its rows and comes back with them; they go when it is deleted for good. Assets follow their id through moves and renames.
-- `list_collections(repoId)` returns `[{ collectionId, parentId?, name, icon?, color?, note?, manualOrder, sortOrder, count }]`, ordered as shown. `count` is its own assets outside the trash, without those of the collections inside.
+- `list_collections(repoId)` returns `[{ collectionId, parentId?, name, icon?, color?, note?, manualOrder, sortOrder, count, samples[] }]`, ordered as shown. `samples` has the thumbnails of up to three members. How many folders the members come from is counted by the client from the rows of the list. `count` is its own assets outside the trash, without those of the collections inside.
 - `save_collection({ repoId, collectionId?, parentId?, name?, icon?, color?, note?, position? })` creates (no `collectionId`) or changes the given fields; an empty text clears `icon`, `color` and `note`. `delete_collection(repoId, collectionId)`.
-- `set_collection_members({ repoId, collectionId, add[], remove[], expected[] })` with asset ids. Adding what is there already changes nothing. New members go to the end.
+- `set_collection_members({ repoId, collectionId, add[], remove[] })` with asset ids. Adding what is there already changes nothing. New members go to the end.
 - `asset_collections({ repoId, assetIds[] })` returns `[{ collectionId, count }]`: how many of these assets are in each collection.
-- `arrange({ repoId, container: { kind, id }, move[], before?, shown[] })` puts `move` in front of `before`, or last without it. `shown` is the order on screen before the move and is used only while assets it names have no rank yet: they get one in that order, so the first drag keeps what the user saw. It turns `manualOrder` on.
-- `set_manual_order({ repoId, container, on })` is what choosing the sort does. Ranks stay when it is turned off, so turning it on again brings the order back.
+- `arrange({ repoId, container: { kind, id }, move[], before?, sort, seed? })` puts `move` in front of `before`, or last without it, and turns `manualOrder` on. While some assets of the container have no rank yet, the host first gives them one in the order of `sort` (with `seed` for a random one) over the whole container, so the first drag keeps what the user saw, also when a filter hides part of it. That first ordering is one record item. A card that stands for a group moves all its members, next to each other in their order.
+- `set_manual_order({ repoId, container, on, sort?, seed? })` is what choosing the sort does, and gives missing ranks the same way. Ranks stay when it is turned off, so turning it on again brings the order back.
 - `list_entries` takes `collectionId` in place of a directory and combines it with conditions as usual. The sort field `manual` orders by rank within that collection or directory; assets without a rank come last, oldest first. It is refused where there is no container. A change of members or order changes the `revision` of lists that depend on it.
 - Creating, changing and deleting collections, members and order are operations (see `record` below) and can be undone.
 
@@ -575,34 +575,55 @@ A collection is a named set of assets that never touches files. An asset is in o
 
 ### Records in an operation
 
-Besides files and metadata an operation item can be `what: "record"`: a row that is not an asset. `target` is `<kind>/<id>` and `before` and `after` are `{ record: { value } }` with the whole row as JSON, null when it did not exist. Kinds: `collection`, `placements` (all rows of one asset in one container), `folderInfo`, `tagInfo`, `tagGroup`, `smartFolder`, `folderTags`, `watchTags`, `action`, `playlistItem`. Undo writes `before` back only when the row is still what `after` says; otherwise the item fails and is reported like a file that changed. Items are undone in reverse order, in the same transaction as their state.
+Besides files and metadata an operation item can be `what: "record"`: something in the library database that is not an asset. `before` and `after` are `{ record: { value } }` with only the fields the operation changed, null when the row did not exist; a row that was made or deleted has all of its fields.
+
+| `target` | Row |
+| --- | --- |
+| `collection/<collectionId>` | a collection |
+| `placement/<containerKind>/<containerId>/<assetId>` | membership and place of one asset |
+| `placementOrder/<containerKind>/<containerId>` | all ranks given by a first ordering |
+| `folderInfo/<folderId>` | notes and icon, an empty id is the top level |
+| `tagInfo/<normalized>`, `tagGroup/<groupId>`, `tagGroupMember/<groupId>/<normalized>` | tags |
+| `smartFolder/<id>`, `folderTags/<folderId>`, `action/<actionId>` | conditions, folder tags, action steps |
+| `playlistItem/<playlistId>/<playlistItemId>`, `shortcut/<shortcutId>`, `progress/<assetId>`, `cover/<assetId>` | what a duplicate hands over |
+| `watchTags/<ruleId>` | tags of a watch rule on this computer |
+
+- Undo compares and writes back only the changed fields, never `updated_at` or an order that another action owns. A field that somebody changed since makes the item fail and be reported, like a file that changed.
+- All record items of one step are written together with the rows they describe in one transaction. After a crash an item that is still `pending` is judged by the value in the row.
+- Items are undone in reverse. Rows that depend on another one are recorded so that the one they need comes back first.
+- `watchTags` lives in `repositories.db`, another file, so it is written like a file on disk: the item is recorded as `moving`, the rule is changed, then the item is `done`. A rule that is not on this computer is skipped, which is not a failure.
+- Undoing a change of tags takes back which tags were added and removed instead of comparing the whole field, so tags added later stay and do not block it.
 
 ## Tag API
 
-The tags of an asset stay in its metadata (`tagGroups`). `tag_info` holds only what belongs to the tag itself: `repo_id`, `normalized`, `name`, `color`, `merged_into`. Groups stay in `tag_groups`, which gains `color`. The service is `RepositoryTags` (`src-backend/src/app/repository/tags.rs`).
+The tags of an asset stay in its metadata (`tagGroups`). `tag_info` holds only what belongs to the tag itself: `repo_id`, `normalized`, `name`, `color`, `merged_into`. Groups stay in `tag_groups`; their colors are in `tag_group_colors` (`repo_id`, `group_id`, `color`), because sync rewrites the groups of a mounted library. The service is `RepositoryTags` (`src-backend/src/app/repository/tags.rs`).
 
-- `list_tags(repoId)` returns `{ groups[{ groupId, name, color?, tags[] }], tags[{ name, count, groupId?, color? }], unfinished[{ from, into, failures[{ assetId, path, error }] }] }`. `count` is assets outside the trash. A tag without its own color shows that of its group. A tag that no asset has is listed while it is in a group.
+- `list_tags(repoId)` returns `{ groups[{ groupId, name, color?, tags[] }], tags[{ name, count, groupId?, color? }], unfinished[{ changeId, operationId, from[], into, failures[{ assetId, path, error }] }] }`. `count` is assets outside the trash. A tag without its own color shows that of its group. A tag that no asset has is listed while it is in a group.
 - `describe_tag(repoId, name)` returns `{ name, count, trashedCount, samples[], smartFolders[], folders[], watchRules[], actions[], oldNames[] }`: everything that names it.
 - `resolve_tag(repoId, name)` returns `{ name, mergedInto? }`, for a name the user typed.
-- `preview_tag_change({ repoId, from[], into? })` returns the counts `describe_tag` gives for all of `from`, plus `overlap` (assets that have both) and `result` (assets that will have `into`). Without `into` it is a deletion.
-- Long task `momobako.tag.change`: `{ repoId, from[], into? }`, cancellable between assets, with progress. It renames (`into` is new), merges (`into` exists) or deletes (no `into`) as one operation: every asset including the trash, the conditions of smart folders, tag groups, folder tags, tags of watch rules on this computer and steps of repository actions. Then the old names point at `into`. Response: `{ repoId, operationId?, changed, failures[{ assetId, path, error }] }`.
+- `preview_tag_change({ repoId, from[], into? })` returns the counts `describe_tag` gives for all of `from`, plus `overlap` (assets that have both) and `result` (assets that will have `into`), both without the trash. Without `into` it is a deletion.
+- Long task `momobako.tag.change`: `{ repoId, from[], into?, changeId? }`, cancellable between assets, with progress. It renames (`into` is new), merges (`into` exists) or deletes (no `into`) as one operation. Response: `{ repoId, operationId?, changeId?, changed, failures[{ assetId, path, error }] }`.
+  - First every asset is changed, including those in the trash. Only when all of them are done, one transaction changes the conditions of smart folders, tag groups, folder tags and steps of repository actions and makes the old names point at `into`; then the watch rules of this computer follow. So nothing drops out of a smart folder half way.
+  - A change that is cancelled, crashes or has assets that failed is kept in `tag_changes` (`change_id`, `repo_id`, `operation_id`, `from_json`, `into_name`, `failures_json`, `updated_at`) and listed in `unfinished`. Running it again with its `changeId` goes on in the same operation, so one undo takes all of it back. Another change of one of these names is refused until then.
+  - `into` is dropped from `from`. When the names differ only in case, only the way it is written changes and there is no pointer.
+  - Deleting leaves conditions as they are, so a smart folder shows nothing for that tag instead of suddenly everything; `preview_tag_change` lists them. Folder tags, watch rules and action steps lose the name, an action step with nothing left to add is disabled. There is no pointer, and names that pointed at the tag lose theirs.
   - A pointer is always one step: before anything is renamed to a name, the pointer of that name is removed, and names that pointed at the old one now point at the new one.
-  - Old names are replaced on collecting, on sync and when a revision from before the merge is restored. They are not replaced in what the user types: the client asks `resolve_tag` and lets the user choose; `keep_tag({ repoId, name })` removes the pointer.
+  - Old names are replaced in everything a program writes: collecting, sync, imports, the extension and other programs, adopted candidates, repository actions, and restoring a revision from before the merge. They are not replaced in what the user types in the desktop: the client asks `resolve_tag` and lets the user choose; `keep_tag({ repoId, name })` removes the pointer.
   - Undo removes the pointer first, then restores the rest.
-  - In a mounted library each asset is written back to the source first and changed here only when that worked. While assets failed, the change is listed in `unfinished` and no pointer is made; running the same change again takes only what is left. Undoing it writes the old name back.
+  - In a mounted library each asset is written back to the source first and changed here only when that worked. Groups, conditions and actions are written back too, and a failure there also leaves the change unfinished. Undoing writes the old name back. Colors and pointers stay in MomoBako. A group made in MomoBako is written back like the ones from Eagle.
 - `save_tag({ repoId, name, color?, groupId? })`, `save_tag_group({ repoId, groupId?, name?, color?, position? })`, `delete_tag_group(repoId, groupId)`; tags of a deleted group stay.
 
 ## Duplicates API
 
 The service is `RepositoryDuplicates` (`src-backend/src/app/repository/duplicates.rs`).
 
-- `list_same(repoId)` returns `{ groups[{ key, sizeBytes, kept, copies[{ assetId, path, sameFile, addedAt?, rating?, tags[], collections[] }] }], freeable, similarCount? }`. A group is assets outside the trash with the same content hash and size. `kept` is the copy collected first, then the shortest path. `sameFile` means the copy is another name of the same file on disk (a hard link), which frees nothing. Empty files are left out, and so are the paths a mounted Eagle library shows for one item in several folders.
+- `list_same(repoId)` returns `{ groups[{ key, sizeBytes, kept, copies[{ <picture>, sameFile, addedAt?, rating?, collections[] }] }], freeable, similarCount? }`. A group is assets outside the trash with the same content hash and size. `<picture>` is `assetId`, `path`, `filename`, `sizeBytes`, `extension`, `width?`, `height?`, `tags[]`, `thumbnailPath?`. `kept` is the copy collected first, then the shortest path. `sameFile` means the copy is another name of the same file on disk (a hard link), which frees nothing. Empty files are left out, and so are the paths a mounted Eagle library shows for one item in several folders.
 - Long task `momobako.duplicates.merge`: `{ repoId, groups[{ keep, drop[] , similar? }] }`, cancellable between groups, one operation. Every file is read again first and a group whose files are no longer identical is refused; for `similar` groups the files only have to be unchanged since they were listed.
-  - `keep` gets the tags of the others, their rating, comment and link where it has none, further links as `sources`, their places in collections and playlists and in hand-made groups. The others go to the trash.
+  - `keep` gets the tags of the others, their rating, comment and link where it has none, further links as `sources`, their places in collections, playlists, shortcuts and hand-made groups, a cover the user chose, and the progress that was opened last. Where `keep` is in the same collection or playlist already, the earlier place stays and the other row goes. The others go to the trash.
   - A copy with `sameFile` leaves its place as a collection named like its folder, with the parents above it, holding `keep`.
   - Undo brings everything back. Space is freed when the trash is emptied.
-- `keep_all({ repoId, assetIds[] })` stops showing exactly these assets as duplicates of each other; one that comes later is shown with them again.
-- `list_similar({ repoId, closeness: "very" | "somewhat" })` returns `{ groups[{ key, assetIds[], facts[] }], pending, total }`. `facts` says only what was read: `size`, `format`, `ratio`, `takenApart:<seconds>`. `pending` counts pictures not looked at yet. Pictures that are identical files are not repeated here.
+- `keep_all({ repoId, assetIds[], kind: "same" | "similar" })` remembers every pair of these assets in `duplicate_dismissed` (`repo_id`, `kind`, `asset_a`, `asset_b`, `content_key`), as an operation. A group is hidden while all its pairs are remembered; one that comes later shows the whole group again. A pair is forgotten when the content of one of them changes.
+- `list_similar({ repoId, closeness: "very" | "somewhat" })` returns `{ groups[{ key, members[<picture>], facts }], pending, total }`. `facts` says only what was read: `{ samePixels, sameRatio, sameFormat, secondsApart? }`. Every member of a group is close enough to its first one, the largest picture; closeness is never passed on from one to the next. `pending` counts pictures not looked at yet. Pictures that are identical files are not repeated here.
 - Pictures are compared by a perceptual hash the host computes in the background from the thumbnail, only for assets whose thumbnail is their own picture, not a cover. Results are in `analysis`: `repo_id`, `asset_id`, `analyzer_id` (`momobako.picture-hash`), `model_version`, `kind`, `payload`, `content_key`. This is derived data: `content_key` tells whether it still fits the file, it can be dropped and rebuilt, and it is not part of the history.
 
 ## Metadata API
@@ -793,7 +814,7 @@ A result may hold a hundred thousand files, so listing and reading are two calls
 
 ## Eagle Import Notes
 
-- An Eagle item in several folders is imported as one asset: the first folder it is in becomes its folder on disk, every other one a collection of the same name and nesting, with the item in it. No link or copy is made. Libraries imported before this keep their hard links and copies (`asset_alias_groups` / `asset_alias_members`); the duplicates page can merge them.
+- An Eagle item in several folders is imported as one asset: the first folder it is in becomes its folder on disk, every other one a collection of the same name and nesting, with the item in it. No link or copy is made. The id of such a collection is derived from the library and the Eagle folder id, so importing again adds to it instead of making another one. Libraries imported before this keep their hard links and copies (`asset_alias_groups` / `asset_alias_members`); the duplicates page can merge them.
 - Notes, icons and colors of Eagle folders become those of the folder and of the collection.
 - Eagle `quickAccess` is imported into repository shortcuts, and Eagle `tagsGroups` becomes repository-level tag groups.
 - Eagle `actions.json` is imported into repository actions and steps. Recognized metadata/tag steps become MomoBako native steps; unknown or dangerous steps are preserved as `unsupported`, keep their raw payload, and disable the containing action by default.
