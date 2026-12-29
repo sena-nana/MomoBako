@@ -3,12 +3,12 @@
 //! 单个素材的片能点叉拿出来；选了几项时片上写着几分之几在里面。弹层上面是找合集的输入框，下面照侧栏的层次列着
 //! 合集，全在里面的垫蓝底打勾，点一下放进去或拿出来；写的名字还没有时多一行新建。状态和归约在 `collections/members.rs`。
 
-use nana_ui::icons_tabler::{CHECK, PLUS, SEARCH, X};
+use nana_ui::icons_tabler::{CHECK, PLUS, SEARCH};
 use nana_ui::runtime::view::{
     AnyView, IntoView, Signal, computed, css, each, fields, signal, untrack, when, widget,
 };
 use nana_ui::runtime::{
-    Activate, AlignSpec, Divider, IconButton, IconGlyph, LengthSpec, ListItem, NodeStyle, Popover,
+    Activate, AlignSpec, Divider, IconGlyph, LengthSpec, ListItem, NodeStyle, Popover,
     PopoverAlignment, PopoverToggled, RadiusTier, ScrollAxes, ScrollView, SemanticColorRole, Stack,
     TextChanged, TextInput, TextSubmitted,
 };
@@ -20,19 +20,17 @@ use super::super::collections::members::{self, MembersMessage};
 use super::super::collections::{CollectionMessage, collection_message};
 use super::super::field_bind::{GlyphIcon, StyleField};
 use super::super::focus_ring::ItemFocusRing;
-use super::super::sidebar_view::parts::{PopoverOpen, icon_button_style};
+use super::super::sidebar_view::parts::PopoverOpen;
 use super::bind::DraftField;
-use super::style;
-use crate::theme_map::tiers::{self, Edge, Height, Square};
+use super::{share_chip, style};
+use crate::theme_map::tiers::{self, Edge, Height};
 
 const PANEL_WIDTH: f32 = 290.0;
 /// 合集多时弹层最高到这里，再多就滚。
 const LIST_HEIGHT: f32 = 324.0;
 const FIELD: f32 = 34.0;
 const INDENT: f32 = 20.0;
-const CHIP: f32 = 28.0;
 const GLYPH: f32 = 13.0;
-const CROSS: f32 = 11.0;
 
 /// 找合集的输入框的键，按键打开弹层时焦点放进来。
 pub(in crate::shell) const FIND_KEY: &str = "collection-find";
@@ -190,56 +188,20 @@ fn chip(item: Chip) -> AnyView {
         share,
     } = item;
     let single = share.is_empty();
-    let frame = style::row(SpacingStep::Sm)
-        .align(AlignSpec::Center)
-        .surface(SemanticColorRole::Subtle)
-        .radius(RadiusTier::Full)
-        .height(LengthSpec::Px(CHIP))
-        .shrink(0.0)
-        .with_layout(|layout| {
-            tiers::padding(layout, &[Edge::Left], SpacingStep::Lg);
-            let end = if single {
-                SpacingStep::Xs
-            } else {
-                SpacingStep::Lg
-            };
-            tiers::padding(layout, &[Edge::Right], end);
-        });
-    let words = |text: String, role| {
-        widget(
-            style::text(
-                text,
-                12.0,
-                TextWeight::Regular,
-                role,
-                12.0 * style::LINE_BODY,
-            )
-            .nowrap(true),
-        )
-    };
     let label = format!("从 {name} 拿出来");
     let key = style::key_part(&id);
     let cross = single.then(|| {
-        let mut button = IconButton::new(X, label.clone())
-            .icon_size(CROSS)
-            .with_tooltip(label);
-        button.style = icon_button_style(
-            Square::Px(CHIP - 8.0),
-            RadiusTier::Full,
-            SemanticColorRole::Muted,
-            None,
-        );
-        widget(button.colors_from_style())
+        widget(share_chip::cross(label))
             .key(format!("collection-take-out-{key}"))
             .on_cx(move |_, _: &Activate, cx| {
                 cx.dispatch_program_all(message(MembersMessage::TakeOut(id.clone())))
             })
     });
-    widget(frame)
+    widget(share_chip::frame(single))
         .children((
             widget(look.collection().muted().node(GLYPH)),
-            words(name, SemanticColorRole::Text),
-            (!single).then(|| words(share, SemanticColorRole::Muted)),
+            widget(share_chip::words(name, SemanticColorRole::Text)),
+            (!single).then(|| widget(share_chip::words(share, SemanticColorRole::Muted))),
             cross,
         ))
         .key(format!("in-collection-{key}"))
@@ -260,6 +222,11 @@ fn picker(signals: HeldSignals) -> AnyView {
             .to_string()
         })
     };
+    // 选了几项时和上面一排末尾的「加标签」一样淡。
+    let weight = move || match view.with(|view| view.single) {
+        true => TextWeight::Medium,
+        false => TextWeight::Regular,
+    };
     let role = move || {
         view.with(|view| {
             if view.single {
@@ -273,7 +240,7 @@ fn picker(signals: HeldSignals) -> AnyView {
         style::text(
             untrack(label),
             12.0,
-            TextWeight::Medium,
+            untrack(weight),
             untrack(role),
             12.0 * style::LINE_BODY,
         )

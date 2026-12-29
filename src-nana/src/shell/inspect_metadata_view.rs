@@ -46,11 +46,13 @@ use super::{ShellMessage, ShellViewModel};
 
 mod parts;
 mod recorded;
+mod tag_entry;
 
 #[cfg(test)]
 pub(super) use recorded::recorded_rows;
 use recorded::*;
 pub(super) use recorded::{current_card_metadata, unlisted_entry, viewed_blocks};
+pub(super) use tag_entry::{TagEntry, tag_entry};
 
 /// 点亮的星：主题的警告色（金色一档）。
 const STAR_GOLD: SemanticColorRole = SemanticColorRole::Warning;

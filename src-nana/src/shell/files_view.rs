@@ -35,6 +35,7 @@ mod library_tabs;
 mod lookup;
 mod open_line;
 pub(super) mod place_heading;
+mod share_chip;
 pub(super) mod style;
 pub(super) mod take_card;
 mod timeline;

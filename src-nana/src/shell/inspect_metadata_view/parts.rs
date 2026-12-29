@@ -27,6 +27,7 @@ use super::super::files_view::style::{self, ButtonLook, Height, Inset};
 use super::super::inspect::InspectMessage;
 use super::super::inspect::history::RevisionRow;
 use super::super::tags::old_name_view;
+use super::tag_entry::{TagEntry, tag_entry};
 use super::{HistoryView, MetadataSignals, TagGroupOption, inspect_message};
 use crate::theme_map::tiers;
 
@@ -36,9 +37,6 @@ enum TagChip {
     Tag { index: usize, tag: String },
     Add,
 }
-
-/// 打标签的输入框多宽。
-const TAG_INPUT_WIDTH: f32 = 120.0;
 
 /// 收起来的「更多信息」：时间、位置、来源，最后是修改历史。
 pub(super) fn more_section(signals: MetadataSignals) -> AnyView {
@@ -348,126 +346,18 @@ fn tag_menu(signals: MetadataSignals) -> AnyView {
             existing,
         ))
         .key("inspect-tag-menu-panel");
-    let open = computed(move || tags.with(|view| view.menu_open));
-    let trigger = dynamic(open, move |open: &bool| match open {
-        true => tag_input(draft, locked.clone()),
-        false => tag_word(),
-    })
-    .css(css! { width: auto; });
-    let popover = Popover::new()
-        .trigger("加标签")
-        .bare_trigger(true)
-        .toggle_on_activate(false)
-        .padding(tiers::space_px(SpacingStep::Md))
-        .alignment(PopoverAlignment::Start)
-        .width(300.0)
-        .trigger_style(tag_trigger_style());
-    widget(popover)
-        .prop::<bool, TagMenuOpen>(move || tags.with(|view| view.menu_open))
-        .trigger(trigger)
-        .children((body,))
-        .key("inspect-tag-menu")
-        .on_cx(|_, _: &Activate, cx| {
-            cx.dispatch_program_all(ShellMessage::Files(FilesMessage::TagMenuToggled(true)));
-        })
-        .on_cx(|_, toggled: &PopoverToggled, cx| {
-            cx.dispatch_program_all(ShellMessage::Files(FilesMessage::TagMenuToggled(
-                toggled.open,
-            )))
-        })
-        .into_any()
-}
-
-/// 没点开时的「加标签」。
-fn tag_word() -> AnyView {
-    let word = style::text(
-        "加标签",
-        13.0,
-        TextWeight::Regular,
-        SemanticColorRole::Muted,
-        13.0 * style::LINE_BODY,
-    );
-    let room = tiers::pad(
-        Stack::row(0.0).align(AlignSpec::Center),
-        &tiers::Edge::X,
-        SpacingStep::Sm,
-    );
-    widget(room)
-        .children((widget(word.nowrap(true)),))
-        .key("inspect-tag-menu-trigger")
-        .into_any()
-}
-
-/// 点开以后就在标签片后面打字：和标签片一样高的胶囊，外面一圈强调色。
-fn tag_input(draft: DraftField, locked: impl Fn() -> bool + Send + Clone + 'static) -> AnyView {
-    let mut input = TextInput::new(draft.current())
-        .label("加标签")
-        .placeholder("输入新标签")
-        .disabled(untrack(&locked));
-    input.size = ControlSize::Small;
-    style::bare_input(&mut input);
-    // `.style` 才压得过主题给输入框的底色。
-    let bare = input.style.clone();
-    let input = widget(input.style(bare))
-        .model(draft.signal())
-        .auto_focus_select()
-        .prop::<bool, fields::text_input::disabled>(locked)
-        .key("inspect-tag-draft")
-        .on_cx(|_, event: &TextChanged, cx| {
-            cx.dispatch_program_all(ShellMessage::Files(FilesMessage::SetTagDraft(
-                event.value.to_string(),
-            )));
-        })
-        .on_cx(|_, event: &TextSubmitted, cx| {
-            cx.dispatch_program_all(ShellMessage::Files(FilesMessage::SubmitTagDraft(
-                event.value.clone(),
-            )));
-        });
-    let pill = tiers::pad(
-        Stack::row(0.0).align(AlignSpec::Center),
-        &tiers::Edge::X,
-        SpacingStep::Lg,
+    tag_entry(
+        TagEntry {
+            prefix: "inspect-tag",
+            draft,
+            toggled: |open| ShellMessage::Files(FilesMessage::TagMenuToggled(open)),
+            typed: |text| ShellMessage::Files(FilesMessage::SetTagDraft(text)),
+            submitted: |text| ShellMessage::Files(FilesMessage::SubmitTagDraft(text)),
+        },
+        move || tags.with(|view| view.menu_open),
+        locked,
+        body,
     )
-    .width(LengthSpec::Px(TAG_INPUT_WIDTH))
-    .surface(SemanticColorRole::Background)
-    .border(SemanticColorRole::Accent, tiers::hairline_px())
-    .radius(RadiusTier::Full)
-    .with_layout(|layout| {
-        tiers::border(layout, 2);
-        tiers::control_height(layout, ControlSize::Small, true);
-    });
-    widget(pill)
-        .children((input,))
-        .key("inspect-tag-draft-group")
-        .into_any()
-}
-
-/// 触发器：和标签片一样高的一个词，悬停 `--bg-active` 底。
-fn tag_trigger_style() -> NodeStyle {
-    let look = ButtonLook {
-        height: Height::Control(ControlSize::Small),
-        padding_x: Inset::None,
-        foreground: SemanticColorRole::Muted,
-        hover: Some(SemanticColorRole::Active),
-        radius: RadiusTier::Full,
-        ..ButtonLook::TOOLBAR
-    };
-    style::styled_button("", None, look).style
-}
-
-/// 标签菜单开没开着。
-struct TagMenuOpen;
-
-impl FieldWrite<Popover, bool> for TagMenuOpen {
-    const FIELD: &'static str = "Popover.open";
-
-    fn write(target: &mut Popover, open: bool) {
-        target.open = open;
-    }
-
-    fn differs(target: &Popover, open: &bool) -> bool {
-        target.open != *open
-    }
 }
 
 /// 一个仓库标签分组：11px 半粗的分组名，下面是可加的标签片；名字和标签片按「归属」关系隔 `Sm`。

@@ -205,6 +205,14 @@ pub(super) fn action_list(signals: ActionSignals) -> AnyView {
         ),
         action(
             view,
+            "source",
+            LINK,
+            |_| "改来源网址",
+            |view| view.source,
+            || FilesMessage::SourceEdit(SourceEditMessage::Open),
+        ),
+        action(
+            view,
             "copy",
             FILES,
             |_| "复制到别处",
@@ -226,14 +234,6 @@ pub(super) fn action_list(signals: ActionSignals) -> AnyView {
             |_| "按模板整理",
             |view| view.organize,
             || FilesMessage::Organize(OrganizeMessage::Open),
-        ),
-        action(
-            view,
-            "source",
-            LINK,
-            |_| "改来源网址",
-            |view| view.source,
-            || FilesMessage::SourceEdit(SourceEditMessage::Open),
         ),
         action(
             view,

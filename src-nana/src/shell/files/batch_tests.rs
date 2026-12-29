@@ -201,8 +201,14 @@ fn the_panel_sends_the_changes() {
         crate::shell::files_view::style::key_part(&first)
     );
     assert_eq!(changes(&mut harness, &key), [BatchChange::AddTag(first)]);
-    let input = harness.input_within("file-batch");
-    harness.focus(input);
+    // 「加标签」跟在标签片后面，点了才有输入框，焦点已经在里面。
+    assert!(harness.keyed("file-batch-add-draft").is_none());
+    let word = harness.keyed("file-batch-add-menu").expect("加标签");
+    let (x, y) = harness.center(word);
+    let messages = harness.click_messages(x, y);
+    harness.settle(messages);
+    harness.frame();
+    assert!(harness.keyed("file-batch-add-draft").is_some());
     harness.type_text("批注");
     let messages = harness.take_messages();
     harness.settle(messages);
