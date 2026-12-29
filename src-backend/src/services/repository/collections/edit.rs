@@ -346,14 +346,7 @@ pub(in super::super) fn add_members(
             log_unknown(library, asset_id);
         }
     }
-    let last = tx
-        .query_row(
-            "SELECT MAX(rank) FROM placements
-             WHERE repo_id = ?1 AND container_kind = 'collection' AND container_id = ?2",
-            params![library, container.id],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .map_err(db_error)?;
+    let last = last_rank(library, tx, container)?;
     let ranks = rank::after(last.as_deref(), fresh.len());
     let now = now_rfc3339();
     for (asset_id, rank) in fresh.iter().zip(ranks) {

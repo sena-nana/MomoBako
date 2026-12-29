@@ -5,7 +5,7 @@
 use super::records::{COVER, PLAYLIST_ITEM, PROGRESS, SHORTCUT};
 use super::*;
 use crate::services::repository::collections::{
-    add_members, ensure_collection, Container, PLACEMENT,
+    add_members, ensure_collection, rank_in_motion, Container, PLACEMENT,
 };
 use crate::services::repository::operation::{entry_name, unique_suffix, RecordKind, Row, Touched};
 use serde_json::{json, Value};
@@ -242,7 +242,22 @@ fn take_collections(
         };
         let known = (PLACEMENT.read)(touched.site(), tx, &mine)?;
         change(tx, touched, &PLACEMENT, &theirs, None)?;
-        let row = earlier(known, row, "rank");
+        let container = Container::collection(&collection);
+        let row = match rank_in_motion(touched.site().library(), tx, &container)? {
+            // 这里正重新排着，原来那份的位置说不准，留下的那份当新来的接在最后。
+            Some(_) if known.is_none() => {
+                add_members(
+                    touched.site().library(),
+                    tx,
+                    touched,
+                    &container,
+                    &[keep.to_string()],
+                )?;
+                continue;
+            }
+            Some(_) => continue,
+            None => earlier(known, row, "rank"),
+        };
         change(tx, touched, &PLACEMENT, &mine, Some(row))?;
     }
     Ok(())

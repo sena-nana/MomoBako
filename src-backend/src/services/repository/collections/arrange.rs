@@ -257,7 +257,7 @@ impl<'a> OrderTask<'a> {
         rewrites: &[Rewrite<'_>],
         turn: &dyn WriteHold,
     ) -> Result<(), String> {
-        let container = place.container();
+        let (container, size) = (place.container(), slice_size());
         let row = |rank: for<'r> fn(&'r Rewrite<'_>) -> Option<&'r str>| {
             let ranked = rewrites.iter().filter_map(|one| {
                 let rank = rank(one)?;
@@ -270,10 +270,10 @@ impl<'a> OrderTask<'a> {
             id: container.path(),
             before: row(|one| one.old),
             after: row(|one| one.new),
-            count: rewrites.len().div_ceil(SLICE),
+            count: rewrites.len().div_ceil(size),
             write: &|site, tx, index, direction| {
-                let start = index * SLICE;
-                let end = (start + SLICE).min(rewrites.len());
+                let start = index * size;
+                let end = (start + size).min(rewrites.len());
                 for one in &rewrites[start..end] {
                     let rank = match direction {
                         Direction::Forward => one.new,
@@ -289,7 +289,7 @@ impl<'a> OrderTask<'a> {
             (self.report)(OperationProgress {
                 phase: "writing".to_string(),
                 label: "正在记下次序".to_string(),
-                current: (done * SLICE).min(rewrites.len()),
+                current: (done * size).min(rewrites.len()),
                 total: rewrites.len(),
                 percent: done as f32 * 100.0 / total.max(1) as f32,
             });
@@ -298,25 +298,33 @@ impl<'a> OrderTask<'a> {
     }
 }
 
-#[cfg(not(test))]
-fn sliced_over() -> usize {
+/// 变了的多过这么多件就分批写。
+pub(super) fn sliced_over() -> usize {
+    #[cfg(test)]
+    if ALWAYS_SLICE.with(std::cell::Cell::get) {
+        return 0;
+    }
     SLICED_OVER
+}
+
+/// 一批写几件。
+pub(super) fn slice_size() -> usize {
+    #[cfg(test)]
+    if ALWAYS_SLICE.with(std::cell::Cell::get) {
+        return 1;
+    }
+    SLICE
 }
 
 #[cfg(test)]
 thread_local! {
-    static SLICED_OVER_NOW: std::cell::Cell<usize> = const { std::cell::Cell::new(SLICED_OVER) };
+    static ALWAYS_SLICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[cfg(test)]
-fn sliced_over() -> usize {
-    SLICED_OVER_NOW.with(std::cell::Cell::get)
-}
-
-/// 这条线程上再少也分批写。
+/// 这条线程上再少也分批写，一批一件。
 #[cfg(test)]
 pub(in super::super) fn always_slice() {
-    SLICED_OVER_NOW.with(|cell| cell.set(0));
+    ALWAYS_SLICE.with(|cell| cell.set(true));
 }
 
 /// 一次写完变了的几件。只有挪的那几件变了时一件记一项，否则整批记一项。

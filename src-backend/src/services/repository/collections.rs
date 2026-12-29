@@ -14,6 +14,7 @@ mod plan;
 mod rank;
 mod records;
 mod spot;
+mod steps;
 
 #[cfg(test)]
 pub(super) use self::arrange::always_slice;
@@ -27,9 +28,12 @@ pub(super) use self::records::{
     Container, ContainerKind, COLLECTION, COLLECTION_MEMBERS, PLACEMENT, PLACEMENT_ORDER,
 };
 
+pub(super) use self::steps::{order_steps, rank_in_motion, write_order_step};
+
 use self::list::load_collections;
 use self::records::{exists, refuse_parent, set_rank};
-use super::operation::Touched;
+use self::steps::last_rank;
+use super::operation::{Site, Touched};
 use super::whole_folder::DirectlyIn;
 
 const NOT_HERE: &str = "要排的素材已经不在这里了";
