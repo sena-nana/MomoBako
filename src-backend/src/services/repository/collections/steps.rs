@@ -21,7 +21,6 @@ pub(in super::super) fn order_steps(
     current: &Row,
     wanted: &Row,
 ) -> Result<Option<Vec<Vec<Rewrite>>>, String> {
-    let rank = |row: &Row, id: &String| row.get(id)?.as_str().map(str::to_string);
     let gone = current.keys().filter(|id| !wanted.contains_key(*id));
     let changed = wanted
         .keys()
@@ -36,15 +35,19 @@ pub(in super::super) fn order_steps(
     if moved.len() > slice_size() {
         return Ok(None);
     }
-    gone.sort_by_key(|id| std::cmp::Reverse(rank(current, id)));
-    added.sort_by_key(|id| rank(wanted, id));
-    let written = |id: &String| (id.clone(), rank(wanted, id));
+    gone.sort_by_cached_key(|id| std::cmp::Reverse(rank_of(current, id)));
+    added.sort_by_cached_key(|id| rank_of(wanted, id));
+    let written = |id: &String| (id.clone(), rank_of(wanted, id).map(str::to_string));
     let mut steps = vec![moved.into_iter().map(written).collect::<Vec<_>>()];
     steps.retain(|step| !step.is_empty());
     let rest = gone.into_iter().chain(added).map(written);
     let rest = rest.collect::<Vec<_>>();
     steps.extend(rest.chunks(slice_size()).map(<[Rewrite]>::to_vec));
     Ok(Some(steps))
+}
+
+fn rank_of<'r>(row: &'r Row, id: &str) -> Option<&'r str> {
+    row.get(id)?.as_str()
 }
 
 /// 写一批。
