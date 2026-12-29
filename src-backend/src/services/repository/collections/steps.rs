@@ -10,10 +10,10 @@ use crate::services::repository::operation::Row;
 /// 改成这样的一件：编号和以后的次序。
 type Rewrite = (String, Option<String>);
 
-/// 把 `current` 改成 `wanted` 分几批写。不多的、分开写会被人看到乱着的交回空的，要一次写完。
+/// 把 `current` 改成 `wanted` 分几批写。不多的交回空的，一次写完。
 ///
-/// 一批一批露出来也不乱：这里没照手动的看，看的就不是它；照手动的看时，只能是给没排过的接在后面，或者从最后往前去掉。
-/// 有次序又换成别的次序的几件放在同一批里，多到一批放不下时不分。
+/// 一批一批露出来也不乱：这里没照手动的看，看的就不是它；正照手动的看时，先从最后往前去掉不再有次序的，再把换次序的
+/// 不管多少放在同一批里一起换，最后从前往后给没排过的接上。
 pub(in super::super) fn order_steps(
     site: &Site<'_>,
     connection: &Connection,
@@ -32,17 +32,15 @@ pub(in super::super) fn order_steps(
     let manual = Container::parse(id)?.is_manual(connection, site.library())?;
     let (moved, mut added) =
         changed.partition::<Vec<_>, _>(|id| manual && current.contains_key(*id));
-    if moved.len() > slice_size() {
-        return Ok(None);
-    }
     gone.sort_by_cached_key(|id| std::cmp::Reverse(rank_of(current, id)));
     added.sort_by_cached_key(|id| rank_of(wanted, id));
     let written = |id: &String| (id.clone(), rank_of(wanted, id).map(str::to_string));
-    let mut steps = vec![moved.into_iter().map(written).collect::<Vec<_>>()];
-    steps.retain(|step| !step.is_empty());
-    let rest = gone.into_iter().chain(added).map(written);
-    let rest = rest.collect::<Vec<_>>();
-    steps.extend(rest.chunks(slice_size()).map(<[Rewrite]>::to_vec));
+    let batch = |ids: &[&String]| ids.iter().copied().map(written).collect::<Vec<_>>();
+    let mut steps = gone.chunks(slice_size()).map(batch).collect::<Vec<_>>();
+    if !moved.is_empty() {
+        steps.push(batch(&moved));
+    }
+    steps.extend(added.chunks(slice_size()).map(batch));
     Ok(Some(steps))
 }
 

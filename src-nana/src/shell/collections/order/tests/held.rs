@@ -159,6 +159,28 @@ fn the_trash_is_another_place() {
     model.reduce(ShellMessage::FileBrowserLoaded(Ok(loaded)));
     assert!(!model.files.loading, "还停在读取中");
     assert_eq!(seen(&model), ["扔掉的"]);
+    let ctx = FileContext::from_model(&model);
+    assert!(model.files.reload_silent(&ctx), "回收站照常重读");
+}
+
+/// 点侧栏的分类再点回「全部」不会重新打开文件夹。次序在这期间没记成的，回来时自己重读，不留着没记成的样子。
+#[test]
+fn a_folder_left_for_a_category_is_read_again() {
+    for ending in endings() {
+        let (mut model, task_id) = dragged();
+        let pick = |model: &mut ShellViewModel, id| {
+            let shortcut = SidebarMessage::SelectShortcut(id);
+            model.reduce(ShellMessage::Sidebar(shortcut));
+            model.stage_browses();
+        };
+        pick(&mut model, ShortcutId::Untagged);
+        model.files.take_effects();
+        recorded(&mut model, task_id, ending.clone());
+        assert_eq!(browses(&mut model), 0, "还没露出来");
+        pick(&mut model, ShortcutId::All);
+        assert!(browses(&mut model) > 0, "{ending:?}：回来要重读");
+        reads(&mut model, "", &["a", "b", "c"], "从分类回来");
+    }
 }
 
 /// 离开进了合集，次序在这期间记完：回到文件夹时重读，读回来的用得上。在合集里排完去文件夹也一样。
