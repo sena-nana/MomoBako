@@ -3,26 +3,70 @@
 use super::*;
 
 pub(super) fn load_trash_manifest(repo_root: &Path) -> Result<TrashManifest, String> {
+    parse_trash_manifest(&read_trash_manifest(repo_root)?)
+}
+
+fn read_trash_manifest(repo_root: &Path) -> Result<String, String> {
     let manifest_path = repository_trash_manifest_path(repo_root);
     if !manifest_path.exists() {
-        return Ok(TrashManifest::default());
+        return Ok(String::new());
     }
+    fs::read_to_string(manifest_path).map_err(io_error)
+}
 
-    let raw = fs::read_to_string(manifest_path).map_err(io_error)?;
+fn parse_trash_manifest(raw: &str) -> Result<TrashManifest, String> {
     if raw.trim().is_empty() {
         return Ok(TrashManifest::default());
     }
-    serde_json::from_str::<TrashManifest>(&raw).map_err(json_error)
+    serde_json::from_str::<TrashManifest>(raw).map_err(json_error)
+}
+
+/// 一件操作里反复要读要改的清单。磁盘上的字和上次一样就用上次读出来的，几千项的清单不用一项一项地重新解析；
+/// 别处改过的字不一样，会重读。
+#[derive(Default)]
+pub(super) struct TrashManifestFile {
+    /// `manifest` 是照这些字读出来、写出去的。没写成的不留。
+    raw: Option<String>,
+    manifest: TrashManifest,
+}
+
+impl TrashManifestFile {
+    pub(super) fn read(&mut self, repo_root: &Path) -> Result<&TrashManifest, String> {
+        let raw = read_trash_manifest(repo_root)?;
+        if self.raw.as_ref() != Some(&raw) {
+            self.manifest = parse_trash_manifest(&raw)?;
+            self.raw = Some(raw);
+        }
+        Ok(&self.manifest)
+    }
+
+    pub(super) fn change(
+        &mut self,
+        repo_root: &Path,
+        change: impl FnOnce(&mut TrashManifest),
+    ) -> Result<(), String> {
+        self.read(repo_root)?;
+        self.raw = None;
+        change(&mut self.manifest);
+        self.raw = Some(write_trash_manifest(repo_root, &self.manifest)?);
+        Ok(())
+    }
 }
 
 pub(super) fn save_trash_manifest(
     repo_root: &Path,
     manifest: &TrashManifest,
 ) -> Result<(), String> {
+    write_trash_manifest(repo_root, manifest).map(|_| ())
+}
+
+/// 写清单，交回写了什么。
+fn write_trash_manifest(repo_root: &Path, manifest: &TrashManifest) -> Result<String, String> {
     let meta_dir = repository_meta_dir(repo_root);
     fs::create_dir_all(&meta_dir).map_err(io_error)?;
     let manifest_json = serde_json::to_string_pretty(manifest).map_err(json_error)?;
-    fs::write(repository_trash_manifest_path(repo_root), manifest_json).map_err(io_error)
+    fs::write(repository_trash_manifest_path(repo_root), &manifest_json).map_err(io_error)?;
+    Ok(manifest_json)
 }
 
 /// 回收站清单，原来的位置换成现在该放回的位置：当时的文件夹改了名、挪了位置就跟过去。
@@ -445,6 +489,33 @@ mod tests {
             let followed = places.listed.as_ref().expect("读过");
             assert_eq!(state(followed), state(&again), "{source} → {target}");
         }
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// 反复改的那份清单：别处改过的跟上，不拿旧的盖掉。
+    #[test]
+    fn a_manifest_changed_elsewhere_is_read_again() {
+        let root = super::super::test_support::unique_temp_dir("trash-manifest-file");
+        let entry = |path: &str| TrashManifestEntry {
+            original_path: path.to_string(),
+            trash_path: path.to_string(),
+            folder_id: None,
+            deleted_at: "1".to_string(),
+            kind: "file".to_string(),
+        };
+        let mut file = TrashManifestFile::default();
+        let add = |path: &str| {
+            let entry = entry(path);
+            |manifest: &mut TrashManifest| manifest.entries.push(entry)
+        };
+        file.change(&root, add("甲")).expect("写");
+        let mut other = load_trash_manifest(&root).expect("读");
+        other.entries = vec![entry("乙")];
+        save_trash_manifest(&root, &other).expect("别处写");
+        file.change(&root, add("丙")).expect("再写");
+        let listed = load_trash_manifest(&root).expect("读").entries;
+        let paths: Vec<_> = listed.iter().map(|entry| &*entry.original_path).collect();
+        assert_eq!(paths, ["乙", "丙"]);
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

@@ -282,7 +282,10 @@ fn run(working: &Working, repo: &RepositoryRecord) -> Result<(), rusqlite::Error
             let tx = connection.transaction()?;
             for (picture, payload) in batch.iter().zip(found) {
                 match payload {
-                    Some(payload) => store(&tx, repo, picture, &payload)?,
+                    Some(payload) => {
+                        let seen = (picture.asset_id.as_str(), picture.content_key.as_str());
+                        store(&tx, repo, seen, &payload)?;
+                    }
                     None => {
                         unreadable.insert(picture.asset_id.clone());
                     }
@@ -346,10 +349,10 @@ fn rest(working: &Working, time: Duration) -> bool {
 
 /// 记下这张看过了，重看的换成新的一行（`grouped` 靠行号认出有新的）。看的时候内容又变了的不要紧：
 /// `content_key` 是看以前的，对不上就再看一遍。
-fn store(
+pub(super) fn store(
     tx: &Transaction<'_>,
     repo: &RepositoryRecord,
-    picture: &Waiting,
+    (asset_id, content_key): (&str, &str),
     payload: &str,
 ) -> Result<(), rusqlite::Error> {
     tx.prepare_cached(
@@ -359,12 +362,12 @@ fn store(
     )?
     .execute(params![
         repo.library,
-        picture.asset_id,
+        asset_id,
         ANALYZER,
         VERSION,
         KIND,
         payload,
-        picture.content_key,
+        content_key,
     ])
     .map(|_| ())
 }

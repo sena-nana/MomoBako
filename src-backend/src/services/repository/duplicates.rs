@@ -34,6 +34,8 @@ mod part_of_tests;
 mod picture;
 mod records;
 mod same;
+#[cfg(test)]
+mod scale_tests;
 mod similar;
 #[cfg(test)]
 mod similar_tests;

@@ -111,7 +111,7 @@ fn made_up(dice: &mut Dice, length: usize, near: Option<&[u8]>) -> Vec<u8> {
 }
 
 /// `count` 张里每十张有一对，另有 `crowd` 张都差不多。
-fn library(count: usize, crowd: usize) -> Vec<Fingerprint> {
+pub(super) fn library(count: usize, crowd: usize) -> Vec<Fingerprint> {
     let mut dice = Dice::new(9);
     let length = print_of(&Subject::Icon.draw(1)).to_bytes().len();
     let mut bytes: Vec<Vec<u8>> = Vec::with_capacity(count);
