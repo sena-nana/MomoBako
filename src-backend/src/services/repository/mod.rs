@@ -209,6 +209,7 @@ use self::sync_reread::*;
 pub(crate) use self::sync_run::Locked;
 use self::sync_run::*;
 use self::sync_unchanged::*;
+pub(crate) use self::tags::TagChange;
 pub(crate) use self::take::{clear_secret_staging, clear_staging, free_bytes, Take};
 #[cfg(test)]
 pub(crate) use self::test_plugin::{

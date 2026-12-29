@@ -406,6 +406,50 @@ pub(in super::super) fn watch_rule_tags(
         .collect()
 }
 
+/// 一条规则的标签；这台电脑上没有这条规则时是空的。
+pub(in super::super) fn tags_of_watch_rule(
+    service_root: &Path,
+    rule_id: &str,
+) -> Result<Option<Vec<String>>, String> {
+    Ok(rule_at(service_root, rule_id)?.map(|rule| rule.tags))
+}
+
+/// 一条规则盯着哪里。
+pub(in super::super) fn watch_rule_source(
+    service_root: &Path,
+    rule_id: &str,
+) -> Result<Option<String>, String> {
+    let rule = rule_at(service_root, rule_id)?;
+    Ok(rule.map(|rule| rule.source.to_string_lossy().into_owned()))
+}
+
+fn rule_at(service_root: &Path, rule_id: &str) -> Result<Option<Rule>, String> {
+    let registry = open_registry_connection(&service_root.join(REGISTRY_FILE_NAME))?;
+    let rules = rules_where(&registry, "1")?;
+    Ok(rules.into_iter().find(|rule| rule.rule_id == rule_id))
+}
+
+/// 把一条规则的标签从 `from` 换成 `to`。写的那一刻已经不是 `from` 的不动，别的都不碰。
+pub(in super::super) fn set_watch_rule_tags(
+    service_root: &Path,
+    rule_id: &str,
+    from: &[String],
+    to: &[String],
+) -> Result<(), String> {
+    let registry = open_registry_connection(&service_root.join(REGISTRY_FILE_NAME))?;
+    let json = |tags: &[String]| serde_json::to_string(tags).map_err(json_error);
+    let changed = registry
+        .execute(
+            "UPDATE watch_rules SET tags_json = ?3 WHERE rule_id = ?1 AND tags_json = ?2",
+            params![rule_id, json(from)?, json(to)?],
+        )
+        .map_err(db_error)?;
+    match changed {
+        0 => Err("后来又改过，没有动它".to_string()),
+        _ => Ok(()),
+    }
+}
+
 fn nested(library: &str) -> String {
     format!("这个文件夹和资源库「{library}」套在一起，停下不收了")
 }

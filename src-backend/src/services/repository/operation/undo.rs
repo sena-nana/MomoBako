@@ -354,6 +354,14 @@ pub(super) fn conclude(
         Direction::Forward => order.or(Some(0)),
         Direction::Back => Some(0),
     };
+    // 标签改到一半就撤的，剩下的不再做，也就不能重做：重做只会改回一半。
+    if direction == Direction::Back
+        && undone
+        && tags::forget_change_of(connection, &header.operation_id)?
+    {
+        header.undone_sequence = Some(0);
+        header.note = None;
+    }
     if direction == Direction::Forward && !left && !undone {
         // 断在登记以后，一项也没做成，不用留着。
         return delete_operation(connection, &header.operation_id).map_err(db_error);

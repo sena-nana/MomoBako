@@ -20,4 +20,33 @@ impl RepositoryState {
     ) -> Result<TagChangePreview, String> {
         tags::preview_tag_change(self, request)
     }
+
+    /// 用户打的名字是不是并过的旧名字。
+    pub fn resolve_tag(&self, repo_id: &str, name: &str) -> Result<ResolvedTag, String> {
+        tags::resolve_tag(self, repo_id, name)
+    }
+
+    /// 旧名字不再指向新名字，又当单独的标签用。
+    pub fn keep_tag(&self, repo_id: &str, name: &str) -> Result<TagEditResponse, String> {
+        tags::keep_tag(self, repo_id, name)
+    }
+
+    /// 改一个标签的颜色或分组。
+    pub fn save_tag(&self, request: TagSaveRequest) -> Result<TagEditResponse, String> {
+        tags::save_tag(self, request)
+    }
+
+    /// 新建或改一个标签组。
+    pub fn save_tag_group(&self, request: TagGroupSaveRequest) -> Result<TagEditResponse, String> {
+        tags::save_tag_group(self, request)
+    }
+
+    /// 去掉一个标签组，里面的标签还在。
+    pub fn delete_tag_group(
+        &self,
+        repo_id: &str,
+        group_id: &str,
+    ) -> Result<TagEditResponse, String> {
+        tags::delete_tag_group(self, repo_id, group_id)
+    }
 }

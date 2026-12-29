@@ -34,7 +34,19 @@ const KINDS: &[&RecordKind] = &[
     &collections::PLACEMENT,
     &collections::PLACEMENT_ORDER,
     &folder_info::FOLDER_INFO,
+    &tags::TAG_INFO,
+    &tags::TAG_GROUP,
+    &tags::TAG_GROUP_MEMBER,
+    &tags::SMART_FOLDER,
+    &tags::FOLDER_TAGS,
+    &tags::ACTION,
+    &tags::WATCH_TAGS,
 ];
+
+/// 不在资源库的数据库里、和它提交不到一起的：像磁盘上的文件那样，先记「在做」，改了，再记「完成」。
+pub(super) fn is_elsewhere(item: &Item) -> bool {
+    item.what == What::Record && split_target(&item.target).0 == tags::WATCH_TAGS.name
+}
 
 /// 一件素材放进、拿出合集，或者在里面挪了位置的那几项。
 pub(super) const PLACEMENTS: &str = "(what = 'record' AND instr(target, 'placement/') = 1)";
@@ -168,9 +180,42 @@ pub(super) fn restore(
     let wanted = stepped(current.as_ref(), from, to, kind.sparse)?;
     if current != wanted {
         (kind.write)(site, &tx, id, current.as_ref(), wanted.as_ref())?;
+        #[cfg(test)]
+        test_support::operation_crash_point("written");
     }
     save_item(&tx, item).map_err(db_error)?;
     tx.commit().map_err(db_error)
+}
+
+/// 记着的那一行现在是什么样。
+pub(super) enum Standing {
+    /// 这台电脑上没有。
+    Missing,
+    /// 已经是做之后的样子。
+    Made,
+    Other,
+}
+
+/// 断在半路的 [`is_elsewhere`] 看现在的值认：改过了，还是没来得及改。
+pub(super) fn standing(
+    site: &Site<'_>,
+    connection: &Connection,
+    item: &Item,
+) -> Result<Standing, String> {
+    let (kind, id) = split_target(&item.target);
+    let Some(now) = (kind_named(kind)?.read)(site, connection, id)? else {
+        return Ok(Standing::Missing);
+    };
+    let after = match &item.after {
+        Some(Place::Record { value: Some(after) }) => after,
+        _ => return Ok(Standing::Other),
+    };
+    let made = after.iter().all(|(key, value)| now.get(key) == Some(value));
+    Ok(if made {
+        Standing::Made
+    } else {
+        Standing::Other
+    })
 }
 
 /// 这一项说的是哪一个。
@@ -197,6 +242,7 @@ impl Operation<'_> {
         &mut self,
         change: impl FnOnce(&Transaction<'_>, &mut Touched<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
+        let position = self.next_position();
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -217,7 +263,7 @@ impl Operation<'_> {
             let target = format!("{}/{id}", kind.name);
             let mut item = Item::new(What::Record, target, place(before), place(after));
             item.operation_id = self.header.operation_id.clone();
-            item.position = (self.items.len() + items.len()) as i64;
+            item.position = (position + items.len()) as i64;
             item.state = ItemState::Done;
             items.push(item);
         }

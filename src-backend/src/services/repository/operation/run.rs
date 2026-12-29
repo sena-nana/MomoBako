@@ -88,6 +88,9 @@ impl<'a, 'b> Runner<'a, 'b> {
                     Some(_) => self.create_folder(index),
                     None => self.remove_folder(index),
                 },
+                What::Record if waiting && records::is_elsewhere(&item) => {
+                    self.restore_elsewhere(index, Direction::Forward)
+                }
                 What::Metadata | What::Record if waiting => {
                     self.restore_values(index, Direction::Forward)
                 }
@@ -130,6 +133,10 @@ impl<'a, 'b> Runner<'a, 'b> {
                             == Whereabouts::Arrived
                     }
                     (None, Some(to)) if item.is_entry() => self.site.holds(to),
+                    _ if item.state == ItemState::Moving && records::is_elsewhere(&item) => {
+                        let standing = records::standing(self.site, self.connection, &item)?;
+                        matches!(standing, records::Standing::Made)
+                    }
                     _ => false,
                 };
                 if !arrived {
@@ -137,6 +144,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                     continue;
                 }
                 match item.before {
+                    _ if item.what == What::Record => self.mark(index, ItemState::Done, None)?,
                     Some(_) => self.record(index, Direction::Forward)?,
                     None => self.settle_added(index)?,
                 }
@@ -148,6 +156,9 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             let outcome = match item.what {
+                What::Record if records::is_elsewhere(&item) => {
+                    self.restore_elsewhere(index, Direction::Back)
+                }
                 What::Metadata | What::Record => self.restore_values(index, Direction::Back),
                 What::EmptyFolder => self.recreate_folder(index),
                 _ => self.relocate(index, Direction::Back),
@@ -469,6 +480,23 @@ impl<'a, 'b> Runner<'a, 'b> {
         #[cfg(test)]
         test_support::operation_crash_point("restored");
         Ok(())
+    }
+
+    /// 存在本机登记库里的一项。和资源库的库提交不到一起，先记「在做」；断在中间的再来一次，已经改过的
+    /// 只补记。这台电脑上没有的跳过，不算没做成。
+    fn restore_elsewhere(&mut self, index: usize, direction: Direction) -> Result<(), String> {
+        let (started, absent) = match direction {
+            Direction::Forward => (ItemState::Moving, ItemState::Skipped),
+            Direction::Back => (ItemState::Undoing, ItemState::Undone),
+        };
+        let standing = records::standing(self.site, self.connection, &self.items[index])?;
+        if matches!(standing, records::Standing::Missing) {
+            return self.mark(index, absent, None);
+        }
+        self.mark(index, started, None)?;
+        #[cfg(test)]
+        test_support::operation_crash_point("recorded");
+        self.restore_values(index, direction)
     }
 
     /// 记着完成、文件却还在原处：断电时记录落了盘，改名没落盘。素材路径已经是新的，把文件补移过去。

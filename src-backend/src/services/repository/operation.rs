@@ -79,7 +79,8 @@ pub(super) use self::run::Direction;
 use self::run::{note_added, set_durable, Runner};
 use self::store::{
     assets_put_in_trash, delete_operation, insert_header, insert_item, load_header,
-    load_unsettled_items, next_undone_sequence, prune, save_header, save_item, visit_items, Stamp,
+    load_unsettled_items, next_position, next_undone_sequence, prune, save_header, save_item,
+    visit_items, Stamp,
 };
 
 /// 目标位置被占时的说法，预览和执行共用。

@@ -1,5 +1,6 @@
 //! 有哪些标签，一个标签用在哪些地方。
 
+use super::names::unfinished;
 use super::rewrite::{action_names, condition_names};
 use super::*;
 
@@ -18,6 +19,16 @@ pub(in super::super) fn list_tags(
     let (repo, connection) = open_repository(state, repo_id)?;
     let library = &repo.library;
     let groups = load_repository_tag_groups(&connection, library).map_err(db_error)?;
+    let group_colors = colors(
+        &connection,
+        library,
+        "SELECT group_id, color FROM tag_group_colors WHERE repo_id = ?1",
+    )?;
+    let own_colors = colors(
+        &connection,
+        library,
+        "SELECT normalized, color FROM tag_info WHERE repo_id = ?1 AND color IS NOT NULL",
+    )?;
     let mut tags = BTreeMap::<String, TagEntry>::new();
     for group in &groups {
         for tag in &group.tags {
@@ -25,6 +36,7 @@ pub(in super::super) fn list_tags(
                 name: tag.clone(),
                 count: 0,
                 group_id: Some(group.tag_group_id.clone()),
+                color: group_colors.get(&group.tag_group_id).cloned(),
             });
         }
     }
@@ -33,10 +45,18 @@ pub(in super::super) fn list_tags(
             name,
             count: 0,
             group_id: None,
+            color: None,
         });
         entry.count = count;
     }
+    // 标签自己的颜色盖过组的。
+    for (key, color) in own_colors {
+        if let Some(entry) = tags.get_mut(&key) {
+            entry.color = Some(color);
+        }
+    }
     let groups = groups.into_iter().map(|group| TagGroupEntry {
+        color: group_colors.get(&group.tag_group_id).cloned(),
         group_id: group.tag_group_id,
         name: group.name,
         tags: group.tags,
@@ -44,7 +64,31 @@ pub(in super::super) fn list_tags(
     Ok(TagList {
         groups: groups.collect(),
         tags: tags.into_values().collect(),
+        unfinished: unfinished(&connection, library)?
+            .into_iter()
+            .map(|change| UnfinishedTagChange {
+                change_id: change.change_id,
+                operation_id: change.operation_id,
+                from: change.from,
+                into: change.into,
+                failures: change.failures,
+            })
+            .collect(),
     })
+}
+
+fn colors(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+    sql: &str,
+) -> Result<HashMap<String, String>, String> {
+    connection
+        .prepare_cached(sql)
+        .and_then(|mut statement| {
+            let rows = statement.query_map([repo_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect()
+        })
+        .map_err(db_error)
 }
 
 /// 有素材在用的标签：小写、写法、几件。
@@ -73,7 +117,23 @@ pub(in super::super) fn describe_tag(
 ) -> Result<TagDescription, String> {
     let (repo, connection) = open_repository(state, repo_id)?;
     let name = valid_tag(name)?;
+    let old_names = connection
+        .prepare_cached(
+            "SELECT name, merged_into FROM tag_info
+             WHERE repo_id = ?1 AND merged_into IS NOT NULL ORDER BY name",
+        )
+        .and_then(|mut statement| {
+            let rows =
+                statement.query_map([&repo.library], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<Result<Vec<(String, String)>, _>>()
+        })
+        .map_err(db_error)?
+        .into_iter()
+        .filter(|(_, into)| tag_key(into) == tag_key(&name))
+        .map(|(old, _)| old)
+        .collect();
     Ok(TagDescription {
+        old_names,
         used: used(state, &repo, &connection, &HashSet::from([tag_key(&name)]))?,
         name,
     })
@@ -121,7 +181,8 @@ pub(super) fn wanted(
     Ok((from, into))
 }
 
-fn valid_tag(name: &str) -> Result<String, String> {
+/// 去掉首尾空白，空的不行。
+pub(in super::super) fn valid_tag(name: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("标签名是空的".to_string());

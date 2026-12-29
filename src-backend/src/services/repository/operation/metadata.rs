@@ -131,11 +131,20 @@ pub(super) fn restore(
                 Direction::Back => changes.before,
             }
             .unwrap_or_default();
+            // 后来并过、改过名的标签按新名字算，旧名字不会跟着回来。撤合并自己时指向已经先撤了。
+            let renames = tags::pointers(tx, site.library())?;
             for change in changes.fields {
-                let (expected, wanted) = match direction {
+                let (mut expected, mut wanted) = match direction {
                     Direction::Forward => (change.before, change.after),
                     Direction::Back => (change.after, change.before),
                 };
+                if change.key == TAGS {
+                    for tags in [&mut expected, &mut wanted].into_iter().flatten() {
+                        if let Some(next) = renames.value(tags) {
+                            *tags = next;
+                        }
+                    }
+                }
                 let current = fields.get(&change.key);
                 if current == wanted.as_ref() {
                     continue;

@@ -17,9 +17,9 @@ use crate::services::repository::{
     copy_entries, download_playlist_with_progress_cancellable, draw_until_current, free_bytes,
     import_eagle_library, CancellationCheck, CoverFrom, DownloaderPlaylistRequest,
     EntryDeleteRequest, EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest,
-    Gather, GatherProgress, Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled, Permit,
-    PluginLookupHost, RepositoryMutationResponse, RepositoryState, SyncResult, Take, TakeProgress,
-    TakeRequest,
+    Gather, GatherProgress, Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled,
+    OperationProgress, Permit, PluginLookupHost, RepositoryMutationResponse, RepositoryState,
+    SyncResult, TagChange, Take, TakeProgress, TakeRequest,
 };
 use crate::services::runtime::{sync_watched_paths, RepositoryRuntime};
 
@@ -207,6 +207,7 @@ impl<'a> RepositoryTaskExecutor<'a> {
             PROTOCOL_PLAYLIST_DOWNLOAD => self.download_playlist(task, events),
             PROTOCOL_METADATA_LOOKUP => self.lookup_metadata(task, events),
             PROTOCOL_ENTRY_TAKE => self.take_entries(task, events),
+            PROTOCOL_TAG_CHANGE => self.change_tags(task, events),
             protocol_id => Err(runtime_error(
                 "task.unsupported",
                 protocol_id,
@@ -312,6 +313,31 @@ impl<'a> RepositoryTaskExecutor<'a> {
             locked: &locked,
         };
         let operation = decode_request(task).and_then(|request| collect(&gather, request));
+        finish_operation(task, events, operation)
+    }
+
+    /// 改标签：一批占一次写锁，十万件的库里别的事也插得进来。
+    fn change_tags(
+        &self,
+        task: &Task,
+        events: &mut Vec<DomainEvent>,
+    ) -> Result<RunnerResult, RuntimeError> {
+        let report = |progress: OperationProgress| {
+            if let Err(error) = self.report_live(progress) {
+                eprintln!("tag change progress could not be encoded: {error}");
+            }
+        };
+        let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
+            let _guard = acquire_cancellable_lock(&self.runtime.write_lock, self.cancellation)?;
+            work()
+        };
+        let change = TagChange {
+            state: &self.runtime.repository_state,
+            cancellation: self.cancellation,
+            report: &report,
+            locked: &locked,
+        };
+        let operation = decode_request(task).and_then(|request| change.run(request));
         finish_operation(task, events, operation)
     }
 

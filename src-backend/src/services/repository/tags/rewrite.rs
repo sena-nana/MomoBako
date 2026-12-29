@@ -32,7 +32,12 @@ impl Renames {
         self.0.is_empty()
     }
 
-    fn get(&self, tag: &str) -> Option<&Option<String>> {
+    /// 这个旧名字现在叫什么；不是旧名字的是空的。
+    pub(in super::super) fn points_at(&self, tag: &str) -> Option<String> {
+        self.get(tag).cloned().flatten()
+    }
+
+    pub(super) fn get(&self, tag: &str) -> Option<&Option<String>> {
         self.0.get(&tag_key(tag))
     }
 

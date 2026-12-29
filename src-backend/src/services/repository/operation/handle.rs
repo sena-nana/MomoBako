@@ -58,6 +58,8 @@ pub(in super::super) struct Operation<'a> {
     pub(super) describe: Describe<'a>,
     /// 库里已经有这一件了。
     pub(super) recorded: bool,
+    /// 接着做的一件事以前已经登记了几项；它们不读进来，`items` 只有这一次的。
+    earlier: usize,
     pub(super) items: Vec<Item>,
     /// 说好要写到哪几处 → 第几项。
     added: HashMap<String, usize>,
@@ -82,27 +84,70 @@ impl<'a> Operation<'a> {
         let lock = OperationLock::acquire(state, &repo)?;
         recover::recover(state, &repo, &mut connection)?;
         let now = now_rfc3339();
-        let operation_id = format!("operation-{}", unique_suffix(repo_id));
+        let header = Header {
+            operation_id: format!("operation-{}", unique_suffix(repo_id)),
+            library_id: repo.library.id.clone(),
+            kind,
+            summary: String::new(),
+            note: None,
+            detail: None,
+            actor: origin.actor,
+            session_id: origin.session_id,
+            state: OperationState::Running,
+            undone_sequence: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        Self::holding(state, &repo, connection, lock, header, Box::new(describe))
+    }
+
+    /// 接着写一件没做完的事，之后做的和以前的算同一件，一次撤掉。记录已经不在了时是空的。
+    ///
+    /// 那句话还是原来的。在它登记的几项之外再加，以前的不读进来：可能有十万项。
+    pub(in super::super) fn reopen(
+        state: &'a RepositoryState,
+        repo_id: &str,
+        operation_id: &str,
+    ) -> Result<Option<Self>, String> {
+        let (repo, mut connection) = open_repository(state, repo_id)?;
+        let lock = OperationLock::acquire(state, &repo)?;
+        recover::recover(state, &repo, &mut connection)?;
+        let found = find_headers(
+            &connection,
+            "repo_id = ?1 AND operation_id = ?2",
+            &[&repo.library, &operation_id],
+        );
+        let Some(mut header) = found.map_err(db_error)?.pop() else {
+            return Ok(None);
+        };
+        // 先记「正在做」，断在半路的一步下次才知道要接着做完。
+        header.state = OperationState::Running;
+        save_header(&connection, &header)?;
+        let earlier = next_position(&connection, operation_id)?;
+        let summary = header.summary.clone();
+        let describe = Box::new(move |_| summary.clone());
+        let mut operation = Self::holding(state, &repo, connection, lock, header, describe)?;
+        operation.recorded = true;
+        operation.earlier = earlier;
+        Ok(Some(operation))
+    }
+
+    fn holding(
+        state: &'a RepositoryState,
+        repo: &RepositoryRecord,
+        connection: Connection,
+        lock: OperationLock,
+        header: Header,
+        describe: Describe<'a>,
+    ) -> Result<Self, String> {
         Ok(Self {
             state,
-            site: Site::new(&state.root, &repo)?,
+            site: Site::new(&state.root, repo)?,
             connection,
-            header: Header {
-                operation_id,
-                library_id: repo.library.id.clone(),
-                kind,
-                summary: String::new(),
-                note: None,
-                detail: None,
-                actor: origin.actor,
-                session_id: origin.session_id,
-                state: OperationState::Running,
-                undone_sequence: None,
-                created_at: now.clone(),
-                updated_at: now,
-            },
-            describe: Box::new(describe),
+            header,
+            describe,
             recorded: false,
+            earlier: 0,
             items: Vec::new(),
             added: HashMap::new(),
             edited: HashMap::new(),
@@ -110,6 +155,11 @@ impl<'a> Operation<'a> {
             _lock: lock,
             closed: false,
         })
+    }
+
+    /// 下一项登记成第几项。
+    pub(super) fn next_position(&self) -> usize {
+        self.earlier + self.items.len()
     }
 
     /// 这种事自己要留的一句，整理计划放模板。
@@ -137,9 +187,10 @@ impl<'a> Operation<'a> {
     /// 登记几项，等磁盘确认写好了才返回：之后不管断在哪，都知道原来要做什么。
     fn register(&mut self, mut items: Vec<Item>) -> Result<std::ops::Range<usize>, String> {
         let start = self.items.len();
+        let position = self.next_position();
         for (offset, item) in items.iter_mut().enumerate() {
             item.operation_id = self.header.operation_id.clone();
-            item.position = (start + offset) as i64;
+            item.position = (position + offset) as i64;
         }
         let end = start + items.len();
         if items.is_empty() {
@@ -487,6 +538,7 @@ impl<'a> Operation<'a> {
         let ledger = Ledger {
             header: &self.header,
             items: &self.items,
+            earlier: self.earlier,
             edited: &self.edited,
             recorded: self.recorded,
         };
@@ -519,6 +571,7 @@ impl<'a> Operation<'a> {
         let ledger = Ledger {
             header: &self.header,
             items: &self.items,
+            earlier: self.earlier,
             edited: &self.edited,
             recorded: self.recorded,
         };
@@ -536,9 +589,9 @@ impl<'a> Operation<'a> {
     fn keep(&mut self, items: Vec<Item>) {
         for item in items {
             self.recorded = true;
-            self.edited
-                .insert(item.target.clone(), item.position as usize);
-            match self.items.get_mut(item.position as usize) {
+            let index = item.position as usize - self.earlier;
+            self.edited.insert(item.target.clone(), index);
+            match self.items.get_mut(index) {
                 Some(known) => *known = item,
                 None => self.items.push(item),
             }
@@ -619,7 +672,7 @@ impl<'a> Operation<'a> {
             .items
             .iter()
             .filter(|item| item.state == ItemState::Done || item.is_stuck());
-        if done.clone().next().is_none() {
+        if self.earlier == 0 && done.clone().next().is_none() {
             delete_operation(&self.connection, operation_id).map_err(db_error)?;
             return Ok(None);
         }
@@ -657,6 +710,7 @@ impl Drop for Operation<'_> {
 struct Ledger<'l> {
     header: &'l Header,
     items: &'l [Item],
+    earlier: usize,
     edited: &'l HashMap<String, usize>,
     recorded: bool,
 }
@@ -670,7 +724,7 @@ impl Ledger<'_> {
         mark: i64,
     ) -> Result<Vec<Item>, String> {
         let mut recorded = self.recorded;
-        let mut next = self.items.len();
+        let mut next = self.earlier + self.items.len();
         let mut items = Vec::new();
         for asset_id in asset_ids {
             let Some((first, last)) = metadata::revisions_since(tx, asset_id, mark)? else {

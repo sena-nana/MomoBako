@@ -3,7 +3,7 @@
 //! 写回去时别的东西可能已经变了（上级合集删了、里面又放了东西），对不上的不写，返回一句原因。
 
 use super::*;
-use crate::services::repository::operation::{Named, RecordKind, Row, Site};
+use crate::services::repository::operation::{Named, RecordKind, Row};
 use serde_json::{json, Value};
 
 /// 合集自己，`id` 是合集编号。
