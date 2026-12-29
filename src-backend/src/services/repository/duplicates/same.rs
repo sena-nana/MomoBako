@@ -22,6 +22,11 @@ fn same_sql() -> String {
 }
 
 impl RepositoryState {
+    /// 不看这个资源库了：读引用的停下，记着的清掉。
+    pub fn forget_references(&self, repo_id: &str) {
+        references::forget(repo_id);
+    }
+
     /// 内容一样的有哪几组，占得多的在前。定过「都留着」的不在里面。
     pub fn list_same(&self, repo_id: &str) -> Result<SameFiles, String> {
         self.ensure_initialized()?;

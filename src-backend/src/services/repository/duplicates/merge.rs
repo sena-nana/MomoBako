@@ -7,6 +7,8 @@ use std::cell::Cell;
 
 use super::dismissed::content_of;
 use super::handover::{hand_over, Copy, Extras};
+use super::part_of::Sets;
+use super::picture::describe;
 use super::same::is_reached_by_link;
 use super::*;
 use crate::services::repository::operation::{
@@ -44,6 +46,7 @@ impl RepositoryState {
                 "这个资源库的文件由 {source} 管，进了它的回收站就撤不回来，不能在这里并"
             ));
         }
+        self.refuse_needed(&repo, &request)?;
         let mut response = DuplicateMergeResponse {
             repo_id: request.repo_id.clone(),
             merged: 0,
@@ -84,6 +87,54 @@ impl RepositoryState {
             }
             done => done.map(|()| response),
         }
+    }
+
+    /// 几组一起并时没有人逐组看过：移走的在成套东西里、被别的文件用着，或者引用还没读完，整批不做。
+    ///
+    /// 只并一组的是用户看着那一组定的，列表里已经照实说过；请求里说了 `even_if_needed` 的也照做。
+    fn refuse_needed(
+        &self,
+        repo: &RepositoryRecord,
+        request: &DuplicateMergeRequest,
+    ) -> Result<(), String> {
+        if request.even_if_needed || request.groups.len() < 2 {
+            return Ok(());
+        }
+        let connection = self.open_repository_connection(repo)?;
+        let members = |group: &DuplicateMergeGroup| {
+            let members = std::iter::once(&group.keep).chain(&group.drop);
+            members.cloned().collect::<Vec<_>>()
+        };
+        let ids: Vec<_> = request.groups.iter().flat_map(members).collect();
+        let mut described = describe(self, repo, &connection, &ids)?;
+        let copies = described.values();
+        let paths: Vec<_> = copies.map(|copy| copy.picture.path.clone()).collect();
+        let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+        let kinds = AssetKinds::load(self);
+        let sets = Sets::load(self, repo, &connection, &kinds, &paths).map_err(db_error)?;
+        if !sets.complete {
+            return Err(
+                "还没看完有没有别的文件用着它们，没有动。过一会儿再试，或者逐组并".to_string(),
+            );
+        }
+        for group in &request.groups {
+            let ids = members(group);
+            let copies = ids.iter().filter_map(|id| described.remove(id));
+            let mut copies: Vec<_> = copies.map(|copy| copy.picture).collect();
+            sets.mark(copies.iter_mut());
+            let mut gone = copies.iter().filter(|copy| copy.asset_id != group.keep);
+            let needed = gone.find_map(|copy| Some((&copy.path, copy.part_of.as_ref()?)));
+            if let Some((path, part_of)) = needed {
+                let name = &part_of.name;
+                let why = match part_of.link {
+                    PartLink::Member => format!("「{path}」是「{name}」里的"),
+                    PartLink::Uses => format!("「{name}」用着「{path}」"),
+                    PartLink::Beside => format!("「{name}」可能用着「{path}」"),
+                };
+                return Err(format!("{why}，移走会缺文件，要单独定那一组。一组都没有动"));
+            }
+        }
+        Ok(())
     }
 
     /// 有几组退了回来，把它们重新扫进索引。没扫成的下次同步会补上，不算合并失败。

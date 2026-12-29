@@ -88,7 +88,7 @@ impl Sets {
             complete: true,
         };
         let rows = list_everything(connection, repo, kinds, &found.whole)?;
-        let names = copies.iter().map(|path| path_key(name_of(path))).collect();
+        let names: HashSet<_> = copies.iter().map(|path| path_key(name_of(path))).collect();
         let library = Library::of(&names, rows.iter().map(|row| row.path.as_str()));
         for row in rows {
             let folder = folder_of(&row.path).to_string();
@@ -126,7 +126,8 @@ impl Sets {
         for only in found.folders.values_mut() {
             *only = only.take().filter(|key| sets.contains_key(key));
         }
-        (found.users, found.complete) = Users::load(repo, connection, copies, readers, &library)?;
+        (found.users, found.complete) =
+            Users::load(repo, connection, copies, readers, &names, &library)?;
         Ok(found)
     }
 
@@ -183,6 +184,7 @@ impl Users {
         connection: &Connection,
         copies: &[&str],
         mut readers: Vec<Reader>,
+        names: &HashSet<String>,
         library: &Library,
     ) -> Result<(Self, bool), rusqlite::Error> {
         let mut found = Self::default();
@@ -192,26 +194,31 @@ impl Users {
         let far = |reader: &Reader| !tops.contains(&top(&reader.path));
         readers.sort_by_cached_key(|reader| (reader.reading != Reading::Guess, far(reader)));
         let copies: HashSet<_> = copies.iter().map(|path| path_key(path)).collect();
-        let read = references::read_all(repo, connection, &readers, READING_WAIT)?;
-        for (reader, written) in readers.into_iter().zip(read.found) {
+        let read = references::read_all(repo, connection, &readers, names, READING_WAIT)?;
+        for (reader, read) in readers.into_iter().zip(read.found) {
             let folder = folder_of(&reader.path);
             let user = User {
                 name: name_of(&reader.path).to_string(),
                 asset_id: reader.asset_id,
             };
-            let Some(written) = written else {
-                if !folder.is_empty() {
-                    let above = folder_of(folder).to_string();
-                    note(&mut found.guessed_inside, above, &user);
-                }
-                note(&mut found.guessed, folder.to_string(), &user);
-                continue;
-            };
-            for reference in written.iter() {
+            // 有认不出的名字时，认得出的照算，认不出的按放在一起的猜。
+            if read.as_ref().is_none_or(|read| read.unsure) {
+                found.guess(folder, &user);
+            }
+            for reference in read.iter().flat_map(|read| read.references.iter()) {
                 found.follow(folder, reference, library, &copies, &user);
             }
         }
         Ok((found, read.complete))
+    }
+
+    /// 不知道它用着哪几个，放在一起的都可能。
+    fn guess(&mut self, folder: &str, user: &User) {
+        if !folder.is_empty() {
+            let above = folder_of(folder).to_string();
+            note(&mut self.guessed_inside, above, user);
+        }
+        note(&mut self.guessed, folder.to_string(), user);
     }
 
     /// 一条引用指着哪几份。指得准的是写着的；说不准是哪个的、没对上去处的按名字算可能的。

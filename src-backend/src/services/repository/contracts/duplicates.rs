@@ -207,6 +207,9 @@ pub struct CombineRequest {
 pub struct DuplicateMergeRequest {
     pub repo_id: String,
     pub groups: Vec<DuplicateMergeGroup>,
+    /// 知道会让别的东西缺文件也并。没说时，两组以上的一批里有这样的、或者还没看完有没有，就整批不做。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub even_if_needed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

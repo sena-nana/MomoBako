@@ -36,6 +36,7 @@ mutsuki-runtime-wire = { git = "https://github.com/sena-nana/Mutsuki.git", rev =
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 toml = "0.8"
 unicode-normalization = "0.1"
+encoding_rs = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

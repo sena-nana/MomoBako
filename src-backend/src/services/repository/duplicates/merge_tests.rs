@@ -8,6 +8,7 @@ use super::super::test_support::*;
 use super::handover::merged_metadata;
 use super::library_tests::Shelf;
 use super::*;
+use crate::services::repository::background;
 use serde_json::{json, Value};
 
 pub(super) fn undo(shelf: &Shelf, action: OperationAction) -> OperationOutcome {
@@ -34,6 +35,7 @@ pub(super) fn merge(shelf: &Shelf, groups: Vec<DuplicateMergeGroup>) -> Duplicat
     let request = DuplicateMergeRequest {
         repo_id: shelf.repo_id.clone(),
         groups,
+        even_if_needed: false,
     };
     shelf
         .state
@@ -424,6 +426,7 @@ fn a_file_changed_after_the_check_is_left_alone() {
         let request = DuplicateMergeRequest {
             repo_id: shelf.repo_id.clone(),
             groups: vec![group(&shelf, "一/a.txt", &["二/a.txt"])],
+            even_if_needed: false,
         };
         let late = Before(&|| {
             let path = shelf.repo_root.join("二/a.txt");
@@ -564,6 +567,7 @@ fn several_groups_put_back_are_scanned_once() {
         let request = DuplicateMergeRequest {
             repo_id: shelf.repo_id.clone(),
             groups,
+            even_if_needed: false,
         };
         let turn = Counted::default();
         let merged = shelf
@@ -656,6 +660,7 @@ fn a_merge_can_be_stopped_between_groups() {
             group(&shelf, "一/a", &["二/a"]),
             group(&shelf, "一/b", &["二/b"]),
         ],
+        even_if_needed: false,
     };
     let stop = Stop(AtomicBool::new(false));
     let seen = Cell::new(0);
@@ -690,6 +695,7 @@ fn a_request_that_makes_no_sense_is_refused() {
         let request = DuplicateMergeRequest {
             repo_id: shelf.repo_id.clone(),
             groups,
+            even_if_needed: false,
         };
         let refused = shelf
             .state
@@ -706,6 +712,7 @@ fn a_library_owned_by_its_source_is_not_merged() {
     let request = DuplicateMergeRequest {
         repo_id: shelf.repo_id.clone(),
         groups: vec![group(&shelf, "一/a", &["二/a"])],
+        even_if_needed: false,
     };
     let listed = shelf.state.list_same(&shelf.repo_id).expect("一样的");
     assert_eq!(listed.groups.len(), 1);
@@ -822,4 +829,63 @@ fn whatever_the_user_filled_in_is_carried_over() {
     }
     assert_eq!(undo(&shelf, OperationAction::Undo).failures, []);
     assert_same(&shelf, &before);
+}
+
+/// 几组一起并时，会让别的东西缺文件的、引用还没读完的整批不做；明说知道的、只并一组的照做。
+#[test]
+fn a_batch_does_not_break_what_uses_the_copies() {
+    let shelf = Shelf::new(
+        "duplicate-batch-used",
+        &[
+            (
+                "甲/index.html",
+                "<img src='img/a.png'><img src='img/c.png'><img src='img/d.png'>",
+            ),
+            ("甲/img/a.png", "一"),
+            ("乙/a.png", "一"),
+            ("甲/别的.png", "二"),
+            ("乙/别的.png", "二"),
+            ("甲/img/c.png", "三"),
+            ("丙/c.png", "三"),
+            ("甲/img/d.png", "四"),
+            ("丙/d.png", "四"),
+            ("丙/e.png", "五"),
+            ("丁/e.png", "五"),
+        ],
+    );
+    let groups = |keep: &str, drop: &str| {
+        vec![
+            group(&shelf, keep, &[drop]),
+            group(&shelf, "甲/别的.png", &["乙/别的.png"]),
+        ]
+    };
+    let ask = |groups, even_if_needed| {
+        let request = DuplicateMergeRequest {
+            repo_id: shelf.repo_id.clone(),
+            groups,
+            even_if_needed,
+        };
+        let merging = shelf
+            .state
+            .merge_duplicates(request, &Alone, &NeverCancelled, &|_| {});
+        merging.map(|response| response.merged)
+    };
+    let before = everything(&shelf);
+    let torn = ask(groups("乙/a.png", "甲/img/a.png"), false).expect_err("会缺图");
+    assert!(torn.contains("index.html"), "{torn}");
+    let paused = background::pause(&shelf.repo_root).expect("独占");
+    references::forget(&shelf.repo_id);
+    let unread = ask(groups("甲/img/a.png", "乙/a.png"), false).expect_err("还没读完");
+    assert!(unread.contains("还没看完"), "{unread}");
+    assert_eq!(everything(&shelf), before, "一组都没动");
+    drop(paused);
+    assert_eq!(ask(groups("甲/img/a.png", "乙/a.png"), false), Ok(2));
+    // 明说知道的照做，只并一组的也照做。
+    let one = vec![group(&shelf, "丙/c.png", &["甲/img/c.png"])];
+    assert_eq!(ask(one, false), Ok(1));
+    let known = vec![
+        group(&shelf, "丙/d.png", &["甲/img/d.png"]),
+        group(&shelf, "丙/e.png", &["丁/e.png"]),
+    ];
+    assert_eq!(ask(known, true), Ok(2));
 }

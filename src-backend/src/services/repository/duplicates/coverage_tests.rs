@@ -235,3 +235,94 @@ fn both_spellings_of_a_letter_match() {
         .iter()
         .all(|(path, _, link)| path.starts_with('甲') && *link == Uses));
 }
+
+/// 建库以前先写好这些字节。
+fn shelf_of_bytes(label: &str, files: &[(&str, &[u8])]) -> Shelf {
+    let shelf = Shelf::new(label, &[]);
+    for (path, bytes) in files {
+        let path = shelf.repo_root.join(path);
+        fs::create_dir_all(path.parent().expect("上一层")).expect("建文件夹");
+        fs::write(path, bytes).expect("写文件");
+    }
+    shelf.sync();
+    shelf
+}
+
+/// 「海报」的 GBK 写法。
+const POSTER: &[u8] = &[0xBA, 0xA3, 0xB1, 0xA8];
+
+/// 不是 UTF-8 的：说了编码的照它解；没说的英文路径照认，后一半正好是括号的字不挡着后面的；认不出的名字才猜。
+#[test]
+fn files_in_other_encodings_are_read() {
+    let icon: &[u8] = b"<img src=\"assets/images/icons/x.png\">";
+    let named = [b"<img src='", POSTER, b".png'>"].concat();
+    let plain = [b"<title>", POSTER, b"</title>", icon].concat();
+    let declared = [b"<meta charset=\"gb2312\">", named.as_slice()].concat();
+    let tail_bracket = b"[\xD0\x5D](img/tail.png) [caf\xE9](img/latin.png)";
+    let material = [b"# ", POSTER, b"\nmap_Kd tex/images/wood.png\n"].concat();
+    let sheet = "a { background: url(img/wide.png) }".encode_utf16();
+    let sheet = [0xFEFF].into_iter().chain(sheet);
+    let sheet: Vec<u8> = sheet.flat_map(u16::to_le_bytes).collect();
+    let shelf = shelf_of_bytes(
+        "coverage-encodings",
+        &[
+            ("甲/index.html", &plain),
+            ("甲/assets/images/icons/x.png", b"x"),
+            ("空/x.png", b"x"),
+            ("乙/declared.html", &declared),
+            ("乙/海报.png", b"poster"),
+            ("空/海报.png", b"poster"),
+            ("丙/garbled.html", &named),
+            ("丙/甲.png", b"one"),
+            ("空/甲.png", b"one"),
+            ("丁/note.md", tail_bracket),
+            ("丁/img/tail.png", b"tail"),
+            ("空/tail.png", b"tail"),
+            ("丁/img/latin.png", b"latin"),
+            ("空/latin.png", b"latin"),
+            ("戊/a.mtl", &material),
+            ("戊/tex/images/wood.png", b"wood"),
+            ("空/wood.png", b"wood"),
+            ("己/a.css", &sheet),
+            ("己/img/wide.png", b"wide"),
+            ("空/wide.png", b"wide"),
+        ],
+    );
+    install_model_reader(&shelf);
+    assert_links(
+        &shelf,
+        &[
+            ("丁/img/latin.png", "note.md", Uses),
+            ("丁/img/tail.png", "note.md", Uses),
+            ("丙/甲.png", "garbled.html", Beside),
+            ("乙/海报.png", "declared.html", Uses),
+            ("己/img/wide.png", "a.css", Uses),
+            ("戊/tex/images/wood.png", "a.mtl", Uses),
+            ("甲/assets/images/icons/x.png", "index.html", Uses),
+        ],
+    );
+}
+
+/// 矢量图里外链的图也算用着。
+#[test]
+fn pictures_linked_from_a_drawing_are_used() {
+    let drawing = "<?xml version='1.0' encoding='UTF-8'?><svg><style>a{fill:url(#b)}</style>\
+        <image xlink:href='img/a.png'/><image href=\"img/b.png\"/></svg>";
+    let shelf = Shelf::new(
+        "coverage-svg",
+        &[
+            ("甲/图.svg", drawing),
+            ("甲/img/a.png", "一"),
+            ("甲/img/b.png", "二"),
+            ("乙/a.png", "一"),
+            ("乙/b.png", "二"),
+        ],
+    );
+    assert_links(
+        &shelf,
+        &[
+            ("甲/img/a.png", "图.svg", Uses),
+            ("甲/img/b.png", "图.svg", Uses),
+        ],
+    );
+}

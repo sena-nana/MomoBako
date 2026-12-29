@@ -63,6 +63,7 @@ fn three_thousand_groups_let_others_in() {
     let request = DuplicateMergeRequest {
         repo_id: shelf.repo_id.clone(),
         groups: groups.collect(),
+        even_if_needed: false,
     };
     let watch = Watch::default();
     let began = Instant::now();
@@ -189,6 +190,10 @@ fn listing_does_not_wait_for_the_similar_ones() {
         let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
         println!("{turn} {:?}，还在读引用：{}", began.elapsed(), same.reading);
     }
+    println!(
+        "记着的引用占 {} 字节",
+        references::kept_bytes(&shelf.repo_id)
+    );
     for turn in 0..4 {
         let began = Instant::now();
         let request = SimilarRequest {

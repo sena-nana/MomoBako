@@ -114,6 +114,7 @@ fn others_get_in_between_groups() {
     let request = DuplicateMergeRequest {
         repo_id: shelf.repo_id.clone(),
         groups,
+        even_if_needed: false,
     };
     let response = shelf
         .state
@@ -173,6 +174,7 @@ fn a_file_changed_while_resting_is_checked_again() {
     let request = DuplicateMergeRequest {
         repo_id: shelf.repo_id.clone(),
         groups,
+        even_if_needed: false,
     };
     let response = shelf
         .state
