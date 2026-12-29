@@ -1,11 +1,18 @@
-//! 从文字里挑出写着的引用。只挑，不管指着的在不在：多挑出来的指不到任何文件，不碍事。
+//! 从文字里挑出写着的引用。只挑，不管指着的在不在：多挑出来的对不上任何文件的名字，不碍事。
+//!
+//! 每种写法都只从头到尾走一遍；一条引用最长 [`LONGEST`]，没配对的记号堆在一起也不会越读越慢。
 
 use serde_json::Value;
 
-use super::ReferenceSyntax;
+use super::{last, path_key, ReferenceSyntax};
+use crate::services::repository::gather;
 
 /// 比这长的不是路径（多半是内嵌的图）。
 const LONGEST: usize = 2_048;
+/// 一行里最多看这么多个词。
+const MOST_WORDS: usize = 32;
+/// 指着外面、或者自己带着内容的，不是资源库里的文件。
+const OUTSIDE: [&str; 6] = ["data:", "mailto:", "tel:", "blob:", "about:", "#"];
 
 /// 写着的一个引用。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -19,44 +26,102 @@ pub(in super::super) enum Written {
 }
 
 impl Written {
-    /// 笔记里只写了名字、没说在哪个文件夹的。
-    pub(in super::super) fn bare_note(&self) -> Option<&str> {
-        match self {
-            Self::Note(text) if !text.contains('/') => Some(text),
-            _ => None,
-        }
+    /// 可能是哪几种写法。网址先解开；有的工具照原样写，文件名里本来就有这些字。笔记之间互相指着时不写 `.md`。
+    pub(in super::super) fn spellings(&self) -> Vec<String> {
+        let mut found = match self {
+            Self::Url(text) => {
+                let path = text.split(['#', '?']).next().unwrap_or_default();
+                vec![gather::percent_decode(path), text.clone()]
+            }
+            Self::File(text) => vec![text.clone()],
+            Self::Note(text) => vec![text.clone(), format!("{text}.md")],
+        };
+        found.dedup();
+        found
     }
 }
 
-/// 收着挑出来的，太长的、内嵌的、指着自己的不要，重复的只留一个。
+/// 一条引用的一种读法。
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in super::super) struct Alternative {
+    pub(in super::super) written: Written,
+    /// 指着的文件叫什么，[`path_key`] 的写法。
+    pub(in super::super) names: Vec<String>,
+}
+
+/// 一条引用。读法说不准时有几种，有一种对得上就算找到了。
+pub(in super::super) type Reference = Vec<Alternative>;
+
+/// 收着挑出来的，太长的、指着外面的不要，重复的只留一个。
 #[derive(Default)]
-struct Picked(Vec<Written>);
+struct Picked(Vec<Reference>);
 
 impl Picked {
-    fn url(&mut self, text: &str) {
-        let text = text.trim();
-        let skipped = text.is_empty() || text.starts_with('#') || text.contains("://");
-        if !skipped && text.len() <= LONGEST && !text.starts_with("data:") {
-            self.0.push(Written::Url(text.to_string()));
+    fn add(&mut self, readings: impl IntoIterator<Item = Written>) {
+        let reference: Reference = readings
+            .into_iter()
+            .map(|written| {
+                let names = written.spellings();
+                let mut names: Vec<_> = names.iter().map(|text| path_key(last(text))).collect();
+                names.dedup();
+                names.retain(|name| !name.is_empty());
+                Alternative { written, names }
+            })
+            .filter(|alternative| !alternative.names.is_empty())
+            .collect();
+        if !reference.is_empty() {
+            self.0.push(reference);
         }
     }
 
-    fn done(mut self) -> Vec<Written> {
+    fn url(&mut self, text: &str) {
+        self.urls(&[text]);
+    }
+
+    /// 同一处写着的几种读法。
+    fn urls(&mut self, texts: &[&str]) {
+        let texts = texts.iter().map(|text| text.trim());
+        let local = |text: &&str| {
+            let far = text.contains("://") && !starts_with(text, "file:");
+            !text.is_empty() && !far && !is_outside(text) && text.len() <= LONGEST
+        };
+        self.add(
+            texts
+                .filter(local)
+                .map(|text| Written::Url(text.to_string())),
+        );
+    }
+
+    fn done(mut self) -> Vec<Reference> {
         self.0.sort_unstable();
         self.0.dedup();
         self.0
     }
 }
 
+fn is_outside(text: &str) -> bool {
+    OUTSIDE.iter().any(|start| starts_with(text, start))
+}
+
+fn starts_with(text: &str, start: &str) -> bool {
+    let front = text.as_bytes().get(..start.len());
+    front.is_some_and(|front| front.eq_ignore_ascii_case(start.as_bytes()))
+}
+
+/// 前面最多这么长的一段。
+fn clipped(text: &str) -> &str {
+    &text[..text.floor_char_boundary(LONGEST)]
+}
+
 /// 网页：每个标签的每个属性，样式里的 `url(…)`，脚本里的字符串。哪个属性放的是网址不用认，不是的指不到文件。
-pub(super) fn page(text: &str) -> Vec<Written> {
+pub(super) fn page(text: &str) -> Vec<Reference> {
     let mut picked = Picked::default();
     tags(text, &mut picked);
     picked.done()
 }
 
 /// 样式表：`url(…)` 和 `@import "…"`。
-pub(super) fn style(text: &str) -> Vec<Written> {
+pub(super) fn style(text: &str) -> Vec<Reference> {
     let mut picked = Picked::default();
     styles(text, &mut picked);
     picked.done()
@@ -107,33 +172,29 @@ fn tags(text: &str, picked: &mut Picked) {
 fn attributes<'a>(text: &'a str, picked: &mut Picked) -> &'a str {
     let mut rest = text;
     loop {
-        let Some(at) = rest.find(['=', '>', '"', '\'']) else {
+        let Some(at) = rest.find(['=', '>']) else {
             return "";
         };
         let (mark, next) = (rest.as_bytes()[at], &rest[at + 1..]);
-        rest = match mark {
-            b'>' => return next,
-            b'=' => {
-                let value = next.trim_start();
-                match value.chars().next() {
-                    Some(quote @ ('"' | '\'')) => {
-                        let value = &value[1..];
-                        let end = value.find(quote).unwrap_or(value.len());
-                        attribute(&value[..end], picked);
-                        value.get(end + 1..).unwrap_or_default()
-                    }
-                    _ => {
-                        let end =
-                            value.find(|letter: char| letter == '>' || letter.is_whitespace());
-                        let end = end.unwrap_or(value.len());
-                        attribute(&value[..end], picked);
-                        &value[end..]
-                    }
-                }
+        if mark == b'>' {
+            return next;
+        }
+        let value = next.trim_start();
+        let quote = value.chars().next();
+        let quote = quote.filter(|letter| matches!(letter, '"' | '\''));
+        let quoted = quote.and_then(|quote| value[1..].split_once(quote));
+        rest = match quoted {
+            Some((value, after)) => {
+                attribute(value, picked);
+                after
             }
-            quote => {
-                let end = next.find(char::from(quote)).map(|end| end + 1);
-                &next[end.unwrap_or(next.len())..]
+            None => {
+                // 没有收尾的引号，照没有引号的读。
+                let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
+                let end = value.find(|letter: char| letter == '>' || letter.is_whitespace());
+                let end = end.unwrap_or(value.len());
+                attribute(&value[..end], picked);
+                &value[end..]
             }
         };
     }
@@ -141,26 +202,45 @@ fn attributes<'a>(text: &'a str, picked: &mut Picked) -> &'a str {
 
 fn attribute(value: &str, picked: &mut Picked) {
     let value = entities(value);
-    picked.url(&value);
-    // srcset：几个地址隔着逗号，每个后面跟着多宽。
-    if value.contains([',', ' ']) {
-        for part in value.split(',') {
-            picked.url(part.split_whitespace().next().unwrap_or_default());
-        }
-    }
-    if value.contains("url(") {
+    // 样式和脚本写在属性里的（`style=`、`onclick=`、一段 JSON）。
+    if value.contains('(') {
         styles(&value, picked);
     }
+    if value.contains(['"', '\'', '`']) {
+        strings(&value, picked);
+    }
+    if is_outside(&value) {
+        return;
+    }
+    // srcset：几个地址隔着逗号，每个后面跟着多宽。文件名里也可以有逗号和空格，整段也算一种读法。
+    for part in value.split(',').filter(|_| value.contains([',', ' '])) {
+        let first = part.split_whitespace().next();
+        picked.url(first.unwrap_or_default());
+    }
+    picked.url(&value);
 }
 
 fn styles(text: &str, picked: &mut Picked) {
-    let plain = |text: &str| text.trim().trim_matches(['"', '\'']).replace('\\', "");
     let mut rest = text;
     while let Some(at) = find_ignoring_case(rest, "url(") {
-        rest = &rest[at + 4..];
-        let end = rest.find(')').unwrap_or(rest.len());
-        picked.url(&plain(&rest[..end]));
-        rest = &rest[end..];
+        rest = rest[at + 4..].trim_start();
+        let quote = rest.chars().next();
+        let quote = quote.filter(|letter| matches!(letter, '"' | '\''));
+        let inside = &rest[quote.map_or(0, char::len_utf8)..];
+        // 有引号时到引号为止，里面的括号是名字的一部分；没有时到配对的括号，里面不会再有一个 `url(`。
+        let bare = || {
+            let inside = clipped(inside);
+            let inside = &inside[..find_ignoring_case(inside, "url(").unwrap_or(inside.len())];
+            let paired = Some(closing(inside)).filter(|end| *end < inside.len());
+            paired.or_else(|| unescaped(inside, ')'))
+        };
+        let end = quote.and_then(|quote| unescaped(clipped(inside), quote));
+        let end = end.or_else(bare);
+        let Some(end) = end else {
+            continue;
+        };
+        picked.url(&plain_style(&inside[..end]));
+        rest = &inside[end..];
     }
     rest = text;
     while let Some(at) = find_ignoring_case(rest, "@import") {
@@ -169,6 +249,42 @@ fn styles(text: &str, picked: &mut Picked) {
         strings(&rest[..end], picked);
         rest = &rest[end..];
     }
+}
+
+/// 前面没有反斜杠的那个记号在哪。
+fn unescaped(text: &str, mark: char) -> Option<usize> {
+    let mut escaped = false;
+    text.char_indices().find_map(|(at, letter)| {
+        let hit = letter == mark && !escaped;
+        escaped = letter == '\\' && !escaped;
+        hit.then_some(at)
+    })
+}
+
+/// 样式里的转义：`\(` 是括号，`\6d77 ` 是一个字的编号，后面的空格一起算。
+fn plain_style(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let digits = rest
+            .bytes()
+            .take(6)
+            .take_while(u8::is_ascii_hexdigit)
+            .count();
+        let code = u32::from_str_radix(&rest[..digits], 16).ok();
+        if let Some(letter) = code.and_then(char::from_u32) {
+            out.push(letter);
+            rest = &rest[digits..];
+            rest = rest.strip_prefix(' ').unwrap_or(rest);
+        } else if let Some(letter) = rest.chars().next() {
+            out.push(letter);
+            rest = &rest[letter.len_utf8()..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// 引号里的都算，转义的引号不收尾；一行里没收尾的不算。
@@ -193,14 +309,16 @@ fn strings(text: &str, picked: &mut Picked) {
 }
 
 /// Markdown：`](…)`、`[名字]: …`、`[[…]]`，和夹在里面的网页标签。
-pub(super) fn markdown(text: &str) -> Vec<Written> {
+pub(super) fn markdown(text: &str) -> Vec<Reference> {
     let mut picked = Picked::default();
     tags(text, &mut picked);
     let mut rest = text;
     while let Some(at) = rest.find("](") {
         rest = &rest[at + 2..];
-        let end = closing(rest);
-        destination(&rest[..end], &mut picked);
+        // 一个地址里不会再有一个 `](`，没配对的到那里为止。
+        let line = clipped(rest).split('\n').next().unwrap_or_default();
+        let line = line.split("](").next().unwrap_or_default();
+        destination(&line[..closing(line)], &mut picked);
     }
     for line in text.lines() {
         let line = line.trim_start().trim_start_matches(['>', ' ']);
@@ -216,16 +334,17 @@ pub(super) fn markdown(text: &str) -> Vec<Written> {
         rest = &rest[at + 2..];
         let end = rest.find(['\n', ']']).unwrap_or(rest.len());
         let target = rest[..end].split(['|', '#']).next().unwrap_or_default();
-        let target = target.trim();
+        // 表格里的竖线前面要写一个反斜杠。
+        let target = target.trim().trim_end_matches('\\');
         if !target.is_empty() && target.len() <= LONGEST {
-            picked.0.push(Written::Note(target.to_string()));
+            picked.add([Written::Note(target.to_string())]);
         }
         rest = &rest[end..];
     }
     picked.done()
 }
 
-/// `](` 后面到配对的 `)`，里面的括号成对地跳过；一行里没有配对的到行尾。
+/// 从 `(` 后面到配对的 `)`，里面的括号成对地跳过；没有配对的到最后。
 fn closing(text: &str) -> usize {
     let mut depth = 0;
     let mut escaped = false;
@@ -233,7 +352,6 @@ fn closing(text: &str) -> usize {
         match letter {
             _ if escaped => escaped = false,
             '\\' => escaped = true,
-            '\n' => return at,
             '(' => depth += 1,
             ')' if depth == 0 => return at,
             ')' => depth -= 1,
@@ -243,8 +361,11 @@ fn closing(text: &str) -> usize {
     text.len()
 }
 
-/// `路径 "标题"` 或 `<路径>`。没有尖括号又带空格的不合规矩，但常见，整段也算一个。
+/// `路径 "标题"` 或 `<路径>`。没有尖括号又带空格的不合规矩，但常见，整段也算一种读法。
 fn destination(text: &str, picked: &mut Picked) {
+    if text.len() > LONGEST {
+        return;
+    }
     let text = text.trim();
     let mut plain = String::with_capacity(text.len());
     let mut letters = text.chars().peekable();
@@ -261,13 +382,19 @@ fn destination(text: &str, picked: &mut Picked) {
         picked.url(inside.split('>').next().unwrap_or_default());
         return;
     }
-    picked.url(text.split_whitespace().next().unwrap_or_default());
+    let first = text.split_whitespace().next().unwrap_or_default();
     let titled = text.find(" \"").or_else(|| text.find(" '"));
-    picked.url(&text[..titled.unwrap_or(text.len())]);
+    let whole = &text[..titled.unwrap_or(text.len())];
+    // 第一段就指着外面的，后面的不是路径。
+    if whole.trim() == first || first.contains("://") {
+        picked.url(first);
+    } else {
+        picked.urls(&[whole, first]);
+    }
 }
 
 /// 插件说的写法。
-pub(super) fn declared(text: &str, syntax: &ReferenceSyntax) -> Result<Vec<Written>, String> {
+pub(super) fn declared(text: &str, syntax: &ReferenceSyntax) -> Result<Vec<Reference>, String> {
     match syntax {
         ReferenceSyntax::JsonPointers(pointers) => {
             let document: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
@@ -314,10 +441,10 @@ fn values(value: &Value, steps: &[&str], found: &mut impl FnMut(&str)) {
 
 /// 以这几个词开头的行，后面是文件名。行末的反斜杠表示下一行接着写。
 ///
-/// 文件名里可以有空格，前面又可以有 `-s 1 1 1` 这样的选项，几个选项各带几个数归格式管：有选项时从每个词起到行尾都算一个，
-/// 没有时整段算一个，每个词也各算一个（一行可以写几个文件）。
-fn lines(text: &str, words: &[String]) -> Vec<Written> {
-    let mut picked = Vec::new();
+/// 文件名里可以有空格，前面又可以有 `-s 1 1 1` 这样的选项，几个选项各带几个数归格式管：有选项时从每个词起到行尾都算一种读法，
+/// 没有时整段算一种，每个词也各算一种（一行可以写几个文件）。
+fn lines(text: &str, words: &[String]) -> Vec<Reference> {
+    let mut picked = Picked::default();
     let mut joined = String::new();
     for line in text.lines() {
         if let Some(start) = line.strip_suffix('\\') {
@@ -331,33 +458,26 @@ fn lines(text: &str, words: &[String]) -> Vec<Written> {
         let Some((word, rest)) = line.split_once(char::is_whitespace) else {
             continue;
         };
-        if !words.iter().any(|known| known.eq_ignore_ascii_case(word)) {
-            continue;
-        }
         let rest = rest.trim();
-        let mut add = |text: &str| {
-            let text = text.trim_matches('"');
-            if !text.is_empty() && text.len() <= LONGEST {
-                picked.push(Written::File(text.to_string()));
-            }
-        };
-        if rest.len() > LONGEST {
+        if rest.len() > LONGEST || !words.iter().any(|known| known.eq_ignore_ascii_case(word)) {
             continue;
         }
-        add(rest);
+        let mut readings = vec![rest];
         let mut from = 0;
-        for part in rest.split_whitespace() {
+        for part in rest.split_whitespace().take(MOST_WORDS) {
             let at = rest[from..].find(part).map_or(from, |at| at + from);
             from = at + part.len();
-            match rest.starts_with('-') {
-                true => add(&rest[at..]),
-                false => add(part),
-            }
+            readings.push(if rest.starts_with('-') {
+                &rest[at..]
+            } else {
+                part
+            });
         }
+        readings.dedup();
+        let readings = readings.into_iter().map(|text| text.trim_matches('"'));
+        picked.add(readings.map(|text| Written::File(text.to_string())));
     }
-    picked.sort_unstable();
-    picked.dedup();
-    picked
+    picked.done()
 }
 
 fn after<'a>(text: &'a str, mark: &str) -> &'a str {

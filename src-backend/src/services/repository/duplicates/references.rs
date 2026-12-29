@@ -3,22 +3,35 @@
 //! 怎么读归格式管：网页、样式表和 Markdown 宿主自己画，自己读；别的格式由插件清单的 `contributes.nearbyFiles`
 //! 说（[`NearbyFiles`]）。读不出的（二进制、写坏了、太大、不是 UTF-8）交回空，由 `part_of` 看放在一起的有谁。
 //!
+//! 文件在后台读（[`Working`]），列表最多等一会儿，没读完的先按读不出算，读完的下次用得上；有操作要独占这个库时马上停。
 //! 读过的按素材和它的内容记着，内容没变就不再读；记多了把这一次没用到的丢掉。
 
 mod extract;
 
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::sync::{LazyLock, PoisonError};
+use std::time::Instant;
 
-use self::extract::Written;
+use unicode_normalization::{is_nfc, UnicodeNormalization};
+
+pub(super) use self::extract::{Reference, Written};
 use super::analysis::CONTENT_KEY;
 use super::*;
+use crate::services::repository::background::{self, Working};
 use crate::services::repository::plugin::{NearbyFiles, ReferenceSyntax};
+use crate::services::repository::whole_folder::ancestors;
 
 /// 一个文件最多读这么大，更大的（几百兆的 OBJ、把贴图塞在里面的 glTF）按读不出算。
 const MOST_BYTES: u64 = 8 << 20;
 /// 记着的超过这么多个就清一次。
 const KEPT: usize = 100_000;
+/// 一时打不开的，隔这么久再试。
+const AGAIN: Duration = Duration::from_secs(60);
+/// 这种活的名字，一个库同时只有一个线程在读。
+const JOB: &str = "references";
+/// 等后台读时隔多久看一眼。
+const LOOK: Duration = Duration::from_millis(5);
 
 /// 一个格式的引用怎么读。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -72,6 +85,7 @@ impl Readings {
 }
 
 /// 要读的一个文件。
+#[derive(Clone)]
 pub(super) struct Reader {
     pub(super) asset_id: String,
     pub(super) path: String,
@@ -81,51 +95,127 @@ pub(super) struct Reader {
 /// 哪份素材、什么内容、怎么读的。
 type Mark = (PathBuf, String, String, Reading);
 /// 读出来的；读不出的是空的。
-type Found = Option<Arc<Vec<Written>>>;
+type Found = Option<Arc<Vec<Reference>>>;
 
-static READ: LazyLock<Mutex<HashMap<Mark, Found>>> = LazyLock::new(Mutex::default);
+/// 记着的一个。
+#[derive(Clone)]
+struct Kept {
+    found: Found,
+    /// 一时打不开的，到这时候再试。
+    until: Option<Instant>,
+}
 
-/// 把这些文件都读一遍，次序和 `readers` 的一样。
+static READ: LazyLock<Mutex<HashMap<Mark, Kept>>> = LazyLock::new(Mutex::default);
+
+fn kept() -> std::sync::MutexGuard<'static, HashMap<Mark, Kept>> {
+    READ.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 一批文件读到的，次序和要的一样。
+pub(super) struct AllRead {
+    pub(super) found: Vec<Found>,
+    /// 都读过了。没有时还在后台读，过一会儿再问就更全。
+    pub(super) complete: bool,
+}
+
+/// 把这些文件都读一遍，最多等 `wait`。`readers` 里排在前面的先读。
 pub(super) fn read_all(
     repo: &RepositoryRecord,
     connection: &Connection,
     readers: &[Reader],
-) -> Result<Vec<Found>, rusqlite::Error> {
+    wait: Duration,
+) -> Result<AllRead, rusqlite::Error> {
     let files = files(repo, connection, readers)?;
     let root = PathBuf::from(&repo.summary.path);
-    let mark = |reader: &Reader| {
-        let content = files.get(&reader.asset_id).map(|(content, _)| content);
-        let content = content.cloned().unwrap_or_default();
-        let asset_id = reader.asset_id.clone();
-        (root.clone(), asset_id, content, reader.reading.clone())
-    };
-    let marks: Vec<_> = readers.iter().map(mark).collect();
-    let known = |mark: &Mark| kept().get(mark).cloned();
-    let mut found = Vec::with_capacity(readers.len());
-    for (reader, mark) in readers.iter().zip(&marks) {
-        // 读文件时不占着锁。
-        let read = known(mark).unwrap_or_else(|| {
-            let file = files.get(&reader.asset_id);
-            let read = file.map(|(_, file)| read(file, reader));
-            let read = read.unwrap_or(Ok(None));
-            // 一时打不开的不记，下次再读。
-            let Ok(read) = read else { return None };
-            let read = read.map(Arc::new);
-            kept().insert(mark.clone(), read.clone());
-            read
-        });
-        found.push(read);
+    let marks: Vec<Mark> = readers
+        .iter()
+        .map(|reader| {
+            let content = files.get(&reader.asset_id).map(|(content, _)| content);
+            let content = content.cloned().unwrap_or_default();
+            let asset_id = reader.asset_id.clone();
+            (root.clone(), asset_id, content, reader.reading.clone())
+        })
+        .collect();
+    let deadline = Instant::now() + wait;
+    let mut complete = false;
+    let mut started = false;
+    loop {
+        let now = Instant::now();
+        let left: Vec<_> = {
+            let kept = kept();
+            let known = |mark: &Mark| {
+                let known = kept.get(mark);
+                known.is_some_and(|known| known.until.is_none_or(|until| now < until))
+            };
+            let left = marks.iter().enumerate();
+            left.filter(|(_, mark)| !known(mark))
+                .map(|(at, _)| at)
+                .collect()
+        };
+        if left.is_empty() {
+            complete = true;
+            break;
+        }
+        if now >= deadline && started {
+            break;
+        }
+        let Some(database) = connection.path().filter(|path| !path.is_empty()) else {
+            break;
+        };
+        let database = Path::new(database);
+        if let Some(working) = Working::claim(database, JOB) {
+            started = true;
+            let jobs: Vec<_> = left
+                .into_iter()
+                .map(|at| {
+                    let file = files
+                        .get(&readers[at].asset_id)
+                        .map(|(_, file)| file.clone());
+                    (marks[at].clone(), readers[at].clone(), file)
+                })
+                .collect();
+            working.spawn(move |working| read_in_background(working, jobs));
+        } else if background::is_running(database, JOB) {
+            started = true;
+        } else {
+            // 有操作要独占这个库，不占着文件。
+            break;
+        }
+        while background::is_running(database, JOB) && Instant::now() < deadline {
+            thread::sleep(LOOK);
+        }
     }
     let mut kept = kept();
+    let found = marks
+        .iter()
+        .map(|mark| kept.get(mark).and_then(|known| known.found.clone()))
+        .collect();
     if kept.len() > KEPT {
         let used: HashSet<_> = marks.into_iter().collect();
         kept.retain(|mark, _| used.contains(mark));
     }
-    Ok(found)
+    Ok(AllRead { found, complete })
 }
 
-fn kept() -> std::sync::MutexGuard<'static, HashMap<Mark, Found>> {
-    READ.lock().unwrap_or_else(PoisonError::into_inner)
+/// 一个一个读，读一个记一个，叫停就停。
+fn read_in_background(working: &Working, jobs: Vec<(Mark, Reader, Option<PathBuf>)>) {
+    for (mark, reader, file) in jobs {
+        if working.stopped() {
+            return;
+        }
+        let read = file.map_or(Ok(None), |file| read(&file, &reader));
+        let known = match read {
+            Ok(found) => Kept {
+                found: found.map(Arc::new),
+                until: None,
+            },
+            Err(_) => Kept {
+                found: None,
+                until: Some(Instant::now() + AGAIN),
+            },
+        };
+        kept().insert(mark, known);
+    }
 }
 
 /// 每份现在是什么内容、文件在哪。
@@ -153,7 +243,7 @@ fn files(
 }
 
 /// 读一个文件里的引用，读不出的是空的。打不开的报错。
-fn read(file: &Path, reader: &Reader) -> Result<Option<Vec<Written>>, String> {
+fn read(file: &Path, reader: &Reader) -> Result<Option<Vec<Reference>>, String> {
     if reader.reading == Reading::Guess {
         return Ok(None);
     }
@@ -198,54 +288,103 @@ fn text(bytes: &[u8]) -> Result<&str, String> {
     std::str::from_utf8(bytes).map_err(|error| error.to_string())
 }
 
-/// 比路径用的写法：不分大小写。区分大小写的系统上最多多问用户一句。
+/// 比路径用的写法：不分大小写，同一个字的两种编码当成一样。区分大小写的系统上最多多问用户一句。
 pub(super) fn path_key(path: &str) -> String {
-    path.to_lowercase()
+    match is_nfc(path) {
+        true => path.to_lowercase(),
+        false => path.nfc().collect::<String>().to_lowercase(),
+    }
 }
 
-/// 写在 `folder` 里的一个文件里的引用，指着资源库里哪几个路径（[`path_key`] 的写法）。绕出资源库的、网址都不算。
-pub(super) fn targets(folder: &str, written: &Written) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut add = |folder: &str, text: &str| found.extend(resolve(folder, text));
-    match written {
-        Written::Url(text) => {
-            let text = outside(text).unwrap_or(text);
-            let path = text.split(['#', '?']).next().unwrap_or_default();
-            add(folder, &gather::percent_decode(path));
-            // 有的工具照原样写，文件名里本来就有这些字。
-            add(folder, text);
-        }
-        Written::File(text) => add(folder, outside(text).unwrap_or(text)),
-        // 笔记软件里的 `[[…]]` 从库的最外层写起，也有从这里写起的。
-        Written::Note(text) => {
-            add(folder, text);
-            add("", text);
+/// 最后一段。
+fn last(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
+/// 一种写法指着资源库里哪几个（`exists` 说在不在，都是 [`path_key`] 的写法）。
+///
+/// 不止一个时说不准是哪个；一个都没有的可能是作者电脑上的完整路径，或者文件挪过地方。
+pub(super) fn targets(folder: &str, written: &Written, exists: &Library) -> BTreeSet<String> {
+    let folder = &path_key(folder);
+    let mut found = BTreeSet::new();
+    let mut add = |path: Option<String>| found.extend(path.filter(|path| exists.has(path)));
+    for text in written.spellings() {
+        let text = path_key(&text).replace('\\', "/");
+        let upwards = || {
+            ancestors(folder)
+                .chain([""])
+                .filter(move |above| above != folder)
+        };
+        let upwards = || std::iter::once(folder.as_str()).chain(upwards());
+        match written {
+            _ if is_full(&text) => {}
+            // 从网站、资料库的最外层写起，不知道最外层是哪个文件夹，逐层往上试。
+            _ if text.starts_with('/') => {
+                upwards().for_each(|above| add(resolve(above, text.trim_start_matches('/'))));
+            }
+            Written::Note(_) if !text.starts_with('.') => {
+                upwards().for_each(|above| add(resolve(above, &text)));
+            }
+            _ => add(resolve(folder, &text)),
         }
     }
-    found.dedup();
+    // 笔记软件里只写了后面几段的，整个库里找。
+    if let (true, Written::Note(_)) = (found.is_empty(), written) {
+        for text in written.spellings() {
+            found.extend(exists.ending_with(&path_key(&text)));
+        }
+    }
     found
 }
 
-/// 写成作者电脑上的完整路径（`C:\\…`）时只剩文件名：东西其实就放在旁边。
-fn outside(text: &str) -> Option<&str> {
-    let bytes = text.as_bytes();
-    let drive = bytes.get(1) == Some(&b':') && bytes[0].is_ascii_alphabetic();
-    let name = text.rsplit(['/', '\\']).next();
-    name.filter(|_| drive)
+/// 完整路径、网络盘和带协议的：只有最后的名字有用。
+fn is_full(text: &str) -> bool {
+    let drive = text.as_bytes().get(1) == Some(&b':');
+    drive || text.starts_with("//") || text.starts_with("file:")
 }
 
-/// 接到 `folder` 后面，`.` 和 `..` 化掉。
-fn resolve(folder: &str, text: &str) -> Option<String> {
-    let text = text.trim().replace('\\', "/");
-    let scheme = text
-        .split('/')
-        .next()
-        .is_some_and(|head| head.contains(':'));
-    if text.is_empty() || text.starts_with('/') || scheme {
-        return None;
+/// 资源库里有哪些文件。只留名字和重复的那几份一样的，别的用不上。
+#[derive(Default)]
+pub(super) struct Library {
+    /// 名字到路径，都是 [`path_key`] 的写法。
+    named: HashMap<String, Vec<String>>,
+}
+
+impl Library {
+    /// `names` 是重复的那几份叫什么。
+    pub(super) fn of<'a>(names: &HashSet<String>, paths: impl Iterator<Item = &'a str>) -> Self {
+        let mut named = HashMap::<_, Vec<_>>::new();
+        for path in paths {
+            let name = path_key(last(path));
+            if names.contains(&name) {
+                named.entry(name).or_default().push(path_key(path));
+            }
+        }
+        Self { named }
     }
+
+    pub(super) fn called(&self, name: &str) -> &[String] {
+        self.named.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    fn has(&self, path: &str) -> bool {
+        self.called(last(path)).iter().any(|known| known == path)
+    }
+
+    fn ending_with<'a>(&'a self, text: &'a str) -> impl Iterator<Item = String> + 'a {
+        let known = self.called(last(text)).iter();
+        let known = known.filter(move |path| {
+            let front = path.strip_suffix(text);
+            front.is_some_and(|front| front.is_empty() || front.ends_with('/'))
+        });
+        known.cloned()
+    }
+}
+
+/// 接到 `folder` 后面，`.` 和 `..` 化掉。绕出资源库的没有。
+fn resolve(folder: &str, text: &str) -> Option<String> {
     let mut parts: Vec<_> = folder.split('/').filter(|part| !part.is_empty()).collect();
-    for part in text.split('/') {
+    for part in text.trim().split('/') {
         match part {
             "" | "." => {}
             ".." => {
@@ -254,7 +393,7 @@ fn resolve(folder: &str, text: &str) -> Option<String> {
             part => parts.push(part),
         }
     }
-    Some(path_key(&parts.join("/")))
+    Some(parts.join("/")).filter(|path| !path.is_empty())
 }
 
 #[cfg(test)]

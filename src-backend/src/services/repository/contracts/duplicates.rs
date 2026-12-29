@@ -107,6 +107,8 @@ pub struct SameFiles {
     pub similar_count: Option<usize>,
     /// 还有几张图没看过，`similar_count` 里没有它们。
     pub similar_pending: usize,
+    /// 引用还没读完，有的 `part_of` 还说不出来，过一会儿再问。
+    pub reading: bool,
     /// 文件归来源自己管时，来源的名字：能看、能说都留着，不能并。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed_by: Option<String>,
@@ -139,7 +141,7 @@ pub struct SimilarRequest {
     pub closeness: Closeness,
 }
 
-/// 看着像的一组，最大的排第一，其余的都和它够像；和第一张定过、合过的排在最后。
+/// 看着像的一组，最大的排第一，其余的都和它够像。定过、合过的两张不会同时在里面。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SimilarGroup {
@@ -171,6 +173,8 @@ pub struct SimilarPictures {
     pub pending: usize,
     /// 一共有几张能比的图。
     pub total: usize,
+    /// 引用还没读完，有的 `part_of` 还说不出来，过一会儿再问。
+    pub reading: bool,
     /// 文件归来源自己管时，来源的名字：能看、能说都留着，不能并。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed_by: Option<String>,
@@ -191,7 +195,7 @@ pub struct KeepAllRequest {
 #[serde(rename_all = "camelCase")]
 pub struct CombineRequest {
     pub repo_id: String,
-    /// 新的一组叫什么。里面有几件已经在同一组里时并进那一组，名字不变。
+    /// 新的一组叫什么。里面有几件已经在同一组里时并进那一组，名字不变；分在几组里时不做。
     pub title: String,
     /// 同 [`KeepAllRequest::seen`]。
     pub seen: BTreeMap<String, String>,

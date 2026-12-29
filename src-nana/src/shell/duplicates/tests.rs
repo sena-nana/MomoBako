@@ -489,6 +489,39 @@ fn what_was_not_drawn_is_asked_next() {
     assert_eq!((ids.len(), &*ids[0], &*ids[1]), (40, "crowd-0", "crowd-24"));
 }
 
+/// 定过的那几张马上从画面上拿掉，不等重读：接着点下去带不到它们。
+#[test]
+fn settled_pictures_leave_the_screen_at_once() {
+    let mut model = near_page(crowd(30));
+    let drawn = drawn_now(&model);
+    send(&mut model, DuplicateMessage::Apart(drawn));
+    let Some(DuplicateEffect::Keep(request)) = model.duplicates.take_effects().pop() else {
+        panic!("记下来");
+    };
+    let result = Ok(None);
+    send(&mut model, DuplicateMessage::Kept { request, result });
+    let left = [0].into_iter().chain(24..30);
+    let left: Vec<_> = left.map(|at| format!("crowd-{at}")).collect();
+    assert_eq!(compared_ids(&model), left);
+    keep(&mut model, "crowd-0");
+    let (request, _) = merge(&mut model).expect("交出合并");
+    assert_eq!(request.groups[0].drop, left[1..]);
+}
+
+/// 引用还没读完时不知道会不会拆散别的：不能全部并好，隔一会儿再问；单并一组照样能用。
+#[test]
+fn nothing_is_merged_together_while_references_are_read() {
+    let mut files = board(0);
+    files.reading = true;
+    let mut model = same_page(files);
+    assert!(due_in(&model).is_some());
+    model.files.take_effects();
+    send(&mut model, DuplicateMessage::MergeAll);
+    assert!(merge(&mut model).is_none());
+    send(&mut model, DuplicateMessage::MergeOne("face".into()));
+    assert!(merge(&mut model).is_some());
+}
+
 /// 「都留着」记好以后能当场撤，撤的是那一条；换页或做别的就收起来。
 #[test]
 fn keeping_all_can_be_taken_back() {

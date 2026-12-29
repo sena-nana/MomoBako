@@ -313,11 +313,16 @@ fn same_words(signals: DuplicateSignals) -> AnyView {
         let list = signals.same.with(Clone::clone);
         list.is_some_and(|list| list.0.files.managed_by.is_some())
     };
+    let reading = move || {
+        let list = signals.same.with(Clone::clone);
+        list.is_some_and(|list| list.0.files.reading)
+    };
     let mergeable = move || {
         let any = together.with(|together| together.groups > 0);
-        (here() && !managed() && any).then(|| !signals.busy())
+        (here() && !managed() && any).then(|| !signals.busy() && !reading())
     };
     let apart = move || match here() && !managed() {
+        true if reading() => words::READING.into(),
         true => together.with(words::apart_groups),
         false => String::new(),
     };

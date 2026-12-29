@@ -19,6 +19,8 @@ use super::*;
 
 mod analysis;
 mod combine;
+#[cfg(test)]
+mod coverage_tests;
 mod dismissed;
 mod fingerprint;
 #[cfg(test)]

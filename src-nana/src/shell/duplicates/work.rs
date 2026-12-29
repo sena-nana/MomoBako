@@ -58,6 +58,10 @@ pub(super) fn merge_same(model: &mut ShellViewModel, only: Option<&str>) {
     if managed(list.files.managed_by.as_ref()) {
         return;
     }
+    if only.is_none() && list.files.reading {
+        eprintln!("Nana 还在看有没有别的文件用着重复的，先不全部并好");
+        return;
+    }
     let chosen = model.duplicates.chosen.clone();
     let mut paths = Vec::new();
     let mut groups = Vec::new();
