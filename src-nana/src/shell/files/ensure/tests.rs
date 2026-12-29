@@ -513,6 +513,29 @@ fn a_page_opened_from_the_trash_still_gets_its_thumbnails() {
     assert_eq!(ensures(&mut model), ["重/一.png"]);
 }
 
+/// 离开重复的那一页，它要过又没轮到的不再排，回来看文件的先做文件的。
+#[test]
+fn leaving_the_page_forgets_what_it_wanted() {
+    let mut model = browsing(vec![
+        entry("甲.png", "file", None),
+        entry("乙.png", "file", None),
+    ]);
+    assert_eq!(ensures(&mut model), ["甲.png"]);
+    model.reduce(ShellMessage::SetWorkspacePanel(WorkspacePanel::Duplicates));
+    let wanted = ["重/一.png", "重/二.png"].map(|path| BarePicture {
+        asset_id: path.into(),
+        path: path.into(),
+        extension: "png".into(),
+    });
+    let wanted = DuplicateMessage::WantThumbnails(wanted.into());
+    model.reduce(duplicate_message(wanted));
+    model.reduce(ShellMessage::SetWorkspacePanel(WorkspacePanel::Files));
+    model.reduce(ensured("甲.png", Some("好了.jpg")));
+    assert_eq!(ensures(&mut model), ["乙.png"]);
+    model.reduce(ensured("乙.png", Some("好了.jpg")));
+    assert_eq!(ensures(&mut model), [""; 0]);
+}
+
 /// 回收站里即使有封面地址也不预取。
 #[test]
 fn source_cover_is_not_prefetched_in_the_trash() {
