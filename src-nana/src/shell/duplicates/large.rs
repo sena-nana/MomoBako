@@ -26,11 +26,10 @@ pub(super) fn follow(model: &mut ShellViewModel) {
     let shown = open(model) && model.duplicates.page == Page::Near;
     let state = &mut model.duplicates;
     let members = state.comparing().filter(|_| shown);
-    let members = members.map(|group| group.members.as_slice());
+    let members = members.map(super::drawn::drawn);
     let members = members.unwrap_or_default();
     let wanted = members
         .iter()
-        .take(super::view::SHOWN)
         .map(|member| (member.content_key.clone(), member.path.clone()))
         .collect::<Vec<_>>();
     let stale = |key: &String| !wanted.iter().any(|(wanted, _)| wanted == key);

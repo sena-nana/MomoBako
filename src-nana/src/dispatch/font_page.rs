@@ -3,7 +3,6 @@
 use crate::MomoBakoApplication;
 use crate::backend::services::repository::FileReadRequest;
 use crate::dispatch::task_guard::{TaskHost, spawn_service};
-use crate::shell::ShellMessage;
 use crate::shell::font_page::{FontEffect, FontMessage, LoadedFont, font_message, ways_path};
 
 /// 执行归约留下的请求。

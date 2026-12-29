@@ -5,7 +5,6 @@ use crate::MomoBakoApplication;
 use crate::backend::app::RepositoryCollections;
 use crate::backend::services::mutsuki_runner::OrderChanged;
 use crate::backend::services::repository::OrderChange;
-use crate::shell::ShellMessage;
 use crate::shell::collections::members::MembersMessage;
 use crate::shell::collections::{
     CollectionEffect, CollectionMessage, Done, Shelf, collection_message,

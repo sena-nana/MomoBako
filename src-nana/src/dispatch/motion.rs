@@ -7,7 +7,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use crate::MomoBakoApplication;
 use crate::backend::services::repository::FileReadRequest;
 use crate::dispatch::task_guard::TaskHost;
-use crate::shell::ShellMessage;
 use crate::shell::motion::session::{GATE, run};
 use crate::shell::motion::{MotionMessage, Open, motion_message};
 

@@ -58,9 +58,11 @@ impl RepositoryState {
         }
         let kinds = AssetKinds::load(self);
         if !same.groups.is_empty() {
-            let sets = Sets::load(self, &repo, &connection, &kinds).map_err(db_error)?;
+            let copies = same.groups.iter().flat_map(|group| &group.copies);
+            let paths: Vec<_> = copies.map(|copy| copy.picture.path.as_str()).collect();
+            let sets = Sets::load(self, &repo, &connection, &kinds, &paths).map_err(db_error)?;
             for (group, files) in same.groups.iter_mut().zip(freed) {
-                sets.mark(&mut group.copies);
+                sets.mark(group.copies.iter_mut().map(|copy| &mut copy.picture));
                 // 会拆散别的东西的由用户逐组定，不算在全部并好里。
                 if group.torn_from(&group.kept).is_none() {
                     same.freeable += group.size_bytes * files;
@@ -176,7 +178,12 @@ fn arrange_copies(key: String, copies: Vec<Described>, root: &Path) -> Option<(S
         })
         .collect();
     copies.sort_by_cached_key(|(picture, added, ..)| collected_order(added, &picture.path));
-    let kept = &copies.first().filter(|_| copies.len() > 1)?.0;
+    let (kept, added, ..) = copies.first().filter(|_| copies.len() > 1)?;
+    let moment = |added: &str| OffsetDateTime::parse(added, &Rfc3339).ok();
+    let mut others = copies[1..].iter().map(|(_, other, ..)| moment(other));
+    let first = moment(added);
+    let kept_is_earliest =
+        first.is_some() && others.all(|other| other.is_some_and(|other| first < Some(other)));
     let (kept, size_bytes) = (kept.asset_id.clone(), kept.size_bytes);
     let mut numbers = HashMap::new();
     let mut files = 0;
@@ -195,7 +202,6 @@ fn arrange_copies(key: String, copies: Vec<Described>, root: &Path) -> Option<(S
                 added_at: Some(added),
                 rating,
                 collections: Vec::new(),
-                part_of: None,
             }
         })
         .collect();
@@ -203,6 +209,7 @@ fn arrange_copies(key: String, copies: Vec<Described>, root: &Path) -> Option<(S
         key,
         size_bytes,
         kept,
+        kept_is_earliest,
         copies,
     };
     Some((group, files))

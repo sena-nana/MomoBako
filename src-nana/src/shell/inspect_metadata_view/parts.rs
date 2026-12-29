@@ -9,21 +9,17 @@ use std::sync::Arc;
 
 use nana_ui::icons_tabler::{CHEVRON_DOWN, CHEVRON_RIGHT};
 use nana_ui::runtime::view::fields;
-use nana_ui::runtime::view::{
-    AnyView, FieldWrite, IntoView, Signal, computed, css, dynamic, each, untrack, widget,
-};
+use nana_ui::runtime::view::{AnyView, IntoView, Signal, computed, css, each, untrack, widget};
 use nana_ui::runtime::{
     Activate, AlignSpec, Chip, ChipDismissed, IconGlyph, JustifySpec, LengthSpec, ListItem,
-    NodeStyle, Popover, PopoverAlignment, PopoverToggled, SemanticColorRole, Stack, TextChanged,
-    TextInput, TextSubmitted,
+    NodeStyle, SemanticColorRole, Stack,
 };
 use nana_ui_core::{ControlSize, Icon, RadiusTier, SpacingRole, SpacingStep, TextWeight};
 
 use super::super::ShellMessage;
 use super::super::field_bind::GlyphIcon;
 use super::super::files::FilesMessage;
-use super::super::files_view::bind::DraftField;
-use super::super::files_view::style::{self, ButtonLook, Height, Inset};
+use super::super::files_view::style::{self, ButtonLook, Height};
 use super::super::inspect::InspectMessage;
 use super::super::inspect::history::RevisionRow;
 use super::super::tags::old_name_view;

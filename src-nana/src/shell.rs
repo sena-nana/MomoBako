@@ -110,7 +110,7 @@ pub(crate) mod waveform;
 pub(crate) mod work_page;
 mod workspace;
 pub(crate) mod workspace_refresh;
-pub(crate) use commands::{Command, KeyCombo, global_keys_wanted, note_global_keys, run_command};
+pub(crate) use commands::{Command, KeyCombo, global_keys_wanted, note_global_keys};
 pub use conditions::editor::EditorMessage;
 pub(crate) use files::ProtocolFolderTree;
 pub(crate) use files::local_time::clock;

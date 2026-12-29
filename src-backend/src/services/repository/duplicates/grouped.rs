@@ -137,8 +137,9 @@ pub(super) fn groups(
     if let Some(mut known) = known.clone().filter(Grouped::is_recent) {
         let (pending, total) = analysis::count(connection, repo).map_err(db_error)?;
         if pending > 0 {
-            let still = |group: &&Members| !is_settled(group, &combined, &dismissed);
-            known.groups = Arc::new(known.groups.iter().filter(still).cloned().collect());
+            let still = known.groups.iter().cloned();
+            let still = still.filter_map(|group| to_ask(group, &combined, &dismissed));
+            known.groups = Arc::new(still.collect());
             (known.pending, known.total) = (pending, total);
             return Ok(known);
         }
@@ -243,25 +244,29 @@ fn group_up(
         .unzip();
     let members =
         |group: &[usize]| -> Members { group.iter().map(|at| names[*at].clone()).collect() };
-    let settled = |group: &[usize]| is_settled(&members(group), combined, dismissed);
+    let settled = |group: &[usize]| to_ask(members(group), combined, dismissed).is_none();
     let found = group_similar(&prints, closeness, settled, || false).unwrap_or_default();
-    found.iter().map(|group| members(group)).collect()
+    found
+        .iter()
+        .filter_map(|group| to_ask(members(group), combined, dismissed))
+        .collect()
 }
 
-/// 用户已经合成了一组，或者每一对都定过，不用再问。
-fn is_settled(
-    group: &[(String, String)],
+/// 还要问用户的一组。每张和第一张都合在一起、或者定过「不是一回事」的不用再问。
+///
+/// 一组太大时画面一次只画一部分，用户也只定了那一部分：定过的排到后面，下次先看没看过的。
+fn to_ask(
+    group: Members,
     combined: &BTreeMap<String, String>,
     dismissed: &Dismissed,
-) -> bool {
-    let together = combined.get(&group[0].0);
-    let together = together.filter(|id| {
-        let mut others = group.iter();
-        others.all(|(member, _)| combined.get(member) == Some(*id))
-    });
-    let named: Vec<_> = group
-        .iter()
-        .map(|(id, content)| (id.as_str(), content.as_str()))
-        .collect();
-    together.is_some() || dismissed.settles(&named)
+) -> Option<Members> {
+    let mut members = group.into_iter();
+    let head = members.next()?;
+    let together = combined.get(&head.0);
+    let settled = |(id, content): &(String, String)| {
+        (together.is_some() && combined.get(id) == together)
+            || dismissed.settles_pair((&head.0, &head.1), (id, content))
+    };
+    let (done, open): (Members, Members) = members.partition(settled);
+    (!open.is_empty()).then(|| [vec![head], open, done].concat())
 }

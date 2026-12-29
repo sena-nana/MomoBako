@@ -138,6 +138,11 @@ impl Dismissed {
         })
     }
 
+    /// 这一对（编号和内容）是不是定过，而且内容都没变。
+    pub(super) fn settles_pair(&self, one: (&str, &str), two: (&str, &str)) -> bool {
+        self.settles(&[one, two])
+    }
+
     /// 定过的变了这个就变。
     pub(super) fn mark(&self, hasher: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
@@ -152,12 +157,11 @@ impl Dismissed {
 }
 
 impl RepositoryState {
-    /// 这几件都留着，以后不再列在一起。交回登记的编号，早就定过的没有。
+    /// 用户看到的这几件都留着，以后不再列在一起。交回登记的编号，早就定过的没有。
     pub fn keep_all_duplicates(&self, request: KeepAllRequest) -> Result<Option<String>, String> {
         self.ensure_initialized()?;
-        let mut asset_ids = request.asset_ids;
-        asset_ids.sort_unstable();
-        asset_ids.dedup();
+        // 按编号排好了，一对里谁在前面是定的。
+        let asset_ids: Vec<_> = request.seen.keys().cloned().collect();
         if asset_ids.len() < 2 {
             return Err("至少要两件才能说都留着".to_string());
         }
@@ -173,10 +177,8 @@ impl RepositoryState {
         })?;
         operation.change_records(|tx, touched| {
             let library = touched.site().library();
-            let contents = asset_ids
-                .iter()
-                .map(|asset_id| content_of(tx, library, asset_id))
-                .collect::<Result<Vec<_>, _>>()?;
+            as_seen(tx, library, &request.seen)?;
+            let contents: Vec<_> = request.seen.values().collect();
             for (at, (asset_id, content)) in asset_ids.iter().zip(&contents).enumerate() {
                 let id = format!("{}/{asset_id}", request.kind.as_str());
                 let others = asset_ids.iter().zip(&contents).skip(at + 1);
@@ -196,6 +198,27 @@ impl RepositoryState {
         })?;
         operation.finish(None)
     }
+}
+
+/// 用户看到的这几件现在还是列出来时的样子。有一件换过、没了就报错，说得出是哪一件。
+pub(super) fn as_seen(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+    seen: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    for (asset_id, content) in seen {
+        if content_of(connection, repo_id, asset_id)? != *content {
+            let path: String = connection
+                .query_row(
+                    "SELECT path FROM assets WHERE asset_id = ?1",
+                    [asset_id],
+                    |row| row.get(0),
+                )
+                .map_err(db_error)?;
+            return Err(format!("「{path}」列出来以后又改过，这几件都没有动"));
+        }
+    }
+    Ok(())
 }
 
 /// 一件素材现在的内容，见 [`CONTENT_KEY`]。回收站里的、没有了的报错。

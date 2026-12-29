@@ -18,8 +18,11 @@ pub struct DuplicatePicture {
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thumbnail_path: Option<String>,
-    /// 列出来时的内容，合并看着像的时原样交回，好认出后来换过的。
+    /// 列出来时的内容，动它们时原样交回，好认出后来换过的。
     pub content_key: String,
+    /// 它在哪一套东西里、被哪个文件用着，移走以后那边可能缺文件。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<PartOf>,
 }
 
 /// 内容一样的几份里的一份。
@@ -36,17 +39,27 @@ pub struct SameCopy {
     pub rating: Option<f64>,
     /// 在哪几个合集里。
     pub collections: Vec<CollectionName>,
-    /// 它在哪一套东西里，移走以后那一套可能缺文件。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub part_of: Option<PartOf>,
 }
 
-/// 一套东西：当一件素材的文件夹、自动成的组，或者会用到旁边文件的那个素材。
+/// 移走一份会缺文件的那一套，或者用着它的那个素材。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PartOf {
     pub id: String,
     pub name: String,
+    pub link: PartLink,
+}
+
+/// 是怎么知道的，画面上说得多肯定跟着它。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PartLink {
+    /// 是那一套里的：当一件素材的文件夹、自动成的组。
+    Member,
+    /// 那个文件里写着用到它。
+    Uses,
+    /// 那个文件放在附近，会用到旁边的文件，读不出用没用到它。
+    Beside,
 }
 
 /// 一个合集的编号和名字。
@@ -66,6 +79,8 @@ pub struct SameGroup {
     pub size_bytes: i64,
     /// 要留的那份：最早收的，一样早的取路径最短的。
     pub kept: String,
+    /// 要留的那份确实比别的都早收。一样早、说不准什么时候收的为假。
+    pub kept_is_earliest: bool,
     /// 要留的排第一。
     pub copies: Vec<SameCopy>,
 }
@@ -77,7 +92,7 @@ impl SameGroup {
             .copies
             .iter()
             .filter(|copy| copy.picture.asset_id != keep);
-        gone.find_map(|copy| copy.part_of.as_ref())
+        gone.find_map(|copy| copy.picture.part_of.as_ref())
     }
 }
 
@@ -124,7 +139,7 @@ pub struct SimilarRequest {
     pub closeness: Closeness,
 }
 
-/// 看着像的一组，最大的排第一，其余的都和它够像。
+/// 看着像的一组，最大的排第一，其余的都和它够像；和第一张定过、合过的排在最后。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SimilarGroup {
@@ -166,8 +181,20 @@ pub struct SimilarPictures {
 #[serde(rename_all = "camelCase")]
 pub struct KeepAllRequest {
     pub repo_id: String,
-    pub asset_ids: Vec<String>,
     pub kind: DuplicateKind,
+    /// 用户看到的那几件，和列出来时各自的 `contentKey`。有一件对不上就都不记。
+    pub seen: BTreeMap<String, String>,
+}
+
+/// 看着像的合成一组。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CombineRequest {
+    pub repo_id: String,
+    /// 新的一组叫什么。里面有几件已经在同一组里时并进那一组，名字不变。
+    pub title: String,
+    /// 同 [`KeepAllRequest::seen`]。
+    pub seen: BTreeMap<String, String>,
 }
 
 /// 并成一份。

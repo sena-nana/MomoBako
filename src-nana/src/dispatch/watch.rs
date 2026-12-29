@@ -2,7 +2,6 @@
 
 use super::task_guard::{TaskHost, spawn_service};
 use crate::MomoBakoApplication;
-use crate::shell::ShellMessage;
 use crate::shell::watch::{WatchEffect, WatchMessage, watch_message};
 
 /// 取走排下的读写，逐个派发。

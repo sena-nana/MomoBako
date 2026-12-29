@@ -4,6 +4,7 @@ use super::analysis::{self, Looked};
 use super::fingerprint::Fingerprint;
 use super::grouped;
 use super::merge::managed_by;
+use super::part_of::Sets;
 use super::picture::{describe, Described};
 use super::same::{collected_order, is_reached_by_link};
 use super::*;
@@ -47,6 +48,14 @@ impl RepositoryState {
                 facts: facts(&members),
                 members: members.into_iter().map(|member| member.picture).collect(),
             });
+        }
+        if !groups.is_empty() {
+            let members = groups.iter().flat_map(|group| &group.members);
+            let paths: Vec<_> = members.map(|picture| picture.path.as_str()).collect();
+            let sets = Sets::load(self, &repo, &connection, &kinds, &paths).map_err(db_error)?;
+            for group in &mut groups {
+                sets.mark(group.members.iter_mut());
+            }
         }
         Ok(SimilarPictures {
             groups,

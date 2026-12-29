@@ -227,9 +227,42 @@ impl RepositoryState {
         };
         let paths = group.drops.iter().map(|copy| copy.path.clone());
         let moves: Vec<_> = paths.zip(group.stamps[1..].iter().cloned()).collect();
-        operation.hand_over(kept, &moves, |tx, touched| {
+        let done = operation.hand_over(kept, &moves, |tx, touched| {
             hand_over(tx, touched, &group.keep, &group.drops, &extras)
-        })
+        });
+        if done.is_err() {
+            if let Some(cover) = &extras.cover {
+                self.drop_unused_cover(operation.connection(), &repo, &group.keep, cover);
+            }
+        }
+        done
+    }
+
+    /// 这一组没并成，先复制好的封面没有人用，拿掉。库里还写着它的（退回时没退干净）留着。
+    fn drop_unused_cover(
+        &self,
+        connection: &Connection,
+        repo: &RepositoryRecord,
+        keep: &Copy,
+        cover: &str,
+    ) {
+        let used = load_entry_thumbnail_record(connection, &repo.library, &keep.path, "file")
+            .map_err(db_error)
+            .map(|record| record.is_some_and(|record| record.path == cover));
+        let removed = match used {
+            Ok(true) => return,
+            Ok(false) => fs::remove_file(cover).map_err(io_error),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = removed {
+            crate::app_log!(
+                "warn",
+                "repository.duplicates",
+                "unusedCoverLeft",
+                "一组重复的没有并成，先复制好的封面没能拿掉。",
+                serde_json::json!({ "path": keep.path, "cover": cover, "error": error })
+            );
+        }
     }
 
     /// 留下的那份没有换过封面、别的有时，把头一张复制到它名下，交回图在哪。

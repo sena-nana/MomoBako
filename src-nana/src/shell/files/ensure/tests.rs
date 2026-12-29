@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::backend::services::repository::{
     FileBrowserEntry, FileBrowserSnapshot, RepositoryStructureCacheState,
 };
+use crate::shell::duplicates::{BarePicture, DuplicateMessage, duplicate_message};
 use crate::shell::{
     EnsuredThumbnail, FilesEffect, FilesMessage, ShellMessage, ShellViewModel, WorkspacePanel,
 };
@@ -460,6 +461,56 @@ fn source_cover_without_a_url_is_not_prefetched() {
         ),
     ]);
     assert!(jobs(&mut model).is_empty());
+}
+
+/// 眼前这页要的排在列表前面，后来露出来的又排在先前的前面。
+#[test]
+fn what_is_on_screen_goes_first() {
+    let mut model = browsing(vec![
+        entry("甲.png", "file", None),
+        entry("乙.png", "file", None),
+    ]);
+    let rows = |paths: &[&str]| {
+        let rows = paths.iter().map(|path| entry(path, "file", None));
+        rows.map(|entry| crate::shell::FileRow::from_entry(&entry))
+            .collect()
+    };
+    assert_eq!(ensures(&mut model), ["甲.png"]);
+    model
+        .files
+        .want_thumbnails(rows(&["重/一.png", "重/二.png"]));
+    model.files.want_thumbnails(rows(&["重/三.png"]));
+    let mut order = Vec::new();
+    let mut last = "甲.png".to_string();
+    for _ in 0..4 {
+        model.reduce(ensured(&last, Some("好了.jpg")));
+        let next = ensures(&mut model);
+        order.extend(next.clone());
+        last = next.into_iter().next().unwrap_or_default();
+    }
+    assert_eq!(order, ["重/三.png", "重/一.png", "重/二.png", "乙.png"]);
+}
+
+/// 从回收站进到别的页，那一页要的照样排。
+#[test]
+fn a_page_opened_from_the_trash_still_gets_its_thumbnails() {
+    let mut model = browsing(Vec::new());
+    model.workspace.panel = WorkspacePanel::Trash;
+    let listed = vec![entry("扔掉的.png", "file", None)];
+    model.reduce(ShellMessage::FileBrowserLoaded(Ok(snapshot(
+        REPO, "", true, listed,
+    ))));
+    assert!(jobs(&mut model).is_empty());
+    model.reduce(ShellMessage::SetWorkspacePanel(WorkspacePanel::Duplicates));
+    let wanted = BarePicture {
+        asset_id: "一".into(),
+        path: "重/一.png".into(),
+        extension: "png".into(),
+    };
+    model.reduce(duplicate_message(DuplicateMessage::WantThumbnails(vec![
+        wanted,
+    ])));
+    assert_eq!(ensures(&mut model), ["重/一.png"]);
 }
 
 /// 回收站里即使有封面地址也不预取。

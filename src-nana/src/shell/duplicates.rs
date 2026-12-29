@@ -1,6 +1,7 @@
 //! 「重复的」：内容一样的并成一份，看着像的并排比。
 //!
 //! 状态分三块：两份列表（[`state`]）、交出去的合并和标记（[`work`]），以及并排比时的大图（[`large`]）。
+//! 看着像的只动画出来的那几张，见 [`drawn`]。
 //! 列表由后端算好，这里不重算哪些算重复。合并动文件，走 `FilesEffect::MergeDuplicates`，和移动、删除共用一把锁；
 //! 「都留着」「不是一回事」「合成一组」只写记录，走 [`DuplicateEffect`]。
 //!
@@ -8,12 +9,13 @@
 //! 前重新核对，没并成的写在那一组里，列表跟着重读。
 
 use crate::backend::services::repository::{
-    Closeness, DuplicateMergeRequest, DuplicateMergeResponse, KeepAllRequest, MetadataBatchRequest,
+    Closeness, CombineRequest, DuplicateMergeRequest, DuplicateMergeResponse, KeepAllRequest,
     SameFiles, SimilarPictures, SimilarRequest,
 };
 
 use super::{ShellMessage, ShellViewModel, WorkspacePanel, inspect_metadata_view};
 
+mod drawn;
 mod large;
 pub(crate) mod nav;
 mod near_view;
@@ -23,6 +25,7 @@ pub(crate) mod view;
 mod words;
 mod work;
 
+pub(crate) use drawn::Drawn;
 pub(crate) use large::LARGE_EDGE;
 pub(crate) use state::DuplicatesState;
 use state::{NearList, Page, SameList};
@@ -58,12 +61,14 @@ pub enum DuplicateMessage {
     KeepAll(String),
     /// 比看着像的这一组。
     Compare(String),
-    /// 正在比的这一组留这一张。
-    KeepPicture(String),
-    /// 正在比的合成一组。
-    Combine,
-    /// 正在比的不是一回事。
-    Apart,
+    /// 画出来的这几张里留这一张。
+    KeepPicture { drawn: Drawn, asset_id: String },
+    /// 画出来的这几张合成一组。
+    Combine(Drawn),
+    /// 画出来的这几张不是一回事。
+    Apart(Drawn),
+    /// 撤掉刚才的「都留着」「不是一回事」。
+    UndoKept,
     /// 这几张露出来了，还没有缩略图，去做。
     WantThumbnails(Vec<BarePicture>),
     Merged {
@@ -76,8 +81,7 @@ pub enum DuplicateMessage {
     },
     /// 合成一组写完了，成功时带着没写成的原因。
     Combined {
-        repo_id: String,
-        asset_ids: Vec<String>,
+        request: CombineRequest,
         result: Result<Vec<String>, String>,
     },
     /// 一张大图解好了，`content_key` 说是哪一份内容。
@@ -107,7 +111,7 @@ pub(crate) enum DuplicateEffect {
         generation: u64,
     },
     Keep(KeepAllRequest),
-    Combine(MetadataBatchRequest),
+    Combine(CombineRequest),
     Large {
         repo_id: String,
         path: String,
@@ -165,7 +169,8 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: DuplicateMessage) {
             result,
         } => {
             let result = result.map(SameList::new);
-            model.duplicates.same_loaded(generation, took_ms, result);
+            let scattered = model.duplicates.same_loaded(generation, took_ms, result);
+            work::tell_scattered(model, scattered);
         }
         DuplicateMessage::NearLoaded {
             generation,
@@ -189,9 +194,12 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: DuplicateMessage) {
             model.duplicates.compare(group);
             large::follow(model);
         }
-        DuplicateMessage::KeepPicture(asset_id) => work::keep_picture(model, &asset_id),
-        DuplicateMessage::Combine => work::combine(model),
-        DuplicateMessage::Apart => work::apart(model),
+        DuplicateMessage::KeepPicture { drawn, asset_id } => {
+            work::keep_picture(model, &drawn, &asset_id);
+        }
+        DuplicateMessage::Combine(drawn) => work::combine(model, &drawn),
+        DuplicateMessage::Apart(drawn) => work::apart(model, &drawn),
+        DuplicateMessage::UndoKept => work::undo_kept(model),
         DuplicateMessage::WantThumbnails(pictures) => {
             let rows = pictures.iter().map(|picture| {
                 let entry = inspect_metadata_view::unlisted_entry(
@@ -212,12 +220,8 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: DuplicateMessage) {
             work::kept_all(model, request, result);
             large::follow(model);
         }
-        DuplicateMessage::Combined {
-            repo_id,
-            asset_ids,
-            result,
-        } => {
-            work::combined(model, &repo_id, &asset_ids, result);
+        DuplicateMessage::Combined { request, result } => {
+            work::combined(model, &request, result);
             large::follow(model);
         }
         DuplicateMessage::LargeRead {
@@ -262,6 +266,8 @@ pub(super) fn reread_records(model: &mut ShellViewModel, kinds: Option<&[String]
     if touched("playlistItem") {
         model.sidebar.reload_playlists(None);
     }
+    // 撤掉的可能正是它，再撤一次就撤到别的上了。
+    model.duplicates.kept = None;
     model.reload_duplicates();
 }
 

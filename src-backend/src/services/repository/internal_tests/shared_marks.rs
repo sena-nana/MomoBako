@@ -131,7 +131,7 @@ fn merging_a_copy_in_a_collection_with_an_old_tag_is_undone_whole() {
     let copy = asset_id_at(&connection, &library, "别处/a.png").expect("query");
     let copy = copy.expect("复制出来的一份");
     let old = ["角色".to_string(), "夜景".to_string()];
-    put_test_metadata(&connection, &copy, "tagGroups", &json!(old));
+    put_test_metadata(&connection, &copy, "tagGroups", &json!(old)).expect("旧标签");
     asset_store::replace_tags(&connection, &copy, &old).expect("tags");
     drop(connection);
     let collection = save(bench, "投稿候选", None).collection_id;

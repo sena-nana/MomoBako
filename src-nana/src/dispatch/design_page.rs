@@ -8,7 +8,7 @@ use crate::backend::services::repository::FileReadRequest;
 use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::design_page::{DesignEffect, DesignMessage, design_message};
 use crate::shell::font_page::LoadedFont;
-use crate::shell::{PREVIEW_MAX_EDGE, ShellMessage, plugin_preview_pixels, rgba_png_data_url};
+use crate::shell::{PREVIEW_MAX_EDGE, plugin_preview_pixels, rgba_png_data_url};
 
 /// 执行归约留下的请求。
 pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {

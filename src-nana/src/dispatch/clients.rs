@@ -2,7 +2,6 @@
 
 use crate::MomoBakoApplication;
 use crate::dispatch::task_guard::{TaskHost, spawn_service};
-use crate::shell::ShellMessage;
 use crate::shell::clients::{ClientsMessage, ClientsRequest, clients_message};
 
 /// 执行归约留下的请求。

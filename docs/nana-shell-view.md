@@ -147,10 +147,12 @@
 
 ### 重复的
 
-视图在 `src-nana/src/shell/duplicates/`：`view.rs` 是标题和一句话，`same_view.rs`、`near_view.rs` 是两页，`words.rs` 只管字，`state.rs` 管读取、选留和拿掉，`work.rs` 交出合并和记录，`large.rs` 管并排比的大图。
+视图在 `src-nana/src/shell/duplicates/`：`view.rs` 是标题和一句话，`same_view.rs`、`near_view.rs` 是两页，`words.rs` 只管字，`state.rs` 管读取、选留和拿掉，`drawn.rs` 是并排比时画出来的那几张，`work.rs` 交出合并和记录，`large.rs` 管并排比的大图。
 
 - 列表放在 `Arc` 里，信号按指针比（`view::Shared`），几千组也不逐项比；行按组的编号做键，选留、圈和压暗原地换。
-- 行挂上以后才排缩略图：挂载回调里借这一行的节点发 `WantThumbnails`，走文件页同一条生成队列（`files/ensure.rs`），一次一张。
+- 行挂上以后才排缩略图：挂载回调里借这一行的节点发 `WantThumbnails`，走文件页同一条生成队列（`files/ensure.rs`），一次一张，眼前这页要的排在文件列表前面。
+- 「留这张」「合成一组」「不是一回事」带着画出来的那几张（`Drawn`：编号和列出来时的内容）走，不照归约时的列表算；后端按内容认，有一张对不上就都不做，说是哪一张。
+- 看着像的组编号会变（扫到更大的图排到第一），重读以后按成员认回正在比的那一组，认不回来时 `current` 是空的。
 - 大图只解正在比的几张，一张一张来，按内容记，换组就丢。
 - 读取带代次，换了资源库、换了程度以后回来的丢掉；正在读时再要一次，回来以后补读。没看完、组数没数好时由 `due_in` / `tick` 隔一会儿再问，离开这一页就停。
 - 合并走文件操作同一把锁（`files/operation.rs`），做着时别的文件变更等着；写记录的锁在 `DuplicatesState::working`。

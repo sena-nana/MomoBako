@@ -2,7 +2,6 @@
 
 use crate::MomoBakoApplication;
 use crate::dispatch::task_guard::{TaskHost, spawn_service};
-use crate::shell::ShellMessage;
 use crate::shell::group_list::{GroupMessage, group_message};
 
 /// 执行归约留下的读取。

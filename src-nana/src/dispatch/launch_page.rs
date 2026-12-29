@@ -11,7 +11,7 @@ use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::launch_page::{
     LaunchEffect, LaunchMessage, UnreadEntry, launch_message, readme_text,
 };
-use crate::shell::{FileRow, PreviewPixels, ShellMessage, rgba_png_data_url};
+use crate::shell::{FileRow, PreviewPixels, rgba_png_data_url};
 
 /// 读列表里还没有内容的那一件。
 fn read_entry(
