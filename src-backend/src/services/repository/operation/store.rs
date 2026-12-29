@@ -392,6 +392,18 @@ pub(super) fn insert_item(connection: &Connection, item: &Item) -> Result<(), ru
         .map(|_| ())
 }
 
+/// 接着往一件事里加，下一项是第几项。
+pub(super) fn next_position(connection: &Connection, operation_id: &str) -> Result<usize, String> {
+    connection
+        .query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM operation_items WHERE operation_id = ?1",
+            [operation_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|next| next as usize)
+        .map_err(db_error)
+}
+
 /// 一项的状态、位置和说明都照现在的写回去。
 ///
 /// 库里的记录改前改后是什么样，记下以后不会再变，只写状态：一项可能是十万件的名单，不值得来回写。
@@ -558,7 +570,7 @@ pub(super) fn load_unsettled_items(
         .map_err(db_error)
 }
 
-/// 清掉太旧的记录，只删记录不动文件。没做完的，和做完还能退回的整理计划不清。
+/// 清掉太旧的记录，只删记录不动文件。没做完的（标签改了一半的也是），和做完还能退回的整理计划不清。
 pub(super) fn prune(connection: &Connection, repo_id: &LibraryKey) -> Result<(), String> {
     let oldest = (OffsetDateTime::now_utc() - time::Duration::days(KEPT_DAYS))
         .format(&Rfc3339)
@@ -568,6 +580,7 @@ pub(super) fn prune(connection: &Connection, repo_id: &LibraryKey) -> Result<(),
             "DELETE FROM operations
              WHERE repo_id = ?1 AND state IN ('done', 'undone')
                AND NOT (kind = 'organize' AND state = 'done')
+               AND operation_id NOT IN (SELECT operation_id FROM tag_changes)
                AND (created_at < ?2 OR sequence <= COALESCE((
                  SELECT sequence FROM operations WHERE repo_id = ?1
                  ORDER BY sequence DESC LIMIT 1 OFFSET ?3

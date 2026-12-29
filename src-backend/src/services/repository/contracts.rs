@@ -17,6 +17,7 @@ mod organize;
 mod plugin_ui;
 mod repository;
 mod system;
+mod tags;
 mod take;
 
 pub use archive::*;
@@ -34,4 +35,5 @@ pub use organize::*;
 pub use plugin_ui::*;
 pub use repository::*;
 pub use system::*;
+pub use tags::*;
 pub use take::*;

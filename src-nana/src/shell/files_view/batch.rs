@@ -8,19 +8,23 @@ use nana_ui::runtime::view::{
     AnyView, IntoView, Signal, computed, css, each, fields, signal, widget,
 };
 use nana_ui::runtime::{
-    Activate, AlignSpec, Chip, ChipDismissed, JustifySpec, LengthSpec, SemanticColorRole, Stack,
-    TextChanged, TextInput, TextSubmitted,
+    Activate, AlignSpec, Chip, ChipDismissed, JustifySpec, LengthSpec, Popover, PopoverAlignment,
+    PopoverToggled, SemanticColorRole, Stack, TextChanged, TextInput, TextSubmitted,
 };
 use nana_ui_core::{SpacingStep, TextWeight};
 
 use super::super::files::batch::{common_rating, parser_reads, tag_counts};
 use super::super::files::{BatchChange, BatchMessage, FileContext, FilesMessage};
 use super::super::inspect_metadata_view::{StarLook, available_tags, stars};
+use super::super::sidebar_view::parts::PopoverOpen;
+use super::super::tags::old_name::{self, OldNameMessage, old_name_message};
+use super::super::tags::old_name_view::{self, OldNameView};
 use super::super::{ShellMessage, ShellViewModel};
 use super::bind::DraftField;
 use super::file_message;
 use super::in_collections::{self, HeldSignals};
 use super::style::{self, ButtonLook};
+use super::words::spaced_trigger_style;
 use crate::theme_map::tiers;
 
 /// 最多列几个标签和候选。再多要靠输入框。
@@ -42,6 +46,8 @@ struct BatchView {
     /// 标签是照其中几个数的：还没读到内容的不算。
     known: usize,
     options: Vec<String>,
+    /// 打的是并过的旧名字，在问怎么办。
+    old_name: Option<OldNameView>,
     busy: bool,
     note: String,
     can_undo: bool,
@@ -63,7 +69,7 @@ impl BatchView {
         // 全选几万件时只读了前几百件，标签照读到的数。
         let known = rows.iter().filter(|row| !row.blank()).count();
         let mut tags = tag_counts(&rows);
-        let keyword = files.batch.tag_draft.trim().to_lowercase();
+        let keyword = old_name::selection_draft(model).trim().to_lowercase();
         // 候选要扫整个资源库的标签，开始输入才算。
         let options = if keyword.is_empty() {
             Vec::new()
@@ -88,6 +94,7 @@ impl BatchView {
             rating: common_rating(&rows),
             tags,
             options,
+            old_name: OldNameView::selection(model),
             busy: files.batch_busy(),
             note: note.to_string(),
             can_undo,
@@ -114,14 +121,41 @@ impl BatchSignals {
     pub(super) fn new(model: &ShellViewModel) -> Self {
         Self {
             view: signal(BatchView::project(model)),
-            draft: DraftField::new(&model.files.batch.tag_draft),
+            draft: DraftField::new(&old_name::selection_draft(model)),
         }
     }
 
     pub(super) fn write(&self, model: &ShellViewModel) {
         self.view.try_set_if_changed(BatchView::project(model));
-        self.draft.sync(&model.files.batch.tag_draft);
+        self.draft.sync(&old_name::selection_draft(model));
     }
+}
+
+/// 输入框和它下面的浮层：打的是并过的旧名字时才开，问怎么办。
+fn old_name_menu(view: Signal<BatchView>, input: AnyView) -> AnyView {
+    let mut look = spaced_trigger_style(&[]);
+    std::sync::Arc::make_mut(&mut look.layout).width = Some(LengthSpec::Fill);
+    let popover = Popover::new()
+        .trigger("加标签")
+        .bare_trigger(true)
+        .toggle_on_activate(false)
+        .alignment(PopoverAlignment::Start)
+        .padding(tiers::space_px(SpacingStep::Md))
+        .width(300.0)
+        .trigger_style(look);
+    widget(popover)
+        .prop::<bool, PopoverOpen>(move || view.with(|view| view.old_name.is_some()))
+        .trigger(input)
+        .children((old_name_view::options(move || {
+            view.with(|view| view.old_name.clone())
+        }),))
+        .key("file-batch-old-name")
+        .on_cx(|_, toggled: &PopoverToggled, cx| {
+            if !toggled.open {
+                cx.dispatch_program_all(old_name_message(OldNameMessage::Close));
+            }
+        })
+        .into_any()
 }
 
 fn batch(message: BatchMessage) -> ShellMessage {
@@ -173,11 +207,10 @@ fn tag_row(signals: BatchSignals) -> AnyView {
                 cx.dispatch_program_all(batch(BatchMessage::SetTagDraft(event.value.to_string())))
             })
             .on_cx(|_, event: &TextSubmitted, cx| {
-                cx.dispatch_program_all(batch(BatchMessage::Apply(BatchChange::AddTag(
-                    event.value.clone(),
-                ))))
+                cx.dispatch_program_all(batch(BatchMessage::SubmitTagDraft(event.value.clone())))
             })
     };
+    let input = old_name_menu(view, input.into_any());
     let wrap = || css! { flex-wrap: wrap; gap: theme(space-md); };
     let tags = each(
         computed(move || {

@@ -1,7 +1,8 @@
 //! 素材以外的一行也能记进操作里：合集、名单和次序、文件夹说明、标签，之后都从这里登记、撤销和重做。
 //!
 //! 每一类是一个 [`RecordKind`]，只说怎么把一行读成 [`Row`]、怎么把一行写回去，登记和核对都在这里。
-//! 登记和改动写在同一个事务里，断电时要么都有要么都没有，所以恢复时不用看值猜做没做成。
+//! 登记和改动写在同一个事务里，断电时要么都有要么都没有，所以恢复时不用看值猜做没做成。归来源管的先登记
+//! 「在做」（[`Operation::change_records_in_source`]），断了照着做完。
 //! 只记改过的几列，也只比、只还原那几列：别的列后来怎么改都不挡着撤销。
 //!
 //! 要加一类：写一个 `RecordKind`，放进 [`KINDS`]；改它的地方用 [`Operation::change_records`]。
@@ -35,7 +36,19 @@ const KINDS: &[&RecordKind] = &[
     &collections::PLACEMENT,
     &collections::PLACEMENT_ORDER,
     &folder_info::FOLDER_INFO,
+    &tags::TAG_INFO,
+    &tags::TAG_GROUP,
+    &tags::TAG_GROUP_MEMBER,
+    &tags::SMART_FOLDER,
+    &tags::FOLDER_TAGS,
+    &tags::ACTION,
+    &tags::WATCH_TAGS,
 ];
+
+/// 不在资源库的数据库里、和它提交不到一起的：像磁盘上的文件那样，先记「在做」，改了，再记「完成」。
+pub(super) fn is_elsewhere(item: &Item) -> bool {
+    item.what == What::Record && split_target(&item.target).0 == tags::WATCH_TAGS.name
+}
 
 /// 一件素材放进、拿出合集，或者在里面挪了位置的那几项。
 pub(super) const PLACEMENTS: &str = "(what = 'record' AND instr(target, 'placement/') = 1)";
@@ -45,7 +58,7 @@ pub(super) fn is_placement(item: &Item) -> bool {
 }
 
 /// 后来又被改过时的说法，和元数据的一样。
-const CHANGED_SINCE: &str = "后来又改过，没有动它";
+pub(in super::super) const CHANGED_SINCE: &str = "后来又改过，没有动它";
 
 /// 种类和编号。编号可以是空的，也可以带斜杠。
 pub(super) fn split_target(target: &str) -> (&str, &str) {
@@ -144,12 +157,13 @@ fn stepped(
 }
 
 /// 把一行恢复成做之前（退回）或做之后（重做）的样子，同一个事务里记下这一项的新状态。
-pub(super) fn restore(
+/// 返回归来源管的有没有动，动了要写回去。
+fn restore_in(
     site: &Site<'_>,
-    connection: &mut Connection,
+    tx: &Transaction<'_>,
     item: &Item,
     direction: Direction,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let (Some(Place::Record { value: before }), Some(Place::Record { value: after })) =
         (&item.before, &item.after)
     else {
@@ -161,17 +175,71 @@ pub(super) fn restore(
     };
     let (kind, id) = split_target(&item.target);
     let kind = kind_named(kind)?;
+    let current = (kind.read)(site, tx, id)?;
+    let what = (item.operation_id.as_str(), kind.name, id);
+    let stepped_tag = tags::step_record(site, tx, what, current.as_ref(), (from, to))?;
+    let wanted = match stepped_tag.row {
+        Some(wanted) => wanted,
+        None => stepped(current.as_ref(), from, to, kind.sparse)?,
+    };
+    let changed = current != wanted;
+    if changed {
+        (kind.write)(site, tx, id, current.as_ref(), wanted.as_ref())?;
+        #[cfg(test)]
+        test_support::operation_crash_point("written");
+    }
+    save_item(tx, item).map_err(db_error)?;
+    Ok(stepped_tag.beside || (changed && tags::kept_in_source(kind.name)))
+}
+
+/// 把连着的几行一起恢复，各自成不成分开说。
+///
+/// 归来源管的整份只写回一次，写完才提交；写不回去时这几行都算没动。
+pub(super) fn restore(
+    site: &Site<'_>,
+    connection: &mut Connection,
+    items: &[Item],
+    direction: Direction,
+) -> Result<Vec<Result<(), String>>, String> {
     // 先占住写锁再读：核对过的和写回去的是同一份。
     let tx = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(db_error)?;
-    let current = (kind.read)(site, &tx, id)?;
-    let wanted = stepped(current.as_ref(), from, to, kind.sparse)?;
-    if current != wanted {
-        (kind.write)(site, &tx, id, current.as_ref(), wanted.as_ref())?;
+    let mut in_source = false;
+    let mut results = Vec::new();
+    for item in items {
+        // 有一行退不了时，只有它自己不动。
+        tx.execute_batch("SAVEPOINT restore_row")
+            .map_err(db_error)?;
+        let result = restore_in(site, &tx, item, direction);
+        match &result {
+            Ok(changed) => in_source |= changed,
+            Err(_) => tx
+                .execute_batch("ROLLBACK TO restore_row")
+                .map_err(db_error)?,
+        }
+        tx.execute_batch("RELEASE restore_row").map_err(db_error)?;
+        results.push(result.map(drop));
     }
-    save_item(&tx, item).map_err(db_error)?;
-    tx.commit().map_err(db_error)
+    if in_source {
+        if let Err(error) = tags::write_back(site, &tx) {
+            let failed = |result: Result<(), String>| result.and(Err(error.clone()));
+            return Ok(results.into_iter().map(failed).collect());
+        }
+    }
+    tx.commit().map_err(db_error)?;
+    Ok(results)
+}
+
+/// 这一项说的那一行现在还在不在。
+pub(super) fn exists(
+    site: &Site<'_>,
+    connection: &Connection,
+    item: &Item,
+) -> Result<bool, String> {
+    let (kind, id) = split_target(&item.target);
+    let row = (kind_named(kind)?.read)(site, connection, id)?;
+    Ok(row.is_some())
 }
 
 /// 这一项说的是哪一个。
@@ -190,6 +258,31 @@ pub(super) fn named(
     (kind_named(kind)?.named)(site, connection, id, value)
 }
 
+/// 改几行，交回每一行从什么样改成了什么样；没有变的不算。
+fn changes<T>(
+    site: &Site<'_>,
+    tx: &Transaction<'_>,
+    change: impl FnOnce(&Transaction<'_>, &mut Touched<'_>) -> Result<T, String>,
+) -> Result<(T, Vec<Item>), String> {
+    let mut touched = Touched {
+        site,
+        rows: Vec::new(),
+        known: HashSet::new(),
+    };
+    let result = change(tx, &mut touched)?;
+    let mut items = Vec::new();
+    for (kind, id, before) in touched.rows {
+        let after = (kind.read)(site, tx, &id)?;
+        let Some((before, after)) = difference(before, after) else {
+            continue;
+        };
+        let place = |value| Some(Place::Record { value });
+        let target = format!("{}/{id}", kind.name);
+        items.push(Item::new(What::Record, target, place(before), place(after)));
+    }
+    Ok((result, items))
+}
+
 impl Operation<'_> {
     /// 在一个事务里改库里的几行，并记下每一行从什么样改成了什么样。
     ///
@@ -198,29 +291,16 @@ impl Operation<'_> {
         &mut self,
         change: impl FnOnce(&Transaction<'_>, &mut Touched<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
+        let position = self.next_position();
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let mut touched = Touched {
-            site: &self.site,
-            rows: Vec::new(),
-            known: HashSet::new(),
-        };
-        let result = change(&tx, &mut touched)?;
-        let mut items = Vec::new();
-        for (kind, id, before) in touched.rows {
-            let after = (kind.read)(&self.site, &tx, &id)?;
-            let Some((before, after)) = difference(before, after) else {
-                continue;
-            };
-            let place = |value| Some(Place::Record { value });
-            let target = format!("{}/{id}", kind.name);
-            let mut item = Item::new(What::Record, target, place(before), place(after));
+        let (result, mut items) = changes(&self.site, &tx, change)?;
+        for (index, item) in items.iter_mut().enumerate() {
             item.operation_id = self.header.operation_id.clone();
-            item.position = (self.items.len() + items.len()) as i64;
+            item.position = (position + index) as i64;
             item.state = ItemState::Done;
-            items.push(item);
         }
         if !items.is_empty() && !self.recorded {
             self.header.summary = (self.describe)(counted(items.iter()));
@@ -233,6 +313,47 @@ impl Operation<'_> {
         self.recorded |= !items.is_empty();
         self.items.append(&mut items);
         Ok(result)
+    }
+
+    /// 和 [`Self::change_records`] 一样，改的里面有归来源管的，提交以前整份写回去；写不回去的都不算改成。
+    ///
+    /// 来源写好、这边还没提交时断电，光看两边的内容认不出是谁改的，所以先试改一遍，把要改成什么样记成「在做」
+    /// 落了盘，再真的改。下次收拾时照着它做完。`note` 和这份登记写在同一个事务里。
+    pub(in super::super) fn change_records_in_source<T>(
+        &mut self,
+        note: impl FnOnce(&Transaction<'_>) -> Result<(), String>,
+        change: impl Fn(&Transaction<'_>, &mut Touched<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let planned = match self.site.is_local() {
+            true => Vec::new(),
+            false => {
+                let tx = self.connection.transaction().map_err(db_error)?;
+                changes(&self.site, &tx, &change)?.1
+            }
+        };
+        let in_source = |item: &Item| tags::kept_in_source(split_target(&item.target).0);
+        if !planned.iter().any(in_source) {
+            return self.change_records(change);
+        }
+        let range = self.announce(planned, note)?;
+        let written = (|| {
+            let tx = self
+                .connection
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(db_error)?;
+            let (result, _) = changes(&self.site, &tx, &change)?;
+            for item in &mut self.items[range.clone()] {
+                item.state = ItemState::Done;
+                save_item(&tx, item).map_err(db_error)?;
+            }
+            tags::write_back(&self.site, &tx)?;
+            tx.commit().map_err(db_error)?;
+            Ok(result)
+        })();
+        if written.is_err() {
+            self.retract(range.start)?;
+        }
+        written
     }
 }
 

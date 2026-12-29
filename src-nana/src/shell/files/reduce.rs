@@ -16,6 +16,7 @@ use super::super::player::PlayerMessage;
 use super::super::player::yield_files;
 use super::super::sidebar::{GapMessage, SidebarMessage};
 use super::super::status::FailureSource;
+use super::super::tags::old_name;
 use super::super::workspace::{WorkspaceEffect, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
 use super::{
@@ -60,7 +61,10 @@ impl FilesState {
             // 要按列表排法找目标行，在 `reduce` 里算。
             FilesMessage::MoveSelection(_) => {}
             // 结果要连带重读检视和摘要，在 `reduce` 里处理。
-            FilesMessage::Batch(_) | FilesMessage::RenameBatch(_) | FilesMessage::Organize(_) => {}
+            FilesMessage::Batch(_)
+            | FilesMessage::SourceEdit(_)
+            | FilesMessage::RenameBatch(_)
+            | FilesMessage::Organize(_) => {}
             FilesMessage::OpenRow(path) => self.open_row_message(ctx, &path),
             FilesMessage::OpenEntryMenu { path, x, y } => self.open_entry_menu(ctx, &path, x, y),
             FilesMessage::CloseEntryMenu => self.close_entry_menu(),
@@ -76,9 +80,9 @@ impl FilesState {
             FilesMessage::ExitPreview => {
                 eprintln!("Nana 预览返回要由壳层按正在看的文件收起");
             }
-            FilesMessage::SetTagDraft(value) => self.tag_draft = value,
-            // 这两条要改检视草稿，在 `reduce` 里转成检视消息。
-            FilesMessage::ToggleTagMenu
+            // 打的标签名按素材记，在 `reduce` 里交给 `tags/old_name.rs`。
+            FilesMessage::SetTagDraft(_)
+            | FilesMessage::ToggleTagMenu
             | FilesMessage::TagMenuToggled(_)
             | FilesMessage::SubmitTagDraft(_) => {}
             // 选中以后还要打开检视的标签菜单，播放归播放器管，都在 `reduce` 里处理。
@@ -399,6 +403,10 @@ pub(in crate::shell) fn reduce(
         super::batch::reduce(model, message);
         return None;
     }
+    if let FilesMessage::SourceEdit(message) = message {
+        super::source_edit::reduce(model, message);
+        return None;
+    }
     if let FilesMessage::ContentLoaded { repo_id, result } = message {
         let left = model.workspace.active_repo_id.as_deref() != Some(repo_id.as_str());
         let result = match left {
@@ -458,7 +466,6 @@ pub(in crate::shell) fn reduce(
     }
     match &message {
         FilesMessage::ToggleTagMenu => {
-            model.files.tag_draft.clear();
             let next = if model.inspect.tag_menu_open() {
                 InspectMessage::CloseTagMenu
             } else {
@@ -470,7 +477,6 @@ pub(in crate::shell) fn reduce(
             if *open == model.inspect.tag_menu_open() {
                 return None;
             }
-            model.files.tag_draft.clear();
             let next = if *open {
                 InspectMessage::OpenTagMenu
             } else {
@@ -479,17 +485,16 @@ pub(in crate::shell) fn reduce(
             return Some(ShellMessage::Inspect(next));
         }
         FilesMessage::PlayEntry(path) => return play_entry(model, path),
+        FilesMessage::SetTagDraft(value) => {
+            old_name::set_asset_draft(model, value.clone());
+            return None;
+        }
         FilesMessage::SubmitTagDraft(value) => {
-            let tag = value.trim().to_string();
-            if tag.is_empty() {
-                return None;
+            match model.inspect.current_asset() {
+                Some(asset) => old_name::ask(model, old_name::Place::Asset(asset), value.clone()),
+                None => eprintln!("Nana 没有正在看的素材，不加标签：{value}"),
             }
-            if model.inspect.held() {
-                eprintln!("Nana 正在写整组，写完再加标签");
-                return None;
-            }
-            model.files.tag_draft.clear();
-            return Some(ShellMessage::Inspect(InspectMessage::AddTag(tag)));
+            return None;
         }
         FilesMessage::CreateFolderHere => {
             let context = FileContext::from_model(model);
@@ -557,7 +562,6 @@ pub(in crate::shell) fn reduce(
                 row.asset_id.clone()
             });
             model.files.detail_hidden = false;
-            model.files.tag_draft.clear();
             match context.repo_id.as_ref().zip(asset_id) {
                 Some((repo_id, asset_id)) => {
                     let asset = AssetKey::new(repo_id, asset_id);

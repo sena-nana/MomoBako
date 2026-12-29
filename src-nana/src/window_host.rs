@@ -88,6 +88,21 @@ pub(crate) fn after_update(
     crate::shell::sync_media_session(&window, &app.shell);
 }
 
+/// 准备一帧：拨钟、结算指针、同步界面，再把这一帧里排下的事都交出去。
+///
+/// 到点的计时器、松手放下、框选换了选择都在准备帧里归约，排下的可能是任何一处的事；和一条消息归约完一样，
+/// 当场由 `hand_over` 全部取走（产品里是 [`crate::dispatch::queued`]），不等下一条消息来了才做。
+pub(crate) fn prepare_shell(
+    app: &mut MomoBakoApplication,
+    window: &mut ApplicationWindow,
+    step: FrameStep,
+    hand_over: impl FnOnce(&mut MomoBakoApplication),
+) {
+    crate::shell::poll_timers(&mut app.shell, step);
+    prepare_motion(&mut app.shell, app.view.as_mut(), window, step);
+    hand_over(app);
+}
+
 /// 进度条填充、侧栏收起展开、指针手势、播放还在走，或者暂停着跳转以后等新画面时按 30 帧继续画，并把工作区拖动后的宽度写回壳层。
 /// 只有计时器在等时不要帧，到点由 `wake` 叫醒（[`next_timer_in_ms`]、[`run_timers`]）。
 ///
@@ -118,6 +133,7 @@ pub(crate) fn prepare_motion(
     crate::drag_out::apply_result(shell);
     run_timers(shell, step.timer_ms);
     let tracking = crate::shell::observe_live_pointer(shell, &window.document);
+    crate::shell::tags::drag::settle(shell, &window.document);
     shell.stage_browses();
     // 拖出结果这类归约以外写下的失败收进状态区，状态区变了要整体同步。
     if shell.observe_failures() {

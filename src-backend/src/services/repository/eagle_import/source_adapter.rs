@@ -307,7 +307,7 @@ fn build_shortcuts(plans: &[RepositoryShortcutPlan]) -> Vec<RepositoryShortcut> 
         .collect()
 }
 
-fn build_tag_groups(plans: &[TagGroupPlan]) -> Vec<RepositoryTagGroup> {
+pub(super) fn build_tag_groups(plans: &[TagGroupPlan]) -> Vec<RepositoryTagGroup> {
     plans
         .iter()
         .map(|entry| RepositoryTagGroup {
@@ -325,7 +325,10 @@ fn build_smart_folders(plans: &[SmartFolderPlan], now: &str) -> Vec<SmartFolder>
         .collect()
 }
 
-fn build_repository_actions(plans: &[RepositoryActionPlan], now: &str) -> Vec<RepositoryAction> {
+pub(super) fn build_repository_actions(
+    plans: &[RepositoryActionPlan],
+    now: &str,
+) -> Vec<RepositoryAction> {
     plans
         .iter()
         .map(|entry| RepositoryAction {

@@ -17,7 +17,7 @@ use crate::backend::services::repository::{
 use super::files::FileContext;
 use super::player::yield_files;
 use super::status::FailureSource;
-use super::{ShellMessage, ShellViewModel, WorkspacePanel, files, gather, plugin_ui};
+use super::{ShellMessage, ShellViewModel, WorkspacePanel, files, gather, plugin_ui, tags};
 
 pub(crate) mod view;
 
@@ -340,8 +340,12 @@ fn applied(
         files::undone(model, operation_id, &result);
         if result.is_ok() {
             gather::undone(model, operation_id);
+            tags::undone(model, operation_id);
         }
     }
+    let kinds = result.as_ref().ok();
+    let kinds = kinds.map(|outcome| outcome.record_kinds.as_slice());
+    tags::reread_records(model, repo_id, kinds);
     refresh(model, repo_id, &result);
     report(model, &request, result);
     model.reload_operations();

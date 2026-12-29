@@ -60,7 +60,7 @@ pub(super) use self::disk::{
 pub(super) use self::handle::{journeys, Expected, Operation};
 pub(super) use self::metadata::latest_revision;
 pub(super) use self::place::Site;
-pub(super) use self::records::{RecordKind, Row, Touched};
+pub(super) use self::records::{RecordKind, Row, Touched, CHANGED_SINCE};
 pub(super) use self::recover::{recover_operations, settle_interrupted_steps};
 pub(super) use self::store::{find_headers, load_items, Header, Item, ItemState, Place, What};
 pub(super) use self::summary::{list_operations, peek_operation, Named};
@@ -79,7 +79,8 @@ pub(super) use self::run::Direction;
 use self::run::{note_added, set_durable, Runner};
 use self::store::{
     assets_put_in_trash, delete_operation, insert_header, insert_item, load_header,
-    load_unsettled_items, next_undone_sequence, prune, save_header, save_item, visit_items, Stamp,
+    load_unsettled_items, next_position, next_undone_sequence, prune, save_header, save_item,
+    visit_items, Stamp,
 };
 
 /// 目标位置被占时的说法，预览和执行共用。

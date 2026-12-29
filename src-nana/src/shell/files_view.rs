@@ -38,8 +38,8 @@ pub(super) mod place_heading;
 pub(super) mod style;
 pub(super) mod take_card;
 mod timeline;
-mod toolbar;
-mod words;
+pub(super) mod toolbar;
+pub(super) mod words;
 pub(in crate::shell) use grid::menu_spot;
 #[cfg(test)]
 pub(crate) use grid::reset_row_click_state;
@@ -52,6 +52,7 @@ pub(super) use style::PreviewPainter;
 mod columns;
 mod segments;
 mod smart_sentence;
+mod source_edit;
 mod virtual_rows;
 mod watch_sentence;
 pub(crate) use board::estimated_list_width;

@@ -62,6 +62,8 @@ pub enum FailureSource {
     Operation,
     /// 把东西收进资源库。
     Gather,
+    /// 标签的读取、改名、合并和分组。
+    Tags,
     /// 播放集和条目的读写、播放器类型。
     Playlist,
     /// 播放控制和播放集成员。

@@ -1,9 +1,18 @@
 //! 元数据改动的登记和恢复。
 //!
 //! 一项只存修订号：第一次修订之前、最后一次修订之后各是什么样，都从 `revisions` 里读。恢复时只碰这件事改过
-//! 的字段，而且现在的值得还是当时留下的那个；恢复本身是一条新修订，不动以前的。
+//! 的字段，而且现在的值得还是当时留下的那个；恢复本身是一条新修订，不动以前的。标签例外：只收回当时增减的那几个，
+//! 后来另外加的、去掉的都留着，不挡着撤销，见 [`tags::TagStep`]。
 
 use super::*;
+
+const TAGS: &str = "tagGroups";
+
+/// 登记「在做」时写下的一串标签。
+pub(super) fn tags_place(tags: &[String]) -> Place {
+    let value = Row::from([(TAGS.to_string(), serde_json::json!(tags))]);
+    Place::Record { value: Some(value) }
+}
 
 /// 这件事改过的字段，做之前和做之后各是什么。
 struct Changed {
@@ -56,6 +65,22 @@ pub(in super::super) fn latest_revision(
 }
 
 fn load_changes(tx: &Transaction<'_>, item: &Item) -> Result<Changes, String> {
+    // 断在写来源以后、照登记补做的，只有前后的标签。
+    if let (Some(Place::Record { value: before }), Some(Place::Record { value: after })) =
+        (&item.before, &item.after)
+    {
+        let value = |row: &Option<Row>| row.as_ref().and_then(|row| row.get(TAGS)).cloned();
+        let tags = Changed {
+            key: TAGS.to_string(),
+            before: value(before),
+            after: value(after),
+        };
+        return Ok(Changes {
+            fields: vec![tags],
+            before: None,
+            after: None,
+        });
+    }
     let snapshot = |place: &Option<Place>| {
         let Some(Place::Revision { id }) = place else {
             return Err("操作记录里少了修订号".to_string());
@@ -128,23 +153,37 @@ pub(super) fn restore(
                 Direction::Back => changes.before,
             }
             .unwrap_or_default();
+            let list = metadata_tags_from_tag_groups;
             for change in changes.fields {
-                let (expected, wanted) = match direction {
+                let (expected, mut wanted) = match direction {
                     Direction::Forward => (change.before, change.after),
                     Direction::Back => (change.after, change.before),
                 };
                 let current = fields.get(&change.key);
-                if current == wanted.as_ref() {
+                let mut whole = current == expected.as_ref();
+                if change.key == TAGS {
+                    let step = tags::TagStep::load(tx, site.library(), &item.operation_id)?;
+                    let (now, to) = (list(current), list(wanted.as_ref()));
+                    let next = step.tags(&now, &list(expected.as_ref()), &to)?;
+                    if next == now {
+                        continue;
+                    }
+                    if next != to {
+                        whole = false;
+                        wanted = Some(serde_json::json!(next));
+                    }
+                } else if current == wanted.as_ref() {
                     continue;
-                }
-                if current != expected.as_ref() {
-                    return Err("后来又改过，没有动它".to_string());
+                } else if !whole {
+                    return Err(CHANGED_SINCE.to_string());
                 }
                 touched = true;
-                match recorded.get(&change.key) {
-                    Some(by) => origins.insert(change.key.clone(), by.clone()),
-                    None => origins.remove(&change.key),
-                };
+                if whole {
+                    match recorded.get(&change.key) {
+                        Some(by) => origins.insert(change.key.clone(), by.clone()),
+                        None => origins.remove(&change.key),
+                    };
+                }
                 match wanted {
                     Some(value) => fields.insert(change.key, value),
                     None => fields.remove(&change.key),

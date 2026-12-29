@@ -58,6 +58,8 @@ pub(in super::super) struct Operation<'a> {
     pub(super) describe: Describe<'a>,
     /// 库里已经有这一件了。
     pub(super) recorded: bool,
+    /// 接着做的一件事以前已经登记了几项；它们不读进来，`items` 只有这一次的。
+    earlier: usize,
     pub(super) items: Vec<Item>,
     /// 说好要写到哪几处 → 第几项。
     added: HashMap<String, usize>,
@@ -82,27 +84,70 @@ impl<'a> Operation<'a> {
         let lock = OperationLock::acquire(state, &repo)?;
         recover::recover(state, &repo, &mut connection)?;
         let now = now_rfc3339();
-        let operation_id = format!("operation-{}", unique_suffix(repo_id));
+        let header = Header {
+            operation_id: format!("operation-{}", unique_suffix(repo_id)),
+            library_id: repo.library.id.clone(),
+            kind,
+            summary: String::new(),
+            note: None,
+            detail: None,
+            actor: origin.actor,
+            session_id: origin.session_id,
+            state: OperationState::Running,
+            undone_sequence: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        Self::holding(state, &repo, connection, lock, header, Box::new(describe))
+    }
+
+    /// 接着写一件没做完的事，之后做的和以前的算同一件，一次撤掉。记录已经不在了时是空的。
+    ///
+    /// 那句话还是原来的。在它登记的几项之外再加，以前的不读进来：可能有十万项。
+    pub(in super::super) fn reopen(
+        state: &'a RepositoryState,
+        repo_id: &str,
+        operation_id: &str,
+    ) -> Result<Option<Self>, String> {
+        let (repo, mut connection) = open_repository(state, repo_id)?;
+        let lock = OperationLock::acquire(state, &repo)?;
+        recover::recover(state, &repo, &mut connection)?;
+        let found = find_headers(
+            &connection,
+            "repo_id = ?1 AND operation_id = ?2",
+            &[&repo.library, &operation_id],
+        );
+        let Some(mut header) = found.map_err(db_error)?.pop() else {
+            return Ok(None);
+        };
+        // 先记「正在做」，断在半路的一步下次才知道要接着做完。
+        header.state = OperationState::Running;
+        save_header(&connection, &header)?;
+        let earlier = next_position(&connection, operation_id)?;
+        let summary = header.summary.clone();
+        let describe = Box::new(move |_| summary.clone());
+        let mut operation = Self::holding(state, &repo, connection, lock, header, describe)?;
+        operation.recorded = true;
+        operation.earlier = earlier;
+        Ok(Some(operation))
+    }
+
+    fn holding(
+        state: &'a RepositoryState,
+        repo: &RepositoryRecord,
+        connection: Connection,
+        lock: OperationLock,
+        header: Header,
+        describe: Describe<'a>,
+    ) -> Result<Self, String> {
         Ok(Self {
             state,
-            site: Site::new(&state.root, &repo)?,
+            site: Site::new(&state.root, repo)?,
             connection,
-            header: Header {
-                operation_id,
-                library_id: repo.library.id.clone(),
-                kind,
-                summary: String::new(),
-                note: None,
-                detail: None,
-                actor: origin.actor,
-                session_id: origin.session_id,
-                state: OperationState::Running,
-                undone_sequence: None,
-                created_at: now.clone(),
-                updated_at: now,
-            },
-            describe: Box::new(describe),
+            header,
+            describe,
             recorded: false,
+            earlier: 0,
             items: Vec::new(),
             added: HashMap::new(),
             edited: HashMap::new(),
@@ -110,6 +155,11 @@ impl<'a> Operation<'a> {
             _lock: lock,
             closed: false,
         })
+    }
+
+    /// 下一项登记成第几项。
+    pub(super) fn next_position(&self) -> usize {
+        self.earlier + self.items.len()
     }
 
     /// 这种事自己要留的一句，整理计划放模板。
@@ -135,11 +185,46 @@ impl<'a> Operation<'a> {
     }
 
     /// 登记几项，等磁盘确认写好了才返回：之后不管断在哪，都知道原来要做什么。
-    fn register(&mut self, mut items: Vec<Item>) -> Result<std::ops::Range<usize>, String> {
+    fn register(&mut self, items: Vec<Item>) -> Result<std::ops::Range<usize>, String> {
+        self.register_with(items, |_| Ok(()))
+    }
+
+    /// 接下来就要写来源的几项：记成「在做」。没写成时用 [`Self::retract`] 收回。
+    pub(super) fn announce(
+        &mut self,
+        mut items: Vec<Item>,
+        note: impl FnOnce(&Transaction<'_>) -> Result<(), String>,
+    ) -> Result<std::ops::Range<usize>, String> {
+        for item in &mut items {
+            item.state = ItemState::Moving;
+        }
+        self.register_with(items, note)
+    }
+
+    /// 从第 `start` 项起都没做成，去掉登记，像没有开始过。
+    pub(super) fn retract(&mut self, start: usize) -> Result<(), String> {
+        let position = (self.earlier + start) as i64;
+        self.connection
+            .execute(
+                "DELETE FROM operation_items WHERE operation_id = ?1 AND position >= ?2",
+                params![self.header.operation_id, position],
+            )
+            .map_err(db_error)?;
+        self.items.truncate(start);
+        self.edited.retain(|_, index| *index < start);
+        Ok(())
+    }
+
+    fn register_with(
+        &mut self,
+        mut items: Vec<Item>,
+        note: impl FnOnce(&Transaction<'_>) -> Result<(), String>,
+    ) -> Result<std::ops::Range<usize>, String> {
         let start = self.items.len();
+        let position = self.next_position();
         for (offset, item) in items.iter_mut().enumerate() {
             item.operation_id = self.header.operation_id.clone();
-            item.position = (start + offset) as i64;
+            item.position = (position + offset) as i64;
         }
         let end = start + items.len();
         if items.is_empty() {
@@ -149,17 +234,17 @@ impl<'a> Operation<'a> {
             self.header.summary = (self.describe)(counted(items.iter()));
         }
         set_durable(&self.connection, true)?;
-        let saved = self
-            .connection
-            .transaction()
-            .and_then(|tx| {
-                if !self.recorded {
-                    insert_header(&tx, &self.header)?;
-                }
-                items.iter().try_for_each(|item| insert_item(&tx, item))?;
-                tx.commit()
-            })
-            .map_err(db_error);
+        let saved = (|| {
+            let tx = self.connection.transaction().map_err(db_error)?;
+            if !self.recorded {
+                insert_header(&tx, &self.header).map_err(db_error)?;
+            }
+            for item in &items {
+                insert_item(&tx, item).map_err(db_error)?;
+            }
+            note(&tx)?;
+            tx.commit().map_err(db_error)
+        })();
         set_durable(&self.connection, false)?;
         saved?;
         self.recorded = true;
@@ -487,6 +572,7 @@ impl<'a> Operation<'a> {
         let ledger = Ledger {
             header: &self.header,
             items: &self.items,
+            earlier: self.earlier,
             edited: &self.edited,
             recorded: self.recorded,
         };
@@ -507,6 +593,30 @@ impl<'a> Operation<'a> {
         Ok(result)
     }
 
+    /// 挂载的资源库里改一个素材的标签：先把原来的和要改成的标签记成「在做」，再写来源、提交。
+    ///
+    /// 断在来源写好、这边还没提交时，下次照着登记的做完，撤销也找得回原来的标签。`note` 和登记写在同一个事务里。
+    pub(in super::super) fn change_tags_in_source<T>(
+        &mut self,
+        asset_id: &str,
+        source: &str,
+        (before, after): (&[String], &[String]),
+        note: impl FnOnce(&Transaction<'_>) -> Result<(), String>,
+        change: impl FnOnce(&Transaction<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let place = |tags: &[String]| Some(metadata::tags_place(tags));
+        let item = Item::new(What::Metadata, asset_id, place(before), place(after));
+        let start = self.announce(vec![item], note)?.start;
+        let earlier = self.edited.insert(asset_id.to_string(), start);
+        let result = self.change_metadata(asset_id, source, change);
+        if self.items[start].state == ItemState::Moving {
+            self.retract(start)?;
+            self.edited
+                .extend(earlier.map(|index| (asset_id.to_string(), index)));
+        }
+        result
+    }
+
     /// 在一个事务里改好几个素材的元数据，不写回来源，每个素材记一项。
     pub(in super::super) fn change_many<T>(
         &mut self,
@@ -519,6 +629,7 @@ impl<'a> Operation<'a> {
         let ledger = Ledger {
             header: &self.header,
             items: &self.items,
+            earlier: self.earlier,
             edited: &self.edited,
             recorded: self.recorded,
         };
@@ -536,9 +647,9 @@ impl<'a> Operation<'a> {
     fn keep(&mut self, items: Vec<Item>) {
         for item in items {
             self.recorded = true;
-            self.edited
-                .insert(item.target.clone(), item.position as usize);
-            match self.items.get_mut(item.position as usize) {
+            let index = item.position as usize - self.earlier;
+            self.edited.insert(item.target.clone(), index);
+            match self.items.get_mut(index) {
                 Some(known) => *known = item,
                 None => self.items.push(item),
             }
@@ -619,7 +730,7 @@ impl<'a> Operation<'a> {
             .items
             .iter()
             .filter(|item| item.state == ItemState::Done || item.is_stuck());
-        if done.clone().next().is_none() {
+        if self.earlier == 0 && done.clone().next().is_none() {
             delete_operation(&self.connection, operation_id).map_err(db_error)?;
             return Ok(None);
         }
@@ -657,6 +768,7 @@ impl Drop for Operation<'_> {
 struct Ledger<'l> {
     header: &'l Header,
     items: &'l [Item],
+    earlier: usize,
     edited: &'l HashMap<String, usize>,
     recorded: bool,
 }
@@ -670,7 +782,7 @@ impl Ledger<'_> {
         mark: i64,
     ) -> Result<Vec<Item>, String> {
         let mut recorded = self.recorded;
-        let mut next = self.items.len();
+        let mut next = self.earlier + self.items.len();
         let mut items = Vec::new();
         for asset_id in asset_ids {
             let Some((first, last)) = metadata::revisions_since(tx, asset_id, mark)? else {
@@ -679,6 +791,11 @@ impl Ledger<'_> {
             let last = Some(Place::Revision { id: last });
             if let Some(known) = self.edited.get(*asset_id) {
                 let mut item = self.items[*known].clone();
+                if item.state == ItemState::Moving {
+                    // 登记时只记了标签，换成修订号。
+                    item.before = Some(Place::Revision { id: first });
+                    item.state = ItemState::Done;
+                }
                 item.after = last;
                 save_item(tx, &item).map_err(db_error)?;
                 items.push(item);

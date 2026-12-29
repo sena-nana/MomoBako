@@ -4,6 +4,9 @@
 
 use super::*;
 
+/// 用户在桌面上批量编辑时的 `source`，没给时就是它。
+const USER_BATCH: &str = "desktop.batch";
+
 /// 在一个事务里改一个素材的元数据，再把结果写回来源。`change` 或写回失败时事务不提交，元数据不变。
 pub(super) fn change_metadata<T>(
     service_root: &Path,
@@ -15,6 +18,10 @@ pub(super) fn change_metadata<T>(
 ) -> Result<T, String> {
     let repo_id = &repo.library;
     let tx = connection.transaction().map_err(db_error)?;
+    if !repository_supports_local_root_access(repo) {
+        // 来源的标签以前只写进索引。不补上，改别的字段时写回去的是空的，撤销也找不回来。
+        asset_store::adopt_index_tags(&tx, asset_id, &now_rfc3339()).map_err(db_error)?;
+    }
     let previous = load_metadata_map_from_transaction(&tx, asset_id).map_err(db_error)?;
     let changed = change(&tx)?;
     let current = load_metadata_map_from_transaction(&tx, asset_id).map_err(db_error)?;
@@ -61,11 +68,19 @@ pub(super) fn restore_revision(
             .filter(|revision| revision.asset_id == asset_id)
             .ok_or_else(|| format!("revision not found for asset {asset_id}: {revision_id}"))?;
         let origins = load_revision_origins(tx, &revision_id).map_err(db_error)?;
+        // 那以后并过、改过名的标签用现在的名字，旧名字不会跟着回来。
+        let mut after = revision.after;
+        let renames = tags::pointers(tx, &library).map_err(db_error)?;
+        if let Some(tags) = after.get_mut("tagGroups") {
+            if let Some(next) = renames.value(tags) {
+                *tags = next;
+            }
+        }
         apply_revision_state(
             tx,
             &library,
             &asset_id,
-            &revision.after,
+            &after,
             origins.as_ref().map(|origins| &origins.after),
             "metadata.restored",
             "restore",
@@ -113,13 +128,15 @@ pub(super) fn update_metadata_batch(
         && remove_tags.is_empty()
         && request.patches.is_empty()
         && request.group.is_none()
+        && request.link.is_none()
     {
         return Err("metadata batch has nothing to change".to_string());
     }
+    request.link.as_ref().map_or(Ok(()), link_change::check)?;
     let source = request
         .source
         .take()
-        .unwrap_or_else(|| "desktop.batch".to_string());
+        .unwrap_or_else(|| USER_BATCH.to_string());
     let writable = CandidateFields::load(state)?;
     // 先整批查一遍再动手，不留下只写了一半的一批。
     for (key, value) in request.patches.iter().flat_map(|patch| &patch.metadata) {
@@ -137,6 +154,14 @@ pub(super) fn update_metadata_batch(
         OperationKind::Metadata,
         describe,
     )?;
+    // 用户自己打的旧名字照写，程序写的换成现在的名字。
+    let written_tags = if source == USER_BATCH {
+        add_tags.clone()
+    } else {
+        let library = operation.repo().library.clone();
+        let renames = tags::pointers(operation.connection(), &library).map_err(db_error)?;
+        renames.tags(&add_tags).unwrap_or_else(|| add_tags.clone())
+    };
     let group = request
         .group
         .take()
@@ -162,7 +187,19 @@ pub(super) fn update_metadata_batch(
         if !seen.insert(asset_id.clone()) {
             continue;
         }
+        let mut refused = None;
         let changed = operation.patch_asset(&asset_id, &source, |current, summary| {
+            let link = request.link.as_ref();
+            let link = match link
+                .map(|link| link_change::patch(link, current))
+                .transpose()
+            {
+                Ok(link) => link.unwrap_or_default(),
+                Err(error) => {
+                    refused = Some(error);
+                    return BTreeMap::new();
+                }
+            };
             let mut patch = if request.adopt_candidates {
                 adopted_candidates(current, &summary.filename, &writable)
             } else {
@@ -175,7 +212,7 @@ pub(super) fn update_metadata_batch(
                 }
             }
             let tags = metadata_tags_from_tag_groups(current.get("tagGroups"));
-            let next = edited_tags(&tags, &add_tags, &remove_tags);
+            let next = edited_tags(&tags, &written_tags, &remove_tags);
             if next != tags {
                 patch.insert("tagGroups".to_string(), serde_json::json!(next));
             }
@@ -184,9 +221,10 @@ pub(super) fn update_metadata_batch(
                     .as_ref()
                     .and_then(|group| group.patch(&asset_id, current)),
             );
+            patch.extend(link);
             patch
         });
-        response.note(asset_id, changed);
+        response.note(asset_id, refused.map_or(changed, Err));
     }
     for MetadataAssetPatch { asset_id, metadata } in request.patches {
         let changed = operation.patch_asset(&asset_id, &source, |current, _| {
@@ -232,6 +270,9 @@ fn batch_sentence(
     }
     if request.adopt_candidates || !request.patches.is_empty() {
         parts.push(("给", "补全了信息".to_string()));
+    }
+    if request.link.is_some() {
+        parts.push(("改了", "的来源".to_string()));
     }
     if let Some(group) = &request.group {
         parts.push(match (&group.id, &group.title) {

@@ -135,7 +135,7 @@ impl FacetState {
     }
 
     /// 只改条件算在哪个文件夹上，眼前的文件夹不变。
-    pub(super) fn narrow(&mut self, path: String) {
+    pub(in crate::shell) fn narrow(&mut self, path: String) {
         self.enter(FilterScope {
             repo_id: self.scope.repo_id.clone(),
             path,
@@ -191,6 +191,7 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
         covers.extend(crate::shell::beside::covers(model));
         covers.extend(crate::shell::operations::covers(model));
         covers.extend(crate::shell::files_view::place_heading::covers(model));
+        covers.extend(crate::shell::tags::covers(model));
         covers.extend(model.gather.covers());
         covers
     };

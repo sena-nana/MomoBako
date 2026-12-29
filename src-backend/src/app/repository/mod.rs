@@ -6,6 +6,7 @@ mod collections;
 mod interaction;
 mod management;
 mod query;
+mod tags;
 mod works;
 
 pub use browser::FileBrowserService;
@@ -13,4 +14,5 @@ pub use collections::RepositoryCollections;
 pub use interaction::RepositoryInteractionService;
 pub use management::RepositoryManagementService;
 pub use query::RepositoryQueryService;
+pub use tags::RepositoryTags;
 pub use works::WorkFile;

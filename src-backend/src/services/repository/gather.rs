@@ -39,12 +39,13 @@ pub(super) use self::cover::{download_bytes, CoverLimits};
 pub(super) use self::naming::{sanitize_filename, sanitize_segment};
 pub(super) use self::origin::{clean as clean_origin, common_site, PAGE_URL};
 pub(crate) use self::page::{read_dropped_page, read_dropped_text};
-pub(super) use self::rules::{folder_tags, set_folder_tags};
+pub(super) use self::rules::{folder_tag_rules, folder_tags, set_folder_tags, write_folder_tags};
 pub(super) use self::staging::{clear_old_bytes, recover_unfinished, stage_bytes};
 pub(crate) use self::watch::start_worker as start_watching;
 pub(super) use self::watch::{
     delete_watch_rule, forget_library, libraries_changed, list_watch_rules, pause_overlapping,
-    save_watch_rule, take_away, watching, Libraries, Original, Watching,
+    save_watch_rule, set_watch_rule_tags, tags_of_watch_rule, take_away, watch_rule_source,
+    watch_rule_tags, watching, Libraries, Original, Watching,
 };
 
 use self::commit::{commit, Plan};

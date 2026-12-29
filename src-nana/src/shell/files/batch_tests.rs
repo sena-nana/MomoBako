@@ -206,5 +206,5 @@ fn the_panel_sends_the_changes() {
     harness.type_text("批注");
     let messages = harness.take_messages();
     harness.settle(messages);
-    assert_eq!(harness.model.files.batch.tag_draft, "批注");
+    assert_eq!(old_name::selection_draft(&harness.model), "批注");
 }

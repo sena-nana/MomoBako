@@ -408,6 +408,11 @@ pub fn call_plugin(plugin_id: &str, method: &str, payload: Value) -> Result<Valu
         return crate::services::repository::call_local_filesystem(method, payload);
     }
     #[cfg(test)]
+    if let Some(answer) = crate::services::repository::call_test_source(plugin_id, method, &payload)
+    {
+        return answer;
+    }
+    #[cfg(test)]
     if plugin_id == "momobako.source.eagle-library"
         && crate::services::repository::local_filesystem_adapter_enabled()
         && !test_host_has(plugin_id)

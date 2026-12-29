@@ -44,6 +44,8 @@ pub enum WorkspacePanel {
     Continue,
     /// 最近做过的事，能逐件撤销。
     Operations,
+    /// 资源库里的标签。
+    Tags,
     Search,
     SmartFolder,
     Playlist,

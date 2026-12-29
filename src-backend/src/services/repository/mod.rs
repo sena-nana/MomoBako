@@ -54,6 +54,7 @@ mod internal_tests;
 mod library_id;
 mod library_mark;
 mod library_place;
+mod link_change;
 mod lookup;
 mod management;
 mod metadata_origin;
@@ -90,6 +91,7 @@ mod sync_neighbours;
 mod sync_reread;
 mod sync_run;
 mod sync_unchanged;
+mod tags;
 mod take;
 #[cfg(test)]
 mod test_plugin;
@@ -207,10 +209,12 @@ use self::sync_reread::*;
 pub(crate) use self::sync_run::Locked;
 use self::sync_run::*;
 use self::sync_unchanged::*;
+pub use self::tags::tag_key;
+pub(crate) use self::tags::TagChange;
 pub(crate) use self::take::{clear_secret_staging, clear_staging, free_bytes, Take};
 #[cfg(test)]
 pub(crate) use self::test_plugin::{
-    call_eagle_library, call_local_filesystem, disable_local_filesystem_adapter,
+    call_eagle_library, call_local_filesystem, call_test_source, disable_local_filesystem_adapter,
     enable_local_filesystem_adapter, local_filesystem_adapter_enabled,
 };
 pub use self::thumbnail::preview_media_type_for_extension;

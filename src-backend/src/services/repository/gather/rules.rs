@@ -49,6 +49,14 @@ impl Rules {
     }
 }
 
+/// 全部规则：文件夹的路径和标签，外层的在前。
+pub(in super::super) fn folder_tag_rules(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+) -> Result<Vec<(String, Vec<String>)>, String> {
+    Rules::load(connection, repo_id).map(|rules| rules.0)
+}
+
 /// 一个文件夹自己的规则，没有时是空的。
 pub(in super::super) fn folder_tags(
     state: &RepositoryState,
@@ -75,10 +83,21 @@ pub(in super::super) fn set_folder_tags(
     let folder_id = ensure_folder_id(&connection, &repo.library, &path).map_err(db_error)?;
     let folder_id = folder_id.unwrap_or_else(|| ROOT.to_string());
     let tags = metadata_tags_from_tag_groups(Some(&serde_json::json!(request.tags)));
+    write_folder_tags(&connection, &repo.library, &folder_id, &tags)?;
+    Ok(tags)
+}
+
+/// 写一个文件夹的规则，编号空的是最外层，没有标签就是去掉。
+pub(in super::super) fn write_folder_tags(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+    folder_id: &str,
+    tags: &[String],
+) -> Result<(), String> {
     if tags.is_empty() {
         connection.execute(
             "DELETE FROM folder_tag_rules WHERE repo_id = ?1 AND folder_id = ?2",
-            params![repo.library, folder_id],
+            params![repo_id, folder_id],
         )
     } else {
         connection.execute(
@@ -89,13 +108,13 @@ pub(in super::super) fn set_folder_tags(
             DO UPDATE SET tags_json = excluded.tags_json, updated_at = excluded.updated_at
             "#,
             params![
-                repo.library,
+                repo_id,
                 folder_id,
-                serde_json::to_string(&tags).map_err(json_error)?,
+                serde_json::to_string(tags).map_err(json_error)?,
                 now_rfc3339()
             ],
         )
     }
-    .map_err(db_error)?;
-    Ok(tags)
+    .map(|_| ())
+    .map_err(db_error)
 }

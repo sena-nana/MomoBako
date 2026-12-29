@@ -155,7 +155,7 @@ fn selected_scene(path: &str) -> ShellViewModel {
 
 /// 带完整元数据的 cover.png：色板、注释、链接、评分、标签组、尺寸、时间和索引标签。
 /// cover.png 有标签「封面」，仓库摘要里它不算未标签。
-fn metadata_scene() -> ShellViewModel {
+pub(super) fn metadata_scene() -> ShellViewModel {
     let mut base = Base::default();
     for entry in base
         .entries
@@ -499,7 +499,7 @@ fn file_operation_progress_scene() -> ShellViewModel {
 
 /// 单击 cover.png，Shift 单击 clip-01.png 选出一段，再 Ctrl 单击 clip-03.png 加进来。修饰键照产品由宿主在
 /// 单击前记下；右侧详情跟着主选中项 clip-03.png，读回它的素材详情。
-fn multi_select_scene() -> ShellViewModel {
+pub(super) fn multi_select_scene() -> ShellViewModel {
     let mut base = Base::default();
     base.entries.extend([
         tagged_file("clip-01.png", 1024, &["参考", "封面"], BTreeMap::new()),

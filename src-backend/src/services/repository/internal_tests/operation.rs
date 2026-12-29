@@ -559,6 +559,14 @@ fn old_records_are_removed() {
     insert("old-plan", 2, "organize", "done", old);
     insert("old-undone-plan", 3, "organize", "undone", old);
     insert("beyond", 4, "move", "done", &recent);
+    insert("half-tags", 5, "tag", "done", old);
+    connection
+        .execute(
+            "INSERT INTO tag_changes (change_id, repo_id, operation_id, from_json, updated_at)
+             VALUES ('c', ?1, 'half-tags', '[]', ?2)",
+            params![bench.repo_id, old],
+        )
+        .expect("unfinished");
     for index in 0..2_000 {
         insert(&format!("n{index}"), 10 + index, "move", "done", &recent);
     }
@@ -572,8 +580,17 @@ fn old_records_are_removed() {
             )
             .expect("exists")
     };
-    let kept = ["old", "old-plan", "old-undone-plan", "beyond", "n0", "n1"].map(left);
-    assert_eq!(kept, [false, true, false, false, false, true]);
+    let kept = [
+        "old",
+        "old-plan",
+        "old-undone-plan",
+        "beyond",
+        "half-tags",
+        "n0",
+        "n1",
+    ]
+    .map(left);
+    assert_eq!(kept, [false, true, false, false, true, false, true]);
 }
 
 /// 同一时刻只有一个进程能动：别人拿着恢复锁时，这边报错，也不去收拾别人正在做的。

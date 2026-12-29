@@ -3,11 +3,11 @@
 use crate::MomoBakoApplication;
 use crate::backend::app::RepositoryQueryService;
 use crate::backend::services::repository::{
-    ManualGroupChange, MetadataAssetPatch, MetadataBatchRequest, MetadataBatchResponse,
-    MetadataCandidatesRequest,
+    LinkChangePreviewRequest, ManualGroupChange, MetadataAssetPatch, MetadataBatchRequest,
+    MetadataBatchResponse, MetadataCandidatesRequest,
 };
 use crate::dispatch::task_guard::{TaskHost, spawn_service};
-use crate::shell::{BatchChange, BatchMessage, BatchOutcome, FilesMessage};
+use crate::shell::{BatchChange, BatchMessage, BatchOutcome, FilesMessage, SourceEditMessage};
 
 use super::files_message;
 
@@ -27,6 +27,7 @@ pub(super) fn dispatch_batch(
         remove_tags: Vec::new(),
         patches: Vec::new(),
         group: None,
+        link: None,
         source: None,
     };
     match change {
@@ -43,6 +44,7 @@ pub(super) fn dispatch_batch(
         BatchChange::AdoptCandidates => request.adopt_candidates = true,
         BatchChange::Rating(rating) => request.rating = Some(rating),
         BatchChange::AddTag(tag) => request.add_tags.push(tag),
+        BatchChange::Link(link) => request.link = Some(link),
         BatchChange::RemoveTag(tag) => request.remove_tags.push(tag),
         BatchChange::Group { id, title } => request.group = Some(ManualGroupChange { id, title }),
         BatchChange::Fields(patches) => {
@@ -56,6 +58,29 @@ pub(super) fn dispatch_batch(
     run(app, context, repo_id, move |query| {
         query.update_metadata_batch(request)
     });
+}
+
+/// 改来源以前看会改成什么样。
+pub(super) fn preview_source(
+    app: &MomoBakoApplication,
+    context: &impl TaskHost,
+    request: LinkChangePreviewRequest,
+    ask: u64,
+) {
+    let finished = move |result| {
+        let message = SourceEditMessage::Previewed { ask, result };
+        files_message(FilesMessage::SourceEdit(message))
+    };
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "看来源会改成什么样",
+        move |error| finished(Err(error)),
+        |services| {
+            let query = services.repository_query.clone();
+            move || finished(query.preview_link_change(request))
+        },
+    );
 }
 
 /// 在任务线程里调用，结果交回批量编辑面板。

@@ -255,6 +255,9 @@ pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
                 asset_ids,
                 change,
             } => batch::dispatch_batch(app, context, repo_id, asset_ids, change),
+            FilesEffect::PreviewSource { request, ask } => {
+                batch::preview_source(app, context, request, ask)
+            }
             FilesEffect::PersistDisplayMode => {
                 app.shell.files.save_display_mode_file(&display_mode_path())
             }

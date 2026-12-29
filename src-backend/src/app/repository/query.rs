@@ -9,10 +9,10 @@ use crate::services::repository::{
     is_archive_path, AssetDetail, AssetGroupMembers, AssetProgress, CacheSnapshot, ContinueEntry,
     ContinueListRequest, FacetRequest, FacetResponse, FieldProfile, FieldProfileRequest,
     FileBrowserSnapshot, FilePreviewSourceResponse, FileReadRequest, GroupRequest, GroupResponse,
-    GroupsSummary, GroupsSummaryRequest, MetadataBatchRequest, MetadataBatchResponse,
-    MetadataCandidatesRequest, MetadataUpdateRequest, MetadataUpdateResponse, ProgressMarkRequest,
-    ProgressRecordRequest, RepositorySnapshot, RepositorySummary, ScopeEntriesRequest,
-    SearchRequest, SearchResponse,
+    GroupsSummary, GroupsSummaryRequest, LinkChangePreview, LinkChangePreviewRequest,
+    MetadataBatchRequest, MetadataBatchResponse, MetadataCandidatesRequest, MetadataUpdateRequest,
+    MetadataUpdateResponse, ProgressMarkRequest, ProgressRecordRequest, RepositorySnapshot,
+    RepositorySummary, ScopeEntriesRequest, SearchRequest, SearchResponse,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -130,6 +130,15 @@ impl RepositoryQueryService {
     ) -> Result<MetadataBatchResponse, String> {
         self.runtime
             .write(move |state| state.update_metadata_batch(request))
+    }
+
+    /// 看看改来源会改成什么样，不写任何东西。
+    pub fn preview_link_change(
+        &self,
+        request: LinkChangePreviewRequest,
+    ) -> Result<LinkChangePreview, String> {
+        self.runtime
+            .read(move |state| state.preview_link_change(request))
     }
 
     /// 请解析器从本地文件里读元数据候选，存进各素材等用户确认。读文件时不占写锁。

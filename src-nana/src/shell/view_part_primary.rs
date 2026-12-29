@@ -26,6 +26,7 @@ use super::route_files::FilesRouteSignals;
 use super::route_missing::MissingSignals;
 use super::route_playlists::PlaylistRouteSignals;
 use super::route_startup::{StartupSignals, StartupView};
+use super::tags::page::TagsSignals;
 use super::view_part::{BodyMode, PartCx, PartId, ShellPart, Swap, composing_under, first_root};
 use super::{MainRegion, ShellPage, ShellViewModel, WorkspacePanel};
 
@@ -45,6 +46,8 @@ pub(crate) enum RouteKey {
     Continue,
     /// 最近做过的事。
     Operations,
+    /// 标签。
+    Tags,
     /// 有仓库时的搜索结果。
     Search,
     /// 还没有资源库时的搜索面板。
@@ -87,6 +90,7 @@ impl RouteKey {
                 | WorkspacePanel::Trash
                 | WorkspacePanel::Continue
                 | WorkspacePanel::Operations
+                | WorkspacePanel::Tags
                 | WorkspacePanel::SmartFolder
                 | WorkspacePanel::Playlist => Self::Empty,
             },
@@ -96,6 +100,7 @@ impl RouteKey {
                 }
                 WorkspacePanel::Continue => Self::Continue,
                 WorkspacePanel::Operations => Self::Operations,
+                WorkspacePanel::Tags => Self::Tags,
                 WorkspacePanel::Playlist => Self::Playlists,
                 WorkspacePanel::Logs => Self::Logs,
                 WorkspacePanel::Extensions => Self::Extensions,
@@ -124,6 +129,7 @@ fn route_view(route: RouteKey, signals: RouteSignals, hot: HotSignals) -> AnyVie
         RouteKey::Files => super::route_files::view(signals.files, hot),
         RouteKey::Continue => super::route_continue::view(signals.continues),
         RouteKey::Operations => super::operations::view::view(signals.operations),
+        RouteKey::Tags => super::tags::page::view(signals.tags),
         RouteKey::Playlists => super::route_playlists::view(signals.playlists, hot),
     }
 }
@@ -143,6 +149,7 @@ pub(crate) struct RouteSignals {
     continues: ContinueSignals,
     clients: ClientSignals,
     operations: OperationSignals,
+    tags: TagsSignals,
     playlists: PlaylistRouteSignals,
 }
 
@@ -159,6 +166,7 @@ impl RouteSignals {
             continues: ContinueSignals::new(model),
             clients: ClientSignals::new(model),
             operations: OperationSignals::new(model),
+            tags: TagsSignals::new(model),
             playlists: PlaylistRouteSignals::new(model),
         }
     }
@@ -181,6 +189,7 @@ impl RouteSignals {
             RouteKey::Continue => self.continues.write(model),
             RouteKey::Clients => self.clients.write(model),
             RouteKey::Operations => self.operations.write(model),
+            RouteKey::Tags => self.tags.write(model),
             RouteKey::Playlists => self.playlists.write(model),
         }
     }
