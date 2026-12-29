@@ -252,7 +252,8 @@ fn crowded(name: &str) -> (Bench, String, impl Drop) {
 }
 
 /// 十万件的合集、五万件的文件夹：拖一件、撤销删合集各要多久。很慢，平时不跑：
-/// `cargo test -p momobako-backend --lib order_scale -- --ignored --nocapture`。
+/// `cargo test --release -p momobako-backend --lib order_scale -- --ignored --nocapture`。
+/// 上限照发布档定的，撤销删合集那里约 2.1 秒；调试档要慢一倍，会压着 4 秒的线。
 #[test]
 #[ignore = "十万件很慢，只在需要时手动跑"]
 fn order_scale_drags_in_time() {
