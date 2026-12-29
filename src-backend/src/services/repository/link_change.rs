@@ -106,6 +106,8 @@ impl<'f> Part<'f> {
     }
 
     /// 换好的网址，里面没有这一段时是空的。协议和主机名不分大小写，路径分。
+    ///
+    /// 换的是主机名或者网址的开头时，接上剩下的路径要正好一个斜杠（[`join`]）；照文字换的不补也不去。
     fn replaced(&self, address: &str, to: &str) -> Option<String> {
         match self {
             Self::Text(from) => address.contains(from).then(|| address.replace(from, to)),
@@ -115,7 +117,7 @@ impl<'f> Part<'f> {
                 if !same(head, known) {
                     return None;
                 }
-                after_path(rest, path).map(|rest| format!("{to}{rest}"))
+                after_path(rest, path).map(|rest| join(to, rest, path))
             }
             Self::Host { host, path } => {
                 let (origin, rest) = split_origin(address);
@@ -128,13 +130,14 @@ impl<'f> Part<'f> {
                     return None;
                 }
                 if scheme_end(to).is_some() {
-                    return Some(format!("{to}{rest}"));
+                    return Some(join(to, rest, path));
                 }
                 // 没有写端口的，原来的端口留着，跟在新的主机名后面。
                 let port = if wanted_port.is_empty() { port } else { "" };
                 let (new, folder) = to.split_at(to.find('/').unwrap_or(to.len()));
                 let head = &origin[..start];
-                Some(format!("{head}{new}{port}{folder}{rest}"))
+                let place = join(&format!("{new}{port}{folder}"), rest, path);
+                Some(format!("{head}{place}"))
             }
         }
     }
@@ -169,12 +172,29 @@ fn split_port(host: &str) -> (&str, &str) {
     host.split_at(port.unwrap_or(host.len()))
 }
 
+/// 网址里断得开的地方。
+const EDGES: [char; 4] = ['/', '?', '#', '&'];
+
 /// `rest` 以 `path` 开头、又断在分界上时，后面剩下的。
 fn after_path<'r>(rest: &'r str, path: &str) -> Option<&'r str> {
     let left = rest.strip_prefix(path)?;
-    let edges = ['/', '?', '#', '&'];
-    let whole = path.is_empty() || path.ends_with(edges) || path.ends_with('=');
-    (whole || left.is_empty() || left.starts_with(edges)).then_some(left)
+    let whole = path.is_empty() || path.ends_with(EDGES) || path.ends_with('=');
+    (whole || left.is_empty() || left.starts_with(EDGES)).then_some(left)
+}
+
+/// 新的开头接上剩下的 `rest`：两边都有斜杠时去掉一个，都断不开时补一个，免得剩下的粘进主机名或前一段路径里。
+/// `path` 是换掉的那段里主机名后面的部分，断在 `=` 后面的是换参数，新的开头带着路径时原样接上。
+fn join(head: &str, rest: &str, path: &str) -> String {
+    let value = path.ends_with('=') && !split_origin(head).1.is_empty();
+    if rest.is_empty() || value {
+        return format!("{head}{rest}");
+    }
+    let apart = head.ends_with(EDGES) || head.ends_with('=') || rest.starts_with(EDGES);
+    match rest.strip_prefix('/').filter(|_| head.ends_with('/')) {
+        Some(rest) => format!("{head}{rest}"),
+        None if apart => format!("{head}{rest}"),
+        None => format!("{head}/{rest}"),
+    }
 }
 
 /// 像不像域名：至少两段，每段是字母、数字和短横，最后一段不全是数字。
@@ -300,8 +320,9 @@ fn more_addresses(metadata: &Metadata) -> &[serde_json::Value] {
 /// 只收 http(s) 网址，照用户写的存，只去掉首尾空白。
 fn web_address(text: &str) -> Result<String, String> {
     let text = text.trim();
-    let valid = reqwest::Url::parse(text)
-        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
+    // 解析时会跳过多出来的斜杠，把路径当成主机名。
+    let hosted = scheme_end(text).is_some_and(|start| !text[start..].starts_with('/'));
+    let valid = hosted && reqwest::Url::parse(text).is_ok_and(|url| url.has_host());
     if valid {
         Ok(text.to_string())
     } else {
@@ -439,6 +460,60 @@ mod tests {
                 Some("https://a.test/w/1"),
             ),
             (
+                "https://old.test/",
+                "https://new.test",
+                "https://old.test/works/1",
+                Some("https://new.test/works/1"),
+            ),
+            (
+                "https://old.test/",
+                "https://new.test",
+                "https://old.test/?p=1",
+                Some("https://new.test?p=1"),
+            ),
+            (
+                "old.test/",
+                "new.test",
+                "https://old.test/1",
+                Some("https://new.test/1"),
+            ),
+            (
+                "old.test/",
+                "https://new.test",
+                "https://old.test/1",
+                Some("https://new.test/1"),
+            ),
+            (
+                "https://old.test",
+                "https://new.test/",
+                "https://old.test/works/1",
+                Some("https://new.test/works/1"),
+            ),
+            (
+                "old.test",
+                "new.test/",
+                "https://old.test:80/works/1",
+                Some("https://new.test:80/works/1"),
+            ),
+            (
+                "https://old.test/?id=",
+                "https://new.test/p-",
+                "https://old.test/?id=5",
+                Some("https://new.test/p-5"),
+            ),
+            (
+                "https://old.test/?id=",
+                "https://new.test",
+                "https://old.test/?id=5",
+                Some("https://new.test/5"),
+            ),
+            (
+                "/works/",
+                "/w",
+                "https://a.test/works/1",
+                Some("https://a.test/w1"),
+            ),
+            (
                 "id=1",
                 "id=2",
                 "https://a.test/?id=1",
@@ -458,6 +533,9 @@ mod tests {
             "link": "https://a.test/1", "sourceUrl": "https://b.test/1"
         }));
         assert!(patch(&replace("https://a.test", "ftp://a.test"), &current).is_err());
+        // 主机名换成空的，后面的路径不能顶上去当主机名。
+        assert!(patch(&replace("a.test", ""), &current).is_err());
+        assert!(patch(&replace("a.test/", ""), &current).is_err());
         for address in ["", "a.test", "javascript:alert(1)", "http://"] {
             assert!(check(&set(address, true)).is_err(), "{address}");
         }
