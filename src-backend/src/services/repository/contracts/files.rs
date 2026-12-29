@@ -43,8 +43,7 @@ pub struct EagleLibraryImportSummary {
     pub imported_smart_folders: usize,
     pub imported_repository_actions: usize,
     pub imported_tag_groups: usize,
-    pub imported_alias_groups: usize,
-    pub imported_hardlink_groups: usize,
+    pub imported_collections: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]

@@ -10,7 +10,6 @@ use super::*;
 use duplicates::{Existing, Library};
 use naming::Names;
 use rules::Rules;
-use staging::Companion;
 use take::Already;
 
 mod settle;
@@ -119,8 +118,6 @@ pub(in super::super) struct Placed {
     pub(in super::super) is_folder: bool,
     /// 里面每个文件的素材编号；自己就是文件时只有它自己。
     pub(in super::super) asset_ids: Vec<String>,
-    /// 同一份内容的另外几处，路径和素材编号。
-    pub(in super::super) companions: Vec<(String, Option<String>)>,
 }
 
 /// 拿着写锁调用。没有一项放进库里就出错时，计划作废；放了一部分才出错的，留着计划下次接着做。
@@ -375,10 +372,6 @@ impl Commit<'_> {
                 .names
                 .claim(&parcel.parent, &parcel.name, parcel.is_folder);
             parcel.target = Some(target);
-            for companion in &mut parcel.companions {
-                let target = self.names.claim(&companion.parent, &companion.name, false);
-                companion.target = Some(target);
-            }
             to_place.push(at);
         }
         Ok(to_place)
@@ -454,8 +447,6 @@ impl Commit<'_> {
                     .clone()
                     .map(|target| (target, parcel.is_folder)),
             );
-            let companions = parcel.companions.iter();
-            targets.extend(companions.filter_map(|one| Some((one.target.clone()?, false))));
         }
         let targets = targets
             .iter()
@@ -541,37 +532,6 @@ impl Commit<'_> {
         let placed = self.put_one(operation, slot, target.clone())?;
         *renamed |= placed != target;
         parcel.target = Some(placed);
-        for companion in &mut parcel.companions {
-            let Companion {
-                staged,
-                parent,
-                name,
-                target,
-                ..
-            } = companion;
-            let Some(wanted) = target.clone() else {
-                continue;
-            };
-            let slot = Slot {
-                staged,
-                parent,
-                name,
-                is_folder: false,
-            };
-            // 主要的那份已经放好了，少了另外一处也算收进来了。
-            let placed = self.put_one(operation, slot, wanted.clone());
-            *target = placed
-                .inspect_err(|error| {
-                    log(
-                        "warn",
-                        "companionFailed",
-                        "同一份内容的另一处没放成。",
-                        serde_json::json!({ "path": wanted, "error": error }),
-                    );
-                })
-                .ok();
-            *renamed |= *target != Some(wanted);
-        }
         Ok(())
     }
 
@@ -636,21 +596,17 @@ fn files_in(parcel: &Parcel) -> Vec<String> {
     parcel.files.iter().map(path).collect()
 }
 
-/// 这一项和它的另外几处各是什么内容。
+/// 这一项里每个文件是什么内容。
 fn known_contents(parcel: &Parcel) -> Vec<(String, KnownContent)> {
     let known = |file: &staging::StagedFile| KnownContent {
         size_bytes: file.stamp.0,
         modified_at: file.stamp.1.clone(),
         hash: file.hash.clone(),
     };
-    let own = files_in(parcel)
+    files_in(parcel)
         .into_iter()
-        .zip(parcel.files.iter().map(known));
-    let others = parcel.companions.iter().filter_map(|one| {
-        let file = parcel.files.first()?;
-        Some((one.target.clone()?, known(file)))
-    });
-    own.chain(others).collect()
+        .zip(parcel.files.iter().map(known))
+        .collect()
 }
 
 fn link(source: &str, target: String, linked: bool) -> HardlinkCopyOutcome {

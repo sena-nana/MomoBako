@@ -54,6 +54,32 @@ fn rich_sample_snapshot_contains_alias_and_repository_state() {
         .is_some_and(|item| item.protected));
 }
 
+/// 文件夹的说明、图标和颜色跟着仓库状态交给宿主；宿主写回仓库状态时，Eagle 里的不变。
+#[test]
+fn folder_notes_are_described_and_kept_on_write() {
+    let repo_root = copy_fixture_library("EagleLibraryRichSample.library");
+    let file = repo_root.join("metadata.json");
+    let read = || -> Value { serde_json::from_slice(&fs::read(&file).unwrap()).unwrap() };
+    let mut library = read();
+    library["folders"][1]["description"] = json!("往年的");
+    library["folders"][1]["iconColor"] = json!("red");
+    fs::write(&file, library.to_string()).unwrap();
+    let describe = || {
+        let state = load_snapshot(&repo_root).unwrap().repository_state;
+        serde_json::to_value(state).unwrap()["folderInfoByPath"].clone()
+    };
+    let expected = json!({ "Archive": { "note": "往年的", "color": "red" } });
+    assert_eq!(describe(), expected);
+
+    let payload: PluginPayload = serde_json::from_value(json!({
+        "repoRoot": repo_root,
+        "directoryMetadataByPath": { "Archive": { "protected": false, "passwordTip": null } },
+    }))
+    .unwrap();
+    write_repository_state(&repo_root, &payload).unwrap();
+    assert_eq!(describe(), expected);
+}
+
 /// 验证素材元数据回写会更新 Eagle sidecar。
 #[test]
 fn write_asset_metadata_updates_eagle_sidecar() {

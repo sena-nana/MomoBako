@@ -309,7 +309,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - Request includes `repoId`, optional `parentPath`, `libraryPath`, and `mode: "copy" | "move"`.
   - Runs as the long task `momobako.eagle.import`; the host's built-in importer (`src-backend/src/services/repository/eagle_import/`) reads the library and hands its files to the gather pipeline (see Gather API), so names, duplicates, origins and undo work as for every other entry. There is no separate importer plugin.
   - `mode: "move"` removes an Eagle item only after its files are in the library and their hashes were read back.
-  - Response includes the refreshed file-browser snapshot plus `summary` and structured `warnings`; report data is delivered through the API payload.
+  - Response includes the refreshed file-browser snapshot plus `summary` (`importedFiles`, `importedDirectories`, `importedTrashEntries`, `importedShortcuts`, `importedSmartFolders`, `importedRepositoryActions`, `importedTagGroups`, `importedCollections`) and structured `warnings`; report data is delivered through the API payload.
 - `POST /repositories/{repoId}/files:move`
   - Request body includes repository-relative `sourcePaths`, target `parentPath` and optional `expected` (see Acting on a list)
   - Moving into the original parent directory is rejected as a no-op.
@@ -513,7 +513,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
     - `position` starts at 1 and follows `order` (numbers compare as numbers, including `3/12`; other text compares in natural order, so `2.mp3` comes before `10.mp3`; missing values last), then path. `title` falls back to the first `by` value. `key` is opaque and stable while the kind and `by` values stay the same.
     - `RepositoryQueryService::list_group_members({ repoId, assetId })` returns `{ group, members[] }` for the whole repository, or null when the asset is in no group. Members are in `position` order: `{ assetId, path, extension, isVirtual, sizeBytes, title, note, modifiedAt, number, unit, durationMs, thumbnailPath, progress }`. `title` is the `memberTitle` field, else the file name without extension; `number` is the whole number of the `order` field the member is numbered by when `unit` is declared, else null, and `unit` is the counting word of that number, null without one; `note` lists the `memberNote` fields that have a value as `[field, value]`, in the declared order; `noun` is the word cards and headings count members with, such as `个版本`, and defaults to `unit`; `thumbnailPath` is the absolute path of the picture the file list would show for it, or null. Desktop lists them under the preview, as pictures when the file is a video; when the group has audio or video, lyrics, covers and documents in it are left out of the list, shuffle and add-to-playlist.
   - Virtual entries are indexed, searchable, and playlist-compatible even when there is no real source file under the repository root.
-  - `aliasPaths` lists additional repository-relative locations for Eagle multi-folder aliases; every alias remains a normal asset row and may be linked by hardlink or fallback copy.
+  - `aliasPaths` lists additional repository-relative locations for the aliases of a mounted Eagle library and of libraries imported by older versions; every alias remains a normal asset row and may be linked by hardlink or fallback copy.
   - `folderMetadata` currently carries `protected` and optional `passwordTip` as migration hints only; MomoBako does not store Eagle plaintext passwords and does not block folder access.
 - `canUndo` / `canRedo` on asset detail say whether the next operation Ctrl+Z / Ctrl+Y would take back or redo in this window touched this asset. There is no undo per asset; see Operation Record API.
 - `POST /repositories/{repoId}/assets/{assetId}:restore`
@@ -814,8 +814,8 @@ A result may hold a hundred thousand files, so listing and reading are two calls
 
 ## Eagle Import Notes
 
-- An Eagle item in several folders is imported as one asset: the first folder it is in becomes its folder on disk, every other one a collection of the same name and nesting, with the item in it. No link or copy is made. The id of such a collection is derived from the library and the Eagle folder id, so importing again adds to it instead of making another one. Libraries imported before this keep their hard links and copies (`asset_alias_groups` / `asset_alias_members`); the duplicates page can merge them.
-- Notes, icons and colors of Eagle folders become those of the folder and of the collection.
+- An Eagle item in several folders is imported as one asset: the first folder it is in becomes its folder on disk, every other one a collection of the same name and nesting, with the item in it. No link or copy is made. The id of such a collection is derived from the library and the Eagle folder id, so importing again adds to it instead of making another one, and a name, note, icon or color changed since then stays. A folder above such a collection becomes a collection too, to hold it. Libraries imported before this keep their hard links and copies (`asset_alias_groups` / `asset_alias_members`); the duplicates page can merge them.
+- Notes, icons and colors of Eagle folders become those of the folder and of the collection. They are written with the import and undone with it.
 - Eagle `quickAccess` is imported into repository shortcuts, and Eagle `tagsGroups` becomes repository-level tag groups.
 - Eagle `actions.json` is imported into repository actions and steps. Recognized metadata/tag steps become MomoBako native steps; unknown or dangerous steps are preserved as `unsupported`, keep their raw payload, and disable the containing action by default.
 - Eagle folder passwords are explicitly out of scope. MomoBako does not read, store, hash, export, or enforce Eagle plaintext `password`; it only stores `protected=true` and optional `passwordTip` for display as migration hints.
@@ -825,6 +825,7 @@ A result may hold a hundred thousand files, so listing and reading are two calls
 - `momobako.source.eagle-library` mounts an Eagle `.library` directory as a source repository. The Eagle directory remains the business source of truth; host-managed repository state lives under the repository service data directory.
 - Mounted Eagle assets keep source-native sidecars. File operations, asset metadata saves, undo/redo, and repository-level object edits call back into the source plugin so Eagle JSON stays in sync with the host read model.
 - Eagle multi-folder membership is exposed as multiple logical file paths that share the same `sharedAssetId`. The host rebuilds alias relations from that shared asset id during sync.
+- Notes, icons and colors of mounted Eagle folders are replaced on every sync, apart from the values the user wrote in MomoBako, which cover them and are not written to Eagle.
 - Mounted Eagle repository state comes from `metadata.json`, `tags.json`, `saved-filters.json`, `actions.json`, and `images/*.info/metadata.json`.
 
 ## System Log API
@@ -1051,7 +1052,7 @@ A result may hold a hundred thousand files, so listing and reading are two calls
   - Source backends may expose:
     - `filesystem.describeRepositoryState`
       - Request: `{ repoRoot, config }`
-      - Response: `{ directoryMetadataByPath, quickAccess, tagGroups, smartFolders, repositoryActions, trashEntries }`
+      - Response: `{ directoryMetadataByPath, folderInfoByPath?, quickAccess, tagGroups, smartFolders, repositoryActions, trashEntries }`. `folderInfoByPath` maps a folder path to `{ note?, icon?, color? }`; it is only read, never written back.
     - `filesystem.writeAssetMetadata`
       - Request: `{ repoRoot, config, path, sharedAssetId?, metadata, previousMetadata?, operation? }`
       - Used by metadata saves plus undo/redo to write source-native sidecars before the host commits its own database transaction.
@@ -1151,7 +1152,7 @@ A result may hold a hundred thousand files, so listing and reading are two calls
 - `filesystem.listFiles`、`listTree`、`listDirectory` 和 `describeRepositoryState` 的请求可以带 `page: { cursor?, maxBytes, limit }`。宿主每次都带，第一次没有 `cursor`；`maxBytes` 是 2 MiB，按序列化后的字节算，`limit` 是 20000 项。
 - 插件看到 `page` 时答复 `{ entries, nextCursor? }`，没有 `nextCursor` 就是交完了。单独一项就超过 `maxBytes` 的自己占一批；连一次收发都装不下的，插件报错并写明是哪一项。
 - 分批的 `listTree` 交平的列表：每项是 `{ path, label, fileCount?, children: [] }`，上级在下级以前，同级按显示的顺序；上级是 `path` 去掉最后一段。宿主拼成树。上级没有列出来就报错。
-- 分批的 `describeRepositoryState` 每项是 `{ list, key?, value }`：`list` 是不分批时的字段名，`key` 只有 `directoryMetadataByPath` 用（文件夹路径）；同一个 `list` 里有的带、有的不带就报错。同一个 `list` 里按原来的顺序。
+- 分批的 `describeRepositoryState` 每项是 `{ list, key?, value }`：`list` 是不分批时的字段名，`key` 只有 `directoryMetadataByPath` 和 `folderInfoByPath` 用（文件夹路径）；同一个 `list` 里有的带、有的不带就报错。同一个 `list` 里按原来的顺序。
 - `cursor` 只对这个插件有意义。第一次请求时插件列完整份留在内存里，后面的批从这一份里取，所以途中有增删也不会错位。交完、同一个请求又从头开始、放了 5 分钟没人取、或者留着的超过 8 份时它最久没人取，这一份就丢掉。游标认不出来时错误以 `momobako.page_lost` 开头，宿主从头再列：同步计入一次同步最多三遍的上限；别的地方最多也是三次。
 - 旧写法照样能用。请求没有 `page` 的，插件整份交回，形状和以前一样；插件不认识 `page`、整份交回的，宿主照收。
 - 宿主同一时间只让一处取同一份列表。取的途中能取消。已知情况：占着写锁的同步碰上别处正在取同一份列表时，要等那一份全部取完才轮到，这段时间别的写操作也跟着等。按路径去重，留先到的；游标没有前进、有下一批却没带来新内容、或者超过 10000 批，都报错。整份收齐以前不拿来判断文件丢没丢。
