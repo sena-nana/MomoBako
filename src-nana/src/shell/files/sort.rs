@@ -3,13 +3,13 @@
 //! 排序由后端在分页以前做（`docs/api-design.md` 的 `sort`），这里不重排已经读回的行。默认顺序（名称升序）
 //! 不带 `sort`，和一直以来的请求一样。按来源顺序分页的资源库不能排，见 `FileContext::sortable`。
 
-use std::collections::BTreeSet;
+use std::collections::HashMap;
 
 use crate::backend::services::repository::{FileBrowserSnapshot, SearchSort};
 
 use super::super::field_labels::field_label;
 use super::browse::{BrowsePending, INITIAL_PAGE_SIZE};
-use super::{DisplayMode, FileContext, FilesEffect, FilesState};
+use super::{DisplayMode, FileContext, FileRow, FilesEffect, FilesState};
 
 /// 请求里元数据字段的前缀。
 const METADATA_PREFIX: &str = "metadata.";
@@ -206,10 +206,63 @@ impl FilesState {
     }
 
     /// 照手动次序看的文件夹换成这些。变了返回真。
-    pub(in crate::shell) fn set_manual_folders(&mut self, folders: BTreeSet<String>) -> bool {
-        let changed = self.manual_folders != folders;
-        self.manual_folders = folders;
+    /// 每条消息归约完都来问，先比再抄。`folders` 要排好先后。
+    pub(in crate::shell) fn set_manual_folders<'a>(
+        &mut self,
+        folders: impl Iterator<Item = &'a String> + Clone,
+    ) -> bool {
+        let changed = !self.manual_folders.iter().eq(folders.clone());
+        if changed {
+            self.manual_folders = folders.cloned().collect();
+        }
         changed
+    }
+
+    /// 眼前的列表当场排好了，后端还在记：先不重读，在途的读取也不用。
+    pub(in crate::shell) fn hold_order(&mut self) {
+        self.order_held = true;
+    }
+
+    pub(in crate::shell) fn release_order(&mut self) {
+        self.order_held = false;
+    }
+
+    /// 眼前的列表里把 `moved` 照给的先后挪到 `before` 前面；没有 `before` 时排到最后一个 `ours` 后面。
+    ///
+    /// 每行最多挪两次：先取出要挪的、别的往前靠，再整段插进去。十万行时也只走一遍。
+    pub(in crate::shell) fn rearrange(
+        &mut self,
+        ctx: &FileContext,
+        moved: &[String],
+        before: Option<&str>,
+        ours: impl Fn(&FileRow) -> bool,
+    ) {
+        let ranks = moved.iter().enumerate();
+        let ranks = ranks
+            .map(|(rank, id)| (id.as_str(), rank))
+            .collect::<HashMap<_, _>>();
+        let rows: &mut Vec<FileRow> = if ctx.is_virtual() {
+            &mut self.virtual_rows
+        } else {
+            &mut self.rows
+        };
+        let mut taken = Vec::with_capacity(moved.len());
+        rows.retain_mut(|row| {
+            let rank = row.asset_id.as_deref().and_then(|id| ranks.get(id));
+            if let Some(rank) = rank {
+                taken.push((*rank, std::mem::take(row)));
+            }
+            rank.is_none()
+        });
+        taken.sort_by_key(|(rank, _)| *rank);
+        let at = match before {
+            Some(id) => rows
+                .iter()
+                .position(|row| row.asset_id.as_deref() == Some(id)),
+            None => rows.iter().rposition(ours).map(|last| last + 1),
+        };
+        let at = at.unwrap_or(rows.len());
+        rows.splice(at..at, taken.into_iter().map(|(_, row)| row));
     }
 
     /// 只记下选了什么排序并存盘，列表先不动。
@@ -284,6 +337,7 @@ impl FilesState {
             INITIAL_PAGE_SIZE
         };
         self.loading_more = false;
+        self.order_held = false;
         self.pending = Some(BrowsePending {
             repo_id: repo_id.clone(),
             path: path.clone(),
@@ -305,7 +359,7 @@ impl FilesState {
 
     /// 快照是不是换排序以前请求的。
     ///
-    /// 换排序总会重读，所以过期的那一份丢掉就行，在途的读取照旧等着。不能排的资源库没有顺序可比，
+    /// 换排序总会重读，次序记好以后也会，所以过期的那一份丢掉就行，在途的读取照旧等着。不能排的资源库没有顺序可比，
     /// 从不过期。
     pub(in crate::shell) fn stale_order(
         &self,
@@ -313,6 +367,7 @@ impl FilesState {
         snapshot: &FileBrowserSnapshot,
     ) -> bool {
         let order = self.order_at(&snapshot.current_path, ctx.trash);
-        ctx.sortable && !ctx.is_virtual() && snapshot.sort != order.request()
+        let held = self.order_held && snapshot.current_path == self.current_path;
+        ctx.sortable && !ctx.is_virtual() && (held || snapshot.sort != order.request())
     }
 }

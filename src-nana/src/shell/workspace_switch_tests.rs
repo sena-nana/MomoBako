@@ -449,7 +449,7 @@ fn refreshing_the_same_repository_syncs_then_rereads_the_current_directory() {
     }));
     assert_eq!(
         StatusLine::project(&model),
-        StatusLine::Busy,
+        StatusLine::Busy(crate::shell::status::SYNCING),
         "状态区写「正在同步仓库状态」"
     );
     let row = model.operation.shown().cloned().expect("加载资源库");
@@ -481,7 +481,10 @@ fn refreshing_the_same_repository_syncs_then_rereads_the_current_directory() {
     assert_eq!(body_mode(&model), BodyMode::Workbench);
     let generation = model.workspace.list_generation;
     assert!(sync_requested(&mut model, ALPHA), "先同步资源库");
-    assert_eq!(StatusLine::project(&model), StatusLine::Busy);
+    assert_eq!(
+        StatusLine::project(&model),
+        StatusLine::Busy(crate::shell::status::SYNCING)
+    );
 
     model.reduce(ShellMessage::RepositorySynced {
         generation,
@@ -519,7 +522,7 @@ fn refreshing_the_same_repository_syncs_then_rereads_the_current_directory() {
     );
     assert_eq!(
         StatusLine::project(&model),
-        StatusLine::Busy,
+        StatusLine::Busy(crate::shell::status::SYNCING),
         "读目录时还在同步仓库状态"
     );
 
@@ -581,7 +584,10 @@ fn a_failed_reread_falls_back_to_the_root_directory() {
             _ => None,
         });
     assert_eq!(browse.as_deref(), Some(""), "退回根目录");
-    assert_eq!(StatusLine::project(&model), StatusLine::Busy);
+    assert_eq!(
+        StatusLine::project(&model),
+        StatusLine::Busy(crate::shell::status::SYNCING)
+    );
     model.reduce(ShellMessage::FileBrowserLoaded(Ok(directory(
         ALPHA,
         "",

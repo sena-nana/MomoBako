@@ -198,18 +198,14 @@ fn sort_scene() -> ShellViewModel {
     };
     model.reduce(ShellMessage::Files(FilesMessage::SetSort(sort)));
     let effects = model.collections.take_effects().into_iter();
-    let done = effects.filter_map(|effect| match effect {
-        CollectionEffect::SetOrder(_, done) => Some(done),
+    let orders = effects.filter_map(|effect| match effect {
+        CollectionEffect::Order { task_id, .. } => Some(task_id),
         _ => None,
     });
     let rows = model.files.virtual_rows.to_vec();
-    if let Some(done) = done.last() {
-        let saved = CollectionMessage::Saved {
-            repo_id: REPO_ID.into(),
-            done,
-            result: Ok(()),
-        };
-        send(&mut model, saved);
+    if let Some(task_id) = orders.last() {
+        let result = Ok(());
+        send(&mut model, CollectionMessage::Ordered { task_id, result });
         answer_filter(&mut model, rows);
     }
     let spot = Spot::List {

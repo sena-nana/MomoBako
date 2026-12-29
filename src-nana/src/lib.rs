@@ -323,8 +323,8 @@ impl ApplicationState for MomoBakoApplication {
             self.book.queue(&self.shell.read, message);
         }
         if let ShellMessage::Tray(action) = message {
-            window_host::on_tray(&mut self.shell, context, action);
-            return RuntimeProgramUpdate::default();
+            window_host::on_tray(self, context, action);
+            return RuntimeProgramUpdate::redraw(context.window_id());
         }
         let Some((id, window)) = windows.iter_mut().next() else {
             return RuntimeProgramUpdate::default();
@@ -340,6 +340,9 @@ impl ApplicationState for MomoBakoApplication {
         self.shell.reduce(message);
         dispatch::queued(self, context);
         window_host::after_update(self, context);
+        if self.shell.input.closing() {
+            window_host::save_before_close(self);
+        }
         let maximized = context.geometry().maximized;
         let window_commands = self.shell.input.take_platform_commands(*id, maximized);
         // 服务派发和宿主请求可能在归约以外写下失败，同步视图之前收进状态区。

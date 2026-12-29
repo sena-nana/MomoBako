@@ -36,7 +36,7 @@ pub(super) fn update(model: &mut ShellViewModel, spot: Option<Spot>, folder: Opt
     }
 }
 
-fn resolve(model: &ShellViewModel, spot: Spot) -> Option<Placing> {
+fn resolve(model: &mut ShellViewModel, spot: Spot) -> Option<Placing> {
     let session = model.input.session.as_ref()?;
     match spot {
         Spot::Collection(id) => {
@@ -49,8 +49,12 @@ fn resolve(model: &ShellViewModel, spot: Spot) -> Option<Placing> {
             Some(Placing::Collection { id, name })
         }
         Spot::List { target, after } => {
-            let slot = order::slot(model, &session.paths, target.as_deref(), after)?;
-            Some(Placing::Order(slot))
+            let (paths, mut cards) = (session.paths.clone(), session.cards.clone());
+            let slot = cards.slot(model, &paths, target.as_deref(), after);
+            if let Some(session) = &mut model.input.session {
+                session.cards = cards;
+            }
+            slot.map(Placing::Order)
         }
     }
 }
@@ -72,9 +76,8 @@ pub(super) fn folder_under(
 pub(super) fn look(model: &mut ShellViewModel, at: (f32, f32)) {
     let text = words(model).unwrap_or_default();
     model.input.drop_tip = DropTip { text, at };
-    if model.input.drag_pile.looks.is_empty() {
-        let paths = model.input.dragged_paths.clone();
-        model.input.drag_pile = DragPile::of(model, &paths, at);
+    if !model.input.drag_pile.made {
+        model.input.drag_pile = DragPile::of(model, &model.input.dragged_paths, at);
     }
     model.input.drag_pile.at = at;
 }
@@ -107,7 +110,9 @@ pub(super) fn finish(model: &mut ShellViewModel) -> bool {
         return false;
     };
     match placing {
-        Placing::Collection { id, .. } => collections::members::put(model, &id, session.assets),
+        Placing::Collection { id, .. } => {
+            collections::members::put(model, &id, session.assets.to_vec());
+        }
         Placing::Order(slot) => order::arrange(model, &session.paths, &slot),
     }
     true

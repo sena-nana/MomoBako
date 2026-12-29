@@ -70,7 +70,10 @@ fn host_failures_show_until_the_next_operation_starts() {
         result: Ok(serde_json::Value::Null),
     }));
     assert_eq!(failure(&model), None);
-    assert_eq!(StatusLine::project(&model), StatusLine::Busy);
+    assert_eq!(
+        StatusLine::project(&model),
+        StatusLine::Busy(crate::shell::status::SYNCING)
+    );
 }
 
 #[test]
@@ -230,7 +233,7 @@ fn busy_shows_while_loading_and_failures_win() {
     });
     assert_eq!(
         StatusLine::project(&model),
-        StatusLine::Busy,
+        StatusLine::Busy(crate::shell::status::SYNCING),
         "读素材详情时忙碌"
     );
     reveal_fails(&mut model, "拒绝访问。");

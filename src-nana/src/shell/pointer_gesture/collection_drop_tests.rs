@@ -1,6 +1,6 @@
 // 拖到侧栏的合集是放进去，拖到侧栏的文件夹是移动，在列表里拖是排先后：三种提示和松手各做什么。
 
-use crate::backend::services::repository::Collection;
+use crate::backend::services::repository::{Collection, OrderChange};
 use crate::shell::collections::{CollectionEffect, CollectionMessage, Shelf, collection_message};
 
 /// 侧栏里有文件夹「照片」和合集「投稿候选」，列表里是 a、b、c 三张图。
@@ -70,7 +70,7 @@ fn drop_at(
     let effects = model.collections.take_effects().into_iter();
     effects
         .filter(|effect| {
-            matches!(effect, CollectionEffect::SetMembers(_) | CollectionEffect::Arrange(..))
+            matches!(effect, CollectionEffect::SetMembers(_) | CollectionEffect::Order { .. })
         })
         .collect()
 }
@@ -121,7 +121,8 @@ fn dropping_on_a_folder_moves_and_in_the_list_arranges() {
     assert_eq!(model.input.drop_tip.text, "排到「b.png」前面，以后按你排的顺序");
     assert!(model.input.drop_line.width > 0.0, "画着会插进去的地方");
     let effects = drop_at(&mut model, &mut window, &mut input, to);
-    let [CollectionEffect::Arrange(request, _)] = effects.as_slice() else {
+    let [CollectionEffect::Order { change: OrderChange::Arrange(request), .. }] = effects.as_slice()
+    else {
         panic!("应当排次序：{effects:?}");
     };
     assert_eq!(request.move_ids, ["id-c.png"]);
@@ -155,7 +156,7 @@ fn the_end_of_the_list_and_the_dragged_card_itself() {
     pointer(&mut model, &mut window, &mut input, PointerPhase::Cancel, blank.0, blank.1);
     prepare_motion(&mut model, &mut window);
     let effects = model.collections.take_effects();
-    let arranged = |effect: &CollectionEffect| matches!(effect, CollectionEffect::Arrange(..));
+    let arranged = |effect: &CollectionEffect| matches!(effect, CollectionEffect::Order { .. });
     assert!(!effects.iter().any(arranged), "取消了不排");
     assert_eq!(model.input.placing, None);
 }

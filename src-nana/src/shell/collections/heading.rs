@@ -1,34 +1,21 @@
 //! 标题上直接改的东西：合集的名字，合集和文件夹的说明、图标和颜色。
 //!
-//! 没存的字跟着「哪个资源库的哪个地方」一起记，不跟着眼前的页面：离开输入框、回车时存；换了地方、换了资源库时，
-//! 归约结束把不是眼前这里的都存掉。所以输入框的消息晚到、焦点没来得及离开，字都不会丢，也不会写到别的地方上。
-//! 没存上的放回来。
+//! 没存好的字跟着「哪个资源库的哪个地方」一起记（`drafts.rs`），不跟着眼前的页面：离开输入框、回车时存；换了地方、
+//! 换了资源库时，归约结束把不是眼前这里的都存掉；关窗口以前也存。所以输入框的消息晚到、焦点没来得及离开，字都不会
+//! 丢，也不会写到别的地方上。没存上的留在原来的地方，回去还在。
 
 use crate::backend::services::repository::{CollectionSaveRequest, FolderInfoRequest};
 
 use super::super::ShellViewModel;
 use super::super::files::FileContext;
 use super::super::workspace::WorkspacePanel;
+use super::drafts::{Draft, Drafts, Words};
 use super::{CollectionEffect, Done, Place};
-
-/// 改了还没存的字，没动过的是 `None`。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Words {
-    pub name: Option<String>,
-    pub note: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-struct Draft {
-    repo_id: String,
-    place: Place,
-    words: Words,
-}
 
 /// 标题上正在改什么。
 #[derive(Clone, Debug, Default)]
 pub struct Heading {
-    drafts: Vec<Draft>,
+    drafts: Drafts,
     /// 图标和颜色的弹层开着的地方。
     look_open: Option<Place>,
     /// 说明和图标都没有，但是要在标题上改的地方。离开就收起来。
@@ -60,32 +47,25 @@ pub enum HeadingMessage {
 }
 
 impl Heading {
-    fn draft(&self, place: &Place) -> Option<&Words> {
-        let mut drafts = self.drafts.iter();
-        drafts
-            .find(|draft| draft.place == *place)
-            .map(|draft| &draft.words)
-    }
-
-    fn draft_mut(&mut self, repo_id: &str, place: Place) -> &mut Words {
-        let same = |draft: &Draft| draft.repo_id == repo_id && draft.place == place;
-        let index = self.drafts.iter().position(same).unwrap_or_else(|| {
-            self.drafts.push(Draft {
-                repo_id: repo_id.into(),
-                place,
-                words: Words::default(),
-            });
-            self.drafts.len() - 1
-        });
-        &mut self.drafts[index].words
-    }
-
     /// 要删了，改到一半的字不要了。
     pub(super) fn forget(&mut self, place: &Place) {
-        self.drafts.retain(|draft| draft.place != *place);
+        self.drafts.forget(place);
     }
 
-    /// 有字还没存。
+    /// 换了资源库：字留着，别的都收起来。
+    pub(super) fn drafts_only(&mut self) -> Self {
+        Self {
+            drafts: std::mem::take(&mut self.drafts),
+            ..Self::default()
+        }
+    }
+
+    /// 有字没存上。
+    pub(crate) fn unsaved(&self) -> bool {
+        self.drafts.any_failed()
+    }
+
+    /// 有字还没存好。
     pub(crate) fn pending(&self) -> bool {
         !self.drafts.is_empty()
     }
@@ -116,10 +96,15 @@ pub(crate) fn here(model: &ShellViewModel) -> Option<Place> {
 }
 
 impl super::CollectionsState {
+    /// 这个资源库里，这个地方没存好的字。
+    fn draft(&self, place: &Place) -> Option<&Words> {
+        self.heading.drafts.words(self.repo_id.as_deref()?, place)
+    }
+
     /// 合集名字输入框里的字。
     pub(crate) fn name_text(&self, collection_id: &str) -> String {
         let place = Place::Collection(collection_id.into());
-        let draft = self.heading.draft(&place);
+        let draft = self.draft(&place);
         draft
             .and_then(|words| words.name.clone())
             .or_else(|| self.get(collection_id).map(|item| item.name.clone()))
@@ -128,7 +113,7 @@ impl super::CollectionsState {
 
     /// 说明输入框里的字。
     pub(crate) fn note_text(&self, place: &Place) -> String {
-        let draft = self.heading.draft(place);
+        let draft = self.draft(place);
         draft
             .and_then(|words| words.note.clone())
             .or_else(|| self.saved_note(place).map(str::to_string))
@@ -152,34 +137,35 @@ impl super::CollectionsState {
     pub(crate) fn shows_note(&self, place: &Place) -> bool {
         matches!(place, Place::Collection(_))
             || self.saved_note(place).is_some()
-            || self.heading.draft(place).is_some()
+            || self.draft(place).is_some()
             || self.shows_mark(place)
     }
 
-    /// 把没存的字交出去，先照着写进手上的清单。
-    fn commit(&mut self, wanted: impl Fn(&str, &Place) -> bool) {
-        let drafts = std::mem::take(&mut self.heading.drafts);
-        let (ready, kept) = drafts
-            .into_iter()
-            .partition::<Vec<_>, _>(|draft| wanted(&draft.repo_id, &draft.place));
-        self.heading.drafts = kept;
-        for draft in ready {
+    /// 把没存的字交出去，先照着写进手上的清单。`again` 时连上次没存上的也再试。
+    fn commit(&mut self, again: bool, wanted: impl Fn(&Draft) -> bool) {
+        for draft in self.heading.drafts.ready(again, wanted) {
             self.save_words(draft);
         }
     }
 
+    /// 要退出了，没存好的都要在关掉以前写完：交回这几次保存，由调用方等着做。上次没存上的不再试。
+    pub(crate) fn words_to_save(&mut self) -> Vec<CollectionEffect> {
+        self.heading.drafts.recall();
+        let queued = std::mem::take(&mut self.effects);
+        self.commit(false, |_| true);
+        std::mem::replace(&mut self.effects, queued)
+    }
+
+    /// 存一个地方的字，只存变了的。
     fn save_words(&mut self, draft: Draft) {
-        let Draft {
-            repo_id,
-            place,
-            words,
-        } = draft;
+        let (place, repo_id) = (draft.place.clone(), draft.repo_id.clone());
         let here = self.repo_id.as_deref() == Some(repo_id.as_str());
         // 名字不能是空的，清空了就还是原来的。
-        let name = words.name.as_deref().map(str::trim);
+        let name = draft.words.name.as_deref().map(str::trim);
         let name = name.filter(|name| !name.is_empty()).map(str::to_string);
-        let note = words.note.as_deref().map(|note| note.trim().to_string());
-        let (old_name, old_note) = if here {
+        let note = draft.words.note.as_deref();
+        let note = note.map(|note| note.trim().to_string());
+        let (old_name, old_note) = if here && !draft.unsure {
             let name = match &place {
                 Place::Collection(id) => self.get(id).map(|item| item.name.clone()),
                 Place::Folder(_) => None,
@@ -189,11 +175,15 @@ impl super::CollectionsState {
         } else {
             (None, None)
         };
-        let name = name.filter(|name| Some(name) != old_name.as_ref());
-        let note = note.filter(|note| Some(note) != old_note.as_ref());
-        if name.is_none() && note.is_none() {
+        let words = Words {
+            name: name.filter(|name| Some(name) != old_name.as_ref()),
+            note: note.filter(|note| Some(note) != old_note.as_ref()),
+        };
+        self.heading.drafts.sent(&draft, words.clone());
+        if words == Words::default() {
             return;
         }
+        let Words { name, note } = words.clone();
         let done = Done::Dressed(place.clone(), words);
         if here {
             self.write_words(&place, name.as_deref(), note.as_deref());
@@ -307,9 +297,9 @@ pub(super) fn settle(model: &mut ShellViewModel) {
         state.heading.seen = now.clone();
     }
     if state.heading.pending() {
-        state.commit(|repo_id, place| {
-            now.as_ref()
-                .is_none_or(|(here_repo, here_place)| here_repo != repo_id || here_place != place)
+        state.commit(false, |draft| {
+            let now = now.as_ref();
+            now.is_none_or(|(repo_id, place)| *repo_id != draft.repo_id || *place != draft.place)
         });
     }
 }
@@ -326,7 +316,9 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: HeadingMessage) {
                 words.note = Some(text);
             }
         }
-        HeadingMessage::Commit(place) => model.collections.commit(|_, other| *other == place),
+        HeadingMessage::Commit(place) => {
+            model.collections.commit(true, |draft| draft.place == place);
+        }
         HeadingMessage::OpenLook(place, open) => {
             let heading = &mut model.collections.heading;
             if open {
@@ -364,22 +356,46 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: HeadingMessage) {
     }
 }
 
+/// 这个地方叫什么：合集的名字，文件夹的最后一级。没有名字时是空的。
+pub(super) fn called(model: &ShellViewModel, place: &Place) -> String {
+    match place {
+        Place::Collection(id) => {
+            let item = model.collections.get(id);
+            item.map(|item| item.name.clone()).unwrap_or_default()
+        }
+        Place::Folder(path) => path.rsplit('/').next().unwrap_or(path).to_string(),
+    }
+}
+
 /// 正在改的字记在哪。没有资源库时没有。
 fn draft(model: &mut ShellViewModel, place: Place) -> Option<&mut Words> {
     let Some(repo_id) = model.collections.repo_id.clone() else {
         eprintln!("Nana 没有资源库，标题上的字没地方存");
         return None;
     };
-    Some(model.collections.heading.draft_mut(&repo_id, place))
+    let called = called(model, &place);
+    let drafts = &mut model.collections.heading.drafts;
+    Some(drafts.edit(&repo_id, place, called))
 }
 
-/// 没存上：还在那里就把字放回输入框，已经离开的留在状态区那句话里。
-pub(super) fn put_back(model: &mut ShellViewModel, repo_id: &str, place: Place, words: Words) {
-    if words == Words::default() || here(model).as_ref() != Some(&place) {
-        return;
+/// 名字、说明、图标和颜色存完了：存好的字不用再留，没存上的留着。没存上时交回一句话，说清是哪个地方的什么。
+pub(super) fn dressed(
+    model: &mut ShellViewModel,
+    repo_id: &str,
+    (place, words): (&Place, &Words),
+    error: Option<&str>,
+) -> Option<String> {
+    let drafts = &mut model.collections.heading.drafts;
+    let Some(error) = error else {
+        drafts.saved(repo_id, place, words);
+        return None;
+    };
+    if *words == Words::default() {
+        let called = called(model, place);
+        return Some(format!("「{called}」的图标没换成：{error}"));
     }
-    let kept = model.collections.heading.draft_mut(repo_id, place);
-    // 又打过新的字时以新的为准。
-    kept.name = kept.name.take().or(words.name);
-    kept.note = kept.note.take().or(words.note);
+    Some(match drafts.failed(repo_id, place, words) {
+        Some(what) => format!("{what}没存上，字还留在那里：{error}"),
+        None => format!("名字和说明没存上：{error}"),
+    })
 }

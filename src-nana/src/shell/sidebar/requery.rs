@@ -26,6 +26,8 @@ pub(super) struct Requery {
     due_ms: Option<u64>,
     /// 连着几次没查成。
     tries: u64,
+    /// 眼前的次序是刚排的，后端还没记好：这个视图先不重查，记好以后总要查一次。
+    held: Option<String>,
 }
 
 impl SidebarState {
@@ -39,13 +41,28 @@ impl SidebarState {
         let requery = &mut self.requery;
         (requery.quiet, requery.again, requery.due_ms) = (false, false, None);
         requery.tries = 0;
+        requery.held = None;
         self.query_seq += 1;
         self.query_seq
+    }
+
+    /// 眼前的结果当场排好了：在途的查询作废，记好以前不重查。
+    pub(in crate::shell) fn hold_order(&mut self) {
+        self.next_query();
+        self.smart_loading = false;
+        self.requery.held.clone_from(&self.active_smart_folder_id);
+    }
+
+    pub(in crate::shell) fn release_order(&mut self) {
+        self.requery.held = None;
     }
 
     /// 改过素材、发现文件变了以后请一次重查。查询在途时等它回来，刚查过时等到间隔够了。
     pub(in crate::shell) fn requery_quietly(&mut self) {
         let requery = &mut self.requery;
+        if requery.held.is_some() && requery.held == self.active_smart_folder_id {
+            return;
+        }
         if self.smart_loading || requery.quiet {
             requery.again = true;
             return;
