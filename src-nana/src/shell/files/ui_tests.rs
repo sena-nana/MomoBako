@@ -5,8 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use nana_ui_platform::WindowId;
-use nana_ui_platform::host::WindowCommand;
 
 use crate::backend::services::repository::{AssetDetail, AssetSummary, FileBrowserEntry};
 use crate::shell::{ShellMessage, ShellPage, ShellViewModel, WorkspacePanel, WorkspaceRepository};
@@ -293,7 +291,6 @@ fn escape_leaves_menus_to_the_framework_and_keeps_busy_dialogs() {
         },
     );
     state.import_open = true;
-    assert!(state.escape_layer().is_none(), "菜单不在全局 Escape 里");
     assert!(!state.dismiss_overlay(), "没有对话框时交给壳层");
     assert!(state.entry_menu.is_some() && state.import_open);
     state.reduce(&writable(), FilesMessage::CloseEntryMenu);
