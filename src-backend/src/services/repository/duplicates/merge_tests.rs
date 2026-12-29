@@ -596,6 +596,32 @@ fn a_request_that_makes_no_sense_is_refused() {
     assert_eq!(files_count(&shelf), 3);
 }
 
+/// 文件归来源自己管的（挂载的 Eagle 库），进了它的回收站撤不回来，不能并。
+#[test]
+fn a_library_owned_by_its_source_is_not_merged() {
+    let shelf = Shelf::new("merge-mounted", &[("一/a", "一"), ("二/a", "一")]);
+    let request = DuplicateMergeRequest {
+        repo_id: shelf.repo_id.clone(),
+        groups: vec![group(&shelf, "一/a", &["二/a"])],
+    };
+    let listed = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+    assert_eq!(listed.groups.len(), 1);
+    Connection::open(&shelf.state.registry_path)
+        .and_then(|registry| {
+            registry.execute(
+                "UPDATE repositories SET backend_plugin_id = 'somebody.elses.library'",
+                [],
+            )
+        })
+        .expect("换来源");
+    let locked = |work: &mut dyn FnMut() -> Result<(), String>| work();
+    let refused = shelf
+        .state
+        .merge_duplicates(request, &locked, &NeverCancelled, &|_| {});
+    assert!(refused.expect_err("不能并").contains("撤不回来"));
+    assert_eq!(files_count(&shelf), 2);
+}
+
 /// 看着像的只要和列出来时一样；换过内容、同步过了也认得出。
 #[test]
 fn similar_files_only_have_to_be_as_they_were_listed() {

@@ -4,7 +4,7 @@
 
 use super::records::{COVER, PLAYLIST_ITEM, PROGRESS, SHORTCUT};
 use super::*;
-use crate::services::repository::collections::{COLLECTION, PLACEMENT};
+use crate::services::repository::collections::{add_members, Container, COLLECTION, PLACEMENT};
 use crate::services::repository::operation::{unique_suffix, RecordKind, Row, Touched};
 use serde_json::{json, Value};
 
@@ -377,10 +377,8 @@ fn stand_in_for_folder(
     let Some(collection) = parent else {
         return Ok(());
     };
-    let id = format!("collection/{collection}/{keep}");
-    if (PLACEMENT.read)(touched.site(), tx, &id)?.is_none() {
-        let row = Row::from([("addedAt".to_string(), json!(now_rfc3339()))]);
-        change(tx, touched, &PLACEMENT, &id, Some(row))?;
-    }
+    let library = touched.site().library();
+    let container = Container::collection(&collection);
+    add_members(library, tx, touched, &container, &[keep.to_string()])?;
     Ok(())
 }

@@ -13,7 +13,9 @@ mod rank;
 mod records;
 
 pub(super) use self::arrange::{arrange, set_manual_order};
-pub(super) use self::edit::{delete_collection, save_collection, set_collection_members};
+pub(super) use self::edit::{
+    add_members, delete_collection, save_collection, set_collection_members,
+};
 pub(super) use self::gone::TrashContents;
 pub(super) use self::list::{asset_collections, list_collections, members, places};
 pub(super) use self::records::{Container, ContainerKind, COLLECTION, PLACEMENT, PLACEMENT_ORDER};
