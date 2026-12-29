@@ -1,16 +1,11 @@
 //! 看着像的分组：拿后台看过的图分组，内容一样的只算一张。
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-use std::sync::{LazyLock, PoisonError};
-
 use super::analysis::{self, Looked};
-use super::dismissed::Dismissed;
 use super::fingerprint::Fingerprint;
+use super::grouped;
 use super::merge::managed_by;
-use super::near::group_similar;
 use super::picture::{describe, Described};
-use super::same::collected_order;
+use super::same::{collected_order, is_reached_by_link};
 use super::*;
 
 /// 拍摄时间。
@@ -18,30 +13,32 @@ const SHOT_AT: &str = "shotAt";
 /// 长宽比差这么多以内算一样：缩小时边长要取整。
 const SAME_RATIO: f64 = 0.01;
 
-/// 一次分好的组，每组是素材编号，第一个最大。
-type Groups = Arc<Vec<Vec<String>>>;
-
-/// 分好的组先留着，要比的东西一点没变就不重新分。十万张分一次要几秒。每个库的每一档只留最近一次。
-static GROUPED: LazyLock<Mutex<HashMap<(PathBuf, Closeness), (u64, Groups)>>> =
-    LazyLock::new(Mutex::default);
-
 impl RepositoryState {
     /// 看着像的有哪几组。还有没看过的就在后台接着看，先交回看过的里面有的。
     pub fn list_similar(&self, request: SimilarRequest) -> Result<SimilarPictures, String> {
         self.ensure_initialized()?;
         let repo = self.load_repository_record(&request.repo_id)?;
         let connection = self.open_repository_connection(&repo)?;
-        let (looked, total) = analysis::load(&connection, &repo).map_err(db_error)?;
-        let pending = total - looked.len();
+        let kinds = AssetKinds::load(self);
+        let found = grouped::groups(&connection, &repo, &kinds, request.closeness)?;
+        let (pending, total) = (found.pending, found.total);
         if pending > 0 {
             analysis::start(&connection, &repo, true);
         }
-        let found = groups(&repo, &connection, looked, request.closeness)?;
-        let ids: Vec<_> = found.iter().flatten().cloned().collect();
+        let members = found.groups.iter().flatten();
+        let ids: Vec<_> = members.map(|(id, _)| id.clone()).collect();
         let mut described = describe(self, &repo, &connection, &ids)?;
-        let mut groups = Vec::with_capacity(found.len());
-        for ids in found.iter() {
-            let members: Vec<_> = ids.iter().filter_map(|id| described.remove(id)).collect();
+        let mut groups = Vec::with_capacity(found.groups.len());
+        for group in found.groups.iter() {
+            let members: Vec<_> = group
+                .iter()
+                .filter_map(|(id, content)| {
+                    // 分组以后又变过的先不列，下次重分。
+                    described
+                        .remove(id)
+                        .filter(|now| now.picture.content_key == *content)
+                })
+                .collect();
             if members.len() < 2 {
                 continue;
             }
@@ -68,77 +65,17 @@ impl RepositoryState {
     }
 }
 
-/// 很像的有几组，按看过的算，和还有几张没看过。一张都还没看过时没有组数。
-pub(super) fn count(
-    repo: &RepositoryRecord,
-    connection: &Connection,
-) -> Result<(Option<usize>, usize), String> {
-    let (looked, total) = analysis::load(connection, repo).map_err(db_error)?;
-    let pending = total - looked.len();
-    if looked.is_empty() && pending > 0 {
-        return Ok((None, pending));
-    }
-    let groups = groups(repo, connection, looked, Closeness::Very)?;
-    Ok((Some(groups.len()), pending))
-}
-
 /// 要拿来比的一张。
-struct Candidate {
-    asset_id: String,
-    content_key: String,
+pub(super) struct Candidate {
+    pub(super) asset_id: String,
+    pub(super) content_key: String,
     size_bytes: i64,
     pixels: i64,
-    fingerprint: Fingerprint,
-}
-
-fn groups(
-    repo: &RepositoryRecord,
-    connection: &Connection,
-    looked: Vec<Looked>,
-    closeness: Closeness,
-) -> Result<Groups, String> {
-    let candidates = candidates(connection, &repo.library, looked)?;
-    let dismissed = Dismissed::load(connection, &repo.library, DuplicateKind::Similar)?;
-    let mut hasher = DefaultHasher::new();
-    for candidate in &candidates {
-        (&candidate.asset_id, &candidate.content_key).hash(&mut hasher);
-    }
-    dismissed.mark(&mut hasher);
-    let combined = combined(connection, &repo.library).map_err(db_error)?;
-    combined.hash(&mut hasher);
-    let mark = hasher.finish();
-    let place = (PathBuf::from(&repo.summary.path), closeness);
-    let kept = || GROUPED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((then, groups)) = kept().get(&place) {
-        if *then == mark {
-            return Ok(groups.clone());
-        }
-    }
-    let (names, prints): (Vec<_>, Vec<_>) = candidates
-        .into_iter()
-        .map(|picture| ((picture.asset_id, picture.content_key), picture.fingerprint))
-        .unzip();
-    let settled = |group: &[usize]| {
-        let members: Vec<_> = group
-            .iter()
-            .map(|at| (names[*at].0.as_str(), names[*at].1.as_str()))
-            .collect();
-        let together = combined.get(members[0].0);
-        let together = together.filter(|id| {
-            let mut others = members.iter();
-            others.all(|(member, _)| combined.get(*member) == Some(*id))
-        });
-        together.is_some() || dismissed.settles(&members)
-    };
-    let found = group_similar(&prints, closeness, settled, || false).unwrap_or_default();
-    let named = |group: Vec<usize>| group.into_iter().map(|at| names[at].0.clone()).collect();
-    let groups: Groups = Arc::new(found.into_iter().map(named).collect());
-    kept().insert(place, (mark, groups.clone()));
-    Ok(groups)
+    pub(super) fingerprint: Fingerprint,
 }
 
 /// 用户合成了组的素材各在哪一组。已经合在一组的看着像，不用再问。
-fn combined(
+pub(super) fn combined(
     connection: &Connection,
     repo_id: &LibraryKey,
 ) -> Result<BTreeMap<String, String>, rusqlite::Error> {
@@ -155,10 +92,10 @@ fn combined(
         .collect()
 }
 
-/// 有得比的图，大的在前。内容一样的只留一张，和一样的那边留的是同一份。
-fn candidates(
+/// 有得比的图，大的在前。内容一样的只留一张，和一样的那边留的是同一份；符号链接不是另一份，有真文件时不拿它。
+pub(super) fn candidates(
     connection: &Connection,
-    repo_id: &LibraryKey,
+    repo: &RepositoryRecord,
     looked: Vec<Looked>,
 ) -> Result<Vec<Candidate>, String> {
     let mut order = HashMap::new();
@@ -174,7 +111,12 @@ fn candidates(
             .filter(|picture| repeated.contains(&picture.content_key))
             .map(|picture| picture.asset_id.clone())
             .collect();
-        order = collected(connection, &ids).map_err(db_error)?;
+        let root = Path::new(&repo.summary.path);
+        order = collected(connection, &ids)
+            .map_err(db_error)?
+            .into_iter()
+            .map(|(id, order)| (id, (is_reached_by_link(root, &order.3), order)))
+            .collect();
     }
     let mut first = HashMap::<String, String>::new();
     for picture in looked
@@ -188,7 +130,7 @@ fn candidates(
             known.clone_from(&picture.asset_id);
         }
     }
-    let pixels = pixels(connection, repo_id).map_err(db_error)?;
+    let pixels = pixels(connection, &repo.library).map_err(db_error)?;
     let mut candidates: Vec<_> = looked
         .into_iter()
         .filter(|picture| {

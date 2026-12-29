@@ -11,9 +11,9 @@ use crate::services::repository::test_support::{
     install_library_kind_plugin, test_asset_id,
 };
 use crate::services::repository::{
-    runtime_plugins_dir, NeverCancelled, OperationAction, OperationRequest, PluginCallRequest,
-    PluginInstallRequest, PluginUiCallKind, PluginUiCallRequest, PluginUiCallResponse,
-    PluginUiEvent, RepositoryState, SyncRequest, PLUGIN_UI_REQUEST_LIMIT,
+    runtime_plugins_dir, Alone, NeverCancelled, OperationAction, OperationRequest,
+    PluginCallRequest, PluginInstallRequest, PluginUiCallKind, PluginUiCallRequest,
+    PluginUiCallResponse, PluginUiEvent, RepositoryState, SyncRequest, PLUGIN_UI_REQUEST_LIMIT,
 };
 use crate::services::runtime::external_api::ExternalApi;
 use crate::services::runtime::watcher::RepositoryWatcher;
@@ -497,7 +497,7 @@ fn confirmed_actions_are_applied_and_undone() {
     };
     let undone = fixture
         .runtime
-        .write(move |state| state.apply_operation(undo, &NeverCancelled, &mut |_| Ok(())))
+        .write(move |state| state.apply_operation(undo, &Alone, &NeverCancelled, &mut |_| Ok(())))
         .unwrap();
     assert_eq!(undone.failures, []);
     assert!(repo_root.join("clip.mkv").is_file());

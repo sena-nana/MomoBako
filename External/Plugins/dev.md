@@ -129,6 +129,7 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 - `pageReader`：让宿主能一页一页读漫画这类书，见下面的「取页」
 - `libraryKind`、`libraryExtension`：素材类型的判定规则、字段、视图、整理模板和筛选栏快捷方式。`libraryKind.match[]` 决定哪些素材归这个类型，见 API 设计的 Asset API
   - 整理模板写在 `libraryKind.organizeTemplates[]`，每项是 `id`、`label`、`template`，例如 `音乐/{artist}/{year} {album}/{trackNumber} {title}`。占位符写字段 key（界面显示中文名），日期可以写 `{shotAt:year}`、`{shotAt:month}`，`{name}` 是原来的文件名。不用写扩展名。模板只是文字，移动、冲突检查和退回都由宿主做
+- `nearbyFiles: { extensions[] }`：这些格式的文件里按相对路径写着旁边别的文件（模型的贴图、排版稿链接的图）。查重时宿主据此说「这份是「X」里的」，不让全部并好把它移走
 - `source`：来源插件的操作、元数据镜像、认证、媒体和条目动作
 - `parser`、`metadataDefaults`、`provider.lookup`：读取文件里的元数据、同步时补默认元数据、手动查询元数据候选
 - `provider`（带 `action`）：联网候选源，见下面一节

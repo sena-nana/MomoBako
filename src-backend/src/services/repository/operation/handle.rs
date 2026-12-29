@@ -65,7 +65,9 @@ pub(in super::super) struct Operation<'a> {
     edited: HashMap<String, usize>,
     /// 往第几项的文件夹里放好了哪些，还没核对。
     placed: HashMap<usize, Contents>,
-    _lock: OperationLock,
+    /// 有一组退回来了，做完以后要同步一次。
+    pub(super) put_back: bool,
+    lock: OperationLock,
     closed: bool,
 }
 
@@ -80,7 +82,7 @@ impl<'a> Operation<'a> {
     ) -> Result<Self, String> {
         let (repo, mut connection) = open_repository(state, repo_id)?;
         let lock = OperationLock::acquire(state, &repo)?;
-        recover::recover(state, &repo, &mut connection)?;
+        recover::recover(state, &repo, &lock, &mut connection)?;
         let now = now_rfc3339();
         let operation_id = format!("operation-{}", unique_suffix(repo_id));
         Ok(Self {
@@ -107,7 +109,8 @@ impl<'a> Operation<'a> {
             added: HashMap::new(),
             edited: HashMap::new(),
             placed: HashMap::new(),
-            _lock: lock,
+            put_back: false,
+            lock,
             closed: false,
         })
     }
@@ -132,6 +135,21 @@ impl<'a> Operation<'a> {
 
     pub(in super::super) fn connection(&mut self) -> &mut Connection {
         &mut self.connection
+    }
+
+    /// 有没有退回来的，做完以后要同步一次才对得上。
+    pub(in super::super) fn needs_sync(&self) -> bool {
+        self.put_back
+    }
+
+    /// 两步之间调用：写锁占得够久了就让一让。让的时候别人做的排在这件前面。
+    pub(in super::super) fn rest_if_due(&mut self, pace: &Pace<'_>) -> Result<(), String> {
+        let repo = &self.site.repo;
+        let rested = pace.rest_if_due(self.state, repo, &self.lock, &self.header.operation_id)?;
+        if rested && self.recorded {
+            keep_newest(&mut self.connection, &self.header).map_err(db_error)?;
+        }
+        Ok(())
     }
 
     /// 登记几项，等磁盘确认写好了才返回：之后不管断在哪，都知道原来要做什么。
@@ -489,6 +507,7 @@ impl<'a> Operation<'a> {
             items: &self.items,
             edited: &self.edited,
             recorded: self.recorded,
+            group: None,
         };
         let (result, item) = revision::change_metadata(
             self.site.service_root,
@@ -521,6 +540,7 @@ impl<'a> Operation<'a> {
             items: &self.items,
             edited: &self.edited,
             recorded: self.recorded,
+            group: None,
         };
         let tx = self.connection.transaction().map_err(db_error)?;
         let mark = metadata::latest_revision_mark(&tx)?;
@@ -534,22 +554,33 @@ impl<'a> Operation<'a> {
 
     /// 在一个事务里做 `change`，登记它改了什么，再登记接下来要做的 `next`：要么都有要么都没有。
     ///
-    /// 它改元数据的只能是 `edited` 这个素材，不写回来源；改别的行以前先报给 [`Touched`]。
+    /// `kept` 有的话，这些是靠着它的一组，见 `group`。它改元数据的只能是 `kept` 这个素材，不写回来源；改别的行以前
+    /// 先报给 [`Touched`]。
     pub(super) fn change_and_register<T>(
         &mut self,
-        edited: Option<&str>,
+        kept: Option<Kept>,
         next: Vec<Item>,
         change: impl FnOnce(&Transaction<'_>, &mut Touched<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
         if !self.recorded {
             self.header.summary = (self.describe)(1);
         }
-        let ledger = Ledger {
+        let known = self.items.len();
+        let mut ledger = Ledger {
             header: &self.header,
             items: &self.items,
             edited: &self.edited,
             recorded: self.recorded,
+            group: None,
         };
+        if let Some(kept) = &kept {
+            if self.edited.contains_key(&kept.asset_id) {
+                return Err("这件事里已经往这一份上接过一次".to_string());
+            }
+            // 组号就是头一项排在第几。
+            ledger.group = Some(known as i64);
+        }
+        let group = ledger.group;
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -557,21 +588,17 @@ impl<'a> Operation<'a> {
         let mark = metadata::latest_revision_mark(&tx)?;
         let mut touched = Touched::new(&self.site);
         let result = change(&tx, &mut touched)?;
-        let edits = match edited {
-            Some(asset_id) => ledger.record(&tx, &[asset_id], mark)?,
+        let edits = match &kept {
+            Some(kept) => ledger.record(&tx, &[&kept.asset_id], mark)?,
             None => Vec::new(),
         };
         let mut items = touched.into_items(&tx)?;
         items.extend(next);
-        let known = self.items.len();
-        let start = known
-            + edits
-                .iter()
-                .filter(|item| item.position as usize >= known)
-                .count();
+        let start = known + edits.len();
         for (offset, item) in items.iter_mut().enumerate() {
             item.operation_id = self.header.operation_id.clone();
             item.position = (start + offset) as i64;
+            item.group = group;
         }
         if !items.is_empty() && !self.recorded && edits.is_empty() {
             self.header.summary = (self.describe)(counted(items.iter()));
@@ -579,6 +606,9 @@ impl<'a> Operation<'a> {
         }
         for item in &items {
             insert_item(&tx, item).map_err(db_error)?;
+        }
+        if let (Some(kept), Some(group)) = (&kept, group) {
+            insert_group(&tx, &self.header.operation_id, group, kept).map_err(db_error)?;
         }
         tx.commit().map_err(db_error)?;
         self.recorded |= !items.is_empty();
@@ -714,6 +744,8 @@ struct Ledger<'l> {
     items: &'l [Item],
     edited: &'l HashMap<String, usize>,
     recorded: bool,
+    /// 新登记的归哪一组。
+    group: Option<i64>,
 }
 
 impl Ledger<'_> {
@@ -744,6 +776,7 @@ impl Ledger<'_> {
             item.operation_id = self.header.operation_id.clone();
             item.position = next as i64;
             item.state = ItemState::Done;
+            item.group = self.group;
             if !recorded {
                 insert_header(tx, self.header).map_err(db_error)?;
                 recorded = true;

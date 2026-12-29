@@ -118,6 +118,24 @@ pub(super) fn load(
     Ok((looked, total))
 }
 
+/// 还有几张没看过，一共有几张。不读指纹。
+pub(super) fn count(
+    connection: &Connection,
+    repo: &RepositoryRecord,
+) -> Result<(usize, usize), rusqlite::Error> {
+    let sql = format!(
+        "SELECT COUNT(*) - COUNT(analysis.asset_id), COUNT(*) {}",
+        pictures()
+    );
+    connection.prepare(&sql)?.query_row(
+        rusqlite::params_from_iter(values(connection, repo)?),
+        |row| {
+            let count = |at| row.get::<_, i64>(at).map(|count| count.max(0) as usize);
+            Ok((count(0)?, count(1)?))
+        },
+    )
+}
+
 /// 还没看的一张。
 struct Waiting {
     asset_id: String,
@@ -326,7 +344,8 @@ fn rest(working: &Working, time: Duration) -> bool {
     !working.stopped()
 }
 
-/// 记下这张看过了。看的时候内容又变了的不要紧：`content_key` 是看以前的，对不上就再看一遍。
+/// 记下这张看过了，重看的换成新的一行（`grouped` 靠行号认出有新的）。看的时候内容又变了的不要紧：
+/// `content_key` 是看以前的，对不上就再看一遍。
 fn store(
     tx: &Transaction<'_>,
     repo: &RepositoryRecord,
@@ -334,12 +353,9 @@ fn store(
     payload: &str,
 ) -> Result<(), rusqlite::Error> {
     tx.prepare_cached(
-        "INSERT INTO analysis (
+        "INSERT OR REPLACE INTO analysis (
            repo_id, asset_id, analyzer_id, model_version, kind, payload, content_key
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT(repo_id, asset_id, analyzer_id, kind) DO UPDATE SET
-           model_version = excluded.model_version, payload = excluded.payload,
-           content_key = excluded.content_key",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?
     .execute(params![
         repo.library,

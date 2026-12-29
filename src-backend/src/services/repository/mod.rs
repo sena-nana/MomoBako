@@ -150,6 +150,9 @@ pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider}
 pub(crate) use self::lookup::{Lookup, PluginLookupHost};
 use self::metadata_origin::*;
 pub(crate) use self::opening::Permit;
+#[cfg(test)]
+pub(crate) use self::operation::Alone;
+pub(crate) use self::operation::WriteHold;
 use self::operation::{Expected, Operation, Origin};
 use self::pathing::*;
 #[cfg(test)]
@@ -163,9 +166,10 @@ use self::plugin::{
     apply_plugin_settings, broken_plugin_manifest, defaults_need_same_folder,
     drop_contested_aliases, ensure_plugin_data_dir, ensure_repository_backend_runtime_available,
     is_source_plugin, load_plugin_config_values, load_plugin_settings,
-    migrate_builtin_plugin_data_dirs, parse_plugin_manifest_with_source, parser_block_reason,
-    plugin_legacy_ids, plugins_told_at_start, read_plugin_manifest_from_archive,
-    refuse_reserved_ids, resolve_plugin_manifest_dependencies, shutdown_helper_state_dir,
+    migrate_builtin_plugin_data_dirs, nearby_extensions_of, parse_plugin_manifest_with_source,
+    parser_block_reason, plugin_legacy_ids, plugins_told_at_start,
+    read_plugin_manifest_from_archive, refuse_reserved_ids, resolve_plugin_manifest_dependencies,
+    shutdown_helper_state_dir,
 };
 pub(crate) use self::plugin::{
     archive_reader_of, asset_reader_of, design_reader_of, exporter_of, image_decoder_of,

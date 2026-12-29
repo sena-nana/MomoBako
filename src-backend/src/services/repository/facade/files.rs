@@ -226,14 +226,15 @@ impl RepositoryState {
         self.watching.stop();
     }
 
-    /// 撤销或重做一件事；不说是哪一件时按这个窗口自己做的先后。
+    /// 撤销或重做一件事；不说是哪一件时按这个窗口自己做的先后。占着写锁调用，`turn` 管中间怎么让。
     pub(crate) fn apply_operation(
         &self,
         request: OperationRequest,
+        turn: &dyn operation::WriteHold,
         cancellation: &dyn CancellationCheck,
         emit: &mut dyn FnMut(OperationProgress) -> Result<(), String>,
     ) -> Result<OperationOutcome, String> {
-        operation::apply_operation(self, request, cancellation, emit)
+        operation::apply_operation(self, request, turn, cancellation, emit)
     }
 
     /// 这个窗口接下来会撤销或重做哪一件；没有时为空。

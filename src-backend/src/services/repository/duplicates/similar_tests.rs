@@ -61,6 +61,19 @@ fn similar(shelf: &Shelf, closeness: Closeness) -> SimilarPictures {
     }
 }
 
+/// 等后台把看着像的分好、数得出组数再交回来。
+fn counted(shelf: &Shelf) -> SameFiles {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+        if same.similar_count.is_some() {
+            return same;
+        }
+        assert!(Instant::now() < until, "后台没有分好");
+        thread::sleep(Duration::from_millis(30));
+    }
+}
+
 fn paths(found: &SimilarPictures) -> Vec<Vec<&str>> {
     found
         .groups
@@ -108,7 +121,7 @@ fn a_smaller_version_is_listed_after_the_larger_one() {
     let sized = found.groups[0].members[0].width.is_some();
     assert_eq!(facts.same_pixels, sized.then_some(false));
     assert_eq!(facts.same_ratio, sized.then_some(true));
-    let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+    let same = counted(&shelf);
     assert_eq!((same.groups.len(), same.similar_count), (1, Some(1)));
     assert_eq!(same.similar_pending, 0);
 }
@@ -211,7 +224,7 @@ fn a_dismissed_group_stays_away_until_something_changes() {
     };
     let undone = shelf
         .state
-        .apply_operation(undo, &NeverCancelled, &mut |_| Ok(()))
+        .apply_operation(undo, &Alone, &NeverCancelled, &mut |_| Ok(()))
         .expect("撤销");
     assert_eq!(undone.failures, []);
     assert_eq!(similar(&shelf, Closeness::Very).groups.len(), 1);
@@ -295,12 +308,58 @@ fn pictures_already_put_into_one_group_are_left_out() {
     assert_eq!(similar(&shelf, Closeness::Very).groups.len(), 1);
     shelf.describe("下载/海报 (1).jpg", "manualGroup", group);
     assert_eq!(similar(&shelf, Closeness::Very).groups.len(), 0);
-    let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
-    assert_eq!(same.similar_count, Some(0));
+    assert_eq!(counted(&shelf).similar_count, Some(0));
     shelf.describe(
         "海报.png",
         "manualGroup",
         json!({ "id": "g2", "title": "海报" }),
     );
     assert_eq!(similar(&shelf, Closeness::Very).groups.len(), 1);
+}
+
+/// 「一样的」不等着分组：头一次没有组数，后台分好了才有；改了标签不重分，换了图要重分。
+#[test]
+fn the_count_of_similar_groups_is_worked_out_in_the_background() {
+    let shelf = album("similar-count");
+    similar(&shelf, Closeness::Somewhat);
+    let first = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+    assert_eq!((first.similar_count, first.similar_pending), (None, 0));
+    assert_eq!(counted(&shelf).similar_count, Some(1));
+    shelf.describe("别的.png", "note", json!("改了别的"));
+    assert_eq!(counted(&shelf).similar_count, Some(1));
+    save(&shelf, "下载/海报 (1).jpg", &picture(3, 150, 200));
+    shelf.sync();
+    let stale = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+    assert_eq!(stale.similar_count, None, "变了还没重分的不说");
+    similar(&shelf, Closeness::Very);
+    assert_eq!(counted(&shelf).similar_count, Some(0));
+}
+
+/// 图还没看完时先用刚分过的，不每问一次就重分；定过的照样马上不列。
+#[test]
+fn unfinished_pictures_do_not_regroup_on_every_question() {
+    let shelf = album("similar-unfinished");
+    let found = similar(&shelf, Closeness::Very);
+    // 来了一张永远打不开的，一直有一张没看。
+    save(&shelf, "打不开.png", &picture(1, 300, 400));
+    shelf.sync();
+    fs::remove_file(shelf.repo_root.join("打不开.png")).expect("拿走");
+    let ask = || {
+        let request = SimilarRequest {
+            repo_id: shelf.repo_id.clone(),
+            closeness: Closeness::Very,
+        };
+        shelf.state.list_similar(request).expect("找看着像的")
+    };
+    let unfinished = ask();
+    assert_eq!(unfinished.pending, 1);
+    assert_eq!(unfinished.groups[0].members.len(), 2);
+    let members = found.groups[0].members.iter();
+    let request = KeepAllRequest {
+        repo_id: shelf.repo_id.clone(),
+        asset_ids: members.map(|member| member.asset_id.clone()).collect(),
+        kind: DuplicateKind::Similar,
+    };
+    shelf.state.keep_all_duplicates(request).expect("都留着");
+    assert_eq!(ask().groups.len(), 0);
 }

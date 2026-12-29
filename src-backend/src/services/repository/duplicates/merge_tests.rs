@@ -10,7 +10,7 @@ use super::library_tests::Shelf;
 use super::*;
 use serde_json::{json, Value};
 
-fn undo(shelf: &Shelf, action: OperationAction) -> OperationOutcome {
+pub(super) fn undo(shelf: &Shelf, action: OperationAction) -> OperationOutcome {
     let request = OperationRequest {
         repo_id: shelf.repo_id.clone(),
         action,
@@ -18,11 +18,11 @@ fn undo(shelf: &Shelf, action: OperationAction) -> OperationOutcome {
     };
     let state = &shelf.state;
     state
-        .apply_operation(request, &NeverCancelled, &mut |_| Ok(()))
+        .apply_operation(request, &Alone, &NeverCancelled, &mut |_| Ok(()))
         .expect("撤销或重做")
 }
 
-fn group(shelf: &Shelf, keep: &str, drop: &[&str]) -> DuplicateMergeGroup {
+pub(super) fn group(shelf: &Shelf, keep: &str, drop: &[&str]) -> DuplicateMergeGroup {
     DuplicateMergeGroup {
         keep: shelf.id(keep),
         drop: drop.iter().map(|path| shelf.id(path)).collect(),
@@ -30,20 +30,19 @@ fn group(shelf: &Shelf, keep: &str, drop: &[&str]) -> DuplicateMergeGroup {
     }
 }
 
-fn merge(shelf: &Shelf, groups: Vec<DuplicateMergeGroup>) -> DuplicateMergeResponse {
+pub(super) fn merge(shelf: &Shelf, groups: Vec<DuplicateMergeGroup>) -> DuplicateMergeResponse {
     let request = DuplicateMergeRequest {
         repo_id: shelf.repo_id.clone(),
         groups,
     };
-    let locked = |work: &mut dyn FnMut() -> Result<(), String>| work();
     shelf
         .state
-        .merge_duplicates(request, &locked, &NeverCancelled, &|_| {})
+        .merge_duplicates(request, &Alone, &NeverCancelled, &|_| {})
         .expect("合并")
 }
 
 /// 库里和磁盘上和合并有关的全部，每行一样东西。时间戳和版本号不算。
-fn everything(shelf: &Shelf) -> Vec<String> {
+pub(super) fn everything(shelf: &Shelf) -> Vec<String> {
     let connection = shelf.open();
     let mut rows = Vec::new();
     for sql in [
@@ -79,7 +78,7 @@ fn everything(shelf: &Shelf) -> Vec<String> {
 
 /// 和 `then` 一样，不一样时只说差在哪几行。
 #[track_caller]
-fn assert_same(shelf: &Shelf, then: &[String]) {
+pub(super) fn assert_same(shelf: &Shelf, then: &[String]) {
     let now = everything(shelf);
     let only = |one: &[String], other: &[String]| -> Vec<String> {
         let missing = one.iter().filter(|row| !other.contains(row));
@@ -113,18 +112,18 @@ fn files(shelf: &Shelf) -> Vec<String> {
     found
 }
 
-fn metadata(shelf: &Shelf, path: &str) -> BTreeMap<String, Value> {
+pub(super) fn metadata(shelf: &Shelf, path: &str) -> BTreeMap<String, Value> {
     load_metadata_map(&shelf.open(), &shelf.id(path)).expect("元数据")
 }
 
-fn tag(shelf: &Shelf, path: &str, tags: &[&str]) {
+pub(super) fn tag(shelf: &Shelf, path: &str, tags: &[&str]) {
     shelf.describe(path, "tagGroups", json!(tags));
     let tags: Vec<_> = tags.iter().map(|tag| tag.to_string()).collect();
     asset_store::replace_tags(&shelf.open(), &shelf.id(path), &tags).expect("标签");
 }
 
 /// 一行一行写进库里。
-fn put(shelf: &Shelf, sql: &str, values: &[&dyn rusqlite::ToSql]) {
+pub(super) fn put(shelf: &Shelf, sql: &str, values: &[&dyn rusqlite::ToSql]) {
     shelf.open().execute(sql, values).expect("写库");
 }
 
@@ -132,7 +131,7 @@ fn library(shelf: &Shelf) -> LibraryKey {
     library_of(&shelf.state, &shelf.repo_id)
 }
 
-fn collect(shelf: &Shelf, collection: &str, path: &str, rank: Option<&str>) {
+pub(super) fn collect(shelf: &Shelf, collection: &str, path: &str, rank: Option<&str>) {
     let library = library(shelf);
     put(
         shelf,
@@ -154,7 +153,7 @@ fn collect(shelf: &Shelf, collection: &str, path: &str, rank: Option<&str>) {
     );
 }
 
-fn play(shelf: &Shelf, playlist: &str, path: &str, order: i64) {
+pub(super) fn play(shelf: &Shelf, playlist: &str, path: &str, order: i64) {
     let library = library(shelf);
     put(
         shelf,
@@ -210,11 +209,11 @@ fn cover(shelf: &Shelf, path: &str) {
     shelf.state.ensure_thumbnail(request).expect("换封面");
 }
 
-const KEEP: &str = "甲/图.txt";
-const DROP: &str = "乙/图 (1).txt";
+pub(super) const KEEP: &str = "甲/图.txt";
+pub(super) const DROP: &str = "乙/图 (1).txt";
 
 /// 两份一样的，各有各的东西。
-fn furnished(label: &str) -> Shelf {
+pub(super) fn furnished(label: &str) -> Shelf {
     let shelf = Shelf::new(
         label,
         &[(KEEP, "一样"), (DROP, "一样"), ("别的.txt", "别的")],
@@ -401,6 +400,21 @@ fn a_group_that_is_no_longer_identical_is_left_alone() {
     assert!(!shelf.repo_root.join("二/b.txt").exists());
 }
 
+/// 拿到写锁以前先出点事。
+struct Before<'a>(&'a dyn Fn());
+
+impl WriteHold for Before<'_> {
+    fn hold(&self, work: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+        (self.0)();
+        work()
+    }
+
+    fn outside(&self, work: &mut dyn FnMut()) -> Result<(), String> {
+        work();
+        Ok(())
+    }
+}
+
 /// 核对完、还没拿到写锁时文件又改了、挪了，那一组不动。
 #[test]
 fn a_file_changed_after_the_check_is_left_alone() {
@@ -411,18 +425,17 @@ fn a_file_changed_after_the_check_is_left_alone() {
             repo_id: shelf.repo_id.clone(),
             groups: vec![group(&shelf, "一/a.txt", &["二/a.txt"])],
         };
-        let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
+        let late = Before(&|| {
             let path = shelf.repo_root.join("二/a.txt");
             if moves {
                 fs::rename(&path, shelf.repo_root.join("二/别名.txt")).expect("改名");
             } else {
                 fs::write(&path, "用户刚写的").expect("改文件");
             }
-            work()
-        };
+        });
         let state = &shelf.state;
         let response = state
-            .merge_duplicates(request, &locked, &NeverCancelled, &|_| {})
+            .merge_duplicates(request, &late, &NeverCancelled, &|_| {})
             .expect("合并");
         assert_eq!((response.merged, response.failures.len()), (0, 1));
         assert_eq!(response.operation_id, None);
@@ -430,7 +443,7 @@ fn a_file_changed_after_the_check_is_left_alone() {
     }
 }
 
-fn files_count(shelf: &Shelf) -> usize {
+pub(super) fn files_count(shelf: &Shelf) -> usize {
     files(shelf).len()
 }
 
@@ -560,10 +573,9 @@ fn a_merge_can_be_stopped_between_groups() {
             stop.0.store(true, Ordering::Relaxed);
         }
     };
-    let locked = |work: &mut dyn FnMut() -> Result<(), String>| work();
     let response = shelf
         .state
-        .merge_duplicates(request, &locked, &stop, &report)
+        .merge_duplicates(request, &Alone, &stop, &report)
         .expect("合并");
     assert!(response.cancelled);
     assert_eq!((seen.get(), response.merged), (1, 1));
@@ -578,7 +590,6 @@ fn a_merge_can_be_stopped_between_groups() {
 #[test]
 fn a_request_that_makes_no_sense_is_refused() {
     let shelf = Shelf::new("merge-refused", &[("a", "一"), ("b", "一"), ("c", "一")]);
-    let locked = |work: &mut dyn FnMut() -> Result<(), String>| work();
     for groups in [
         vec![group(&shelf, "a", &[])],
         vec![group(&shelf, "a", &["a"])],
@@ -590,7 +601,7 @@ fn a_request_that_makes_no_sense_is_refused() {
         };
         let refused = shelf
             .state
-            .merge_duplicates(request, &locked, &NeverCancelled, &|_| {});
+            .merge_duplicates(request, &Alone, &NeverCancelled, &|_| {});
         assert!(refused.is_err());
     }
     assert_eq!(files_count(&shelf), 3);
@@ -615,10 +626,9 @@ fn a_library_owned_by_its_source_is_not_merged() {
             )
         })
         .expect("换来源");
-    let locked = |work: &mut dyn FnMut() -> Result<(), String>| work();
     let refused = shelf
         .state
-        .merge_duplicates(request, &locked, &NeverCancelled, &|_| {});
+        .merge_duplicates(request, &Alone, &NeverCancelled, &|_| {});
     assert!(refused.expect_err("不能并").contains("撤不回来"));
     assert_eq!(files_count(&shelf), 2);
 }
@@ -672,4 +682,52 @@ fn the_kept_copy_only_gets_what_it_lacks() {
         merged_metadata(&unrated, &rated),
         of(json!({ "rating": 4 }))
     );
+}
+
+/// 用户填过的都接过来，不照固定的单子：作者、系列、标题、自定义字段。插件读的、文件名顶上的可以换掉；
+/// 两边都填过又不同的，留下的那份不动；宽高、收入时间这些说文件自己的不接。
+#[test]
+fn whatever_the_user_filled_in_is_carried_over() {
+    let shelf = Shelf::new("merge-fields", &[(KEEP, "一样"), (DROP, "一样")]);
+    let read_by_plugin = |path: &str, key: &str| {
+        let sql = "UPDATE metadata SET filled_by = 'some.parser' WHERE asset_id = ?1 AND key = ?2";
+        let changed = shelf.open().execute(sql, [&shelf.id(path), key]);
+        assert_eq!(changed.expect("记来源"), 1);
+    };
+    for (key, mine, theirs) in [
+        ("author", Value::Null, json!("甲")),
+        ("series", json!(""), json!("系列一")),
+        ("title", Value::Null, json!("真正的名字")),
+        ("我的字段", Value::Null, json!({"a": 1})),
+        ("favorite", json!(false), json!(true)),
+        ("circle", json!("读出来的"), json!("用户改的")),
+        ("year", json!(2001), json!(1999)),
+        ("genre", Value::Null, json!("读出来的")),
+        ("width", Value::Null, json!(800)),
+        ("collectedAt", Value::Null, json!("2020-01-01T00:00:00Z")),
+    ] {
+        if !mine.is_null() {
+            shelf.describe(KEEP, key, mine);
+        }
+        shelf.describe(DROP, key, theirs);
+    }
+    read_by_plugin(KEEP, "circle");
+    read_by_plugin(DROP, "genre");
+    let before = everything(&shelf);
+    let collected = metadata(&shelf, KEEP)["addedToLibraryAt"].clone();
+    merge(&shelf, vec![group(&shelf, KEEP, &[DROP])]);
+    let now = metadata(&shelf, KEEP);
+    assert_eq!(now["author"], json!("甲"));
+    assert_eq!(now["series"], json!("系列一"));
+    assert_eq!(now["title"], json!("真正的名字"));
+    assert_eq!(now["我的字段"], json!({"a": 1}));
+    assert_eq!(now["favorite"], json!(true));
+    assert_eq!(now["circle"], json!("用户改的"));
+    assert_eq!(now["year"], json!(2001));
+    assert_eq!(now["addedToLibraryAt"], collected);
+    for left in ["genre", "width", "collectedAt"] {
+        assert_eq!(now.get(left), None, "{left}");
+    }
+    assert_eq!(undo(&shelf, OperationAction::Undo).failures, []);
+    assert_same(&shelf, &before);
 }

@@ -1,14 +1,17 @@
 //! 并成一份：留一份，别的有的东西接过来，自己进回收站。
 //!
 //! 先不占写锁把每个文件从头读一遍，对得上的才并；再拿着写锁一组一组做，每组一个事务加几次移动，断在哪里都接得上。
-//! 整批算一件事，能整件撤。中途取消时，并好的留着，后面的不动。
+//! 几千组要做好几秒，两组之间隔一会儿让出写锁。整批算一件事，能整件撤。中途取消时，并好的留着，后面的不动。
 
 use std::cell::Cell;
 
 use super::dismissed::content_of;
 use super::handover::{hand_over, Copy, Extras};
+use super::same::is_reached_by_link;
 use super::*;
-use crate::services::repository::operation::{entry_name, file_stamp};
+use crate::services::repository::operation::{
+    entry_name, file_stamp, Kept, Pace, Stamp, WriteHold,
+};
 
 /// 文件归来源自己管时，来源的名字。文件进了它的回收站就不由这边撤，所以不能并。
 pub(super) fn managed_by(repo: &RepositoryRecord) -> Option<String> {
@@ -20,16 +23,16 @@ pub(super) fn managed_by(repo: &RepositoryRecord) -> Option<String> {
 struct Checked {
     keep: Copy,
     drops: Vec<Copy>,
-    /// 读完时每个文件的大小和修改时间，动手以前再对一遍。
-    stamps: Vec<(PathBuf, (i64, String))>,
+    /// 读完时每个文件的大小和修改时间，头一个是留下的那份。动手以前再对一遍，也写进操作记录。
+    stamps: Vec<Stamp>,
 }
 
 impl RepositoryState {
-    /// 并几组。`locked` 拿着写锁做一段，`report` 报进度。
+    /// 并几组。`turn` 管写锁怎么占、怎么让，`report` 报进度。
     pub(crate) fn merge_duplicates(
         &self,
         request: DuplicateMergeRequest,
-        locked: Locked<'_>,
+        turn: &dyn WriteHold,
         cancellation: &dyn CancellationCheck,
         report: &dyn Fn(DuplicateMergeProgress),
     ) -> Result<DuplicateMergeResponse, String> {
@@ -65,8 +68,14 @@ impl RepositoryState {
         if checked.is_empty() {
             return Ok(response);
         }
-        let done =
-            locked(&mut || self.merge_checked(&checked, cancellation, report, &mut response));
+        let mut put_back = false;
+        let done = turn.hold(&mut || {
+            put_back = self.merge_checked(&checked, turn, cancellation, report, &mut response)?;
+            Ok(())
+        });
+        if put_back {
+            self.sync_put_back(&repo, turn);
+        }
         match done {
             // 还没轮到写就取消了，什么都没动。
             Err(_) if cancellation.is_cancelled() && response.merged == 0 => {
@@ -74,6 +83,23 @@ impl RepositoryState {
                 Ok(response)
             }
             done => done.map(|()| response),
+        }
+    }
+
+    /// 有几组退了回来，把它们重新扫进索引。没扫成的下次同步会补上，不算合并失败。
+    fn sync_put_back(&self, repo: &RepositoryRecord, turn: &dyn WriteHold) {
+        let request = SyncRequest {
+            repo_id: repo.summary.repo_id.clone(),
+        };
+        let locked = |work: &mut dyn FnMut() -> Result<(), String>| turn.hold(work);
+        if let Err(error) = self.sync_repository_in_steps(request, &locked, &NeverCancelled) {
+            crate::app_log!(
+                "warn",
+                "repository.duplicates",
+                "syncAfterMergeFailed",
+                "有几组退了回来，随后的同步没有做完。",
+                serde_json::json!({ "repoId": repo.summary.repo_id, "error": error })
+            );
         }
     }
 
@@ -98,6 +124,9 @@ impl RepositoryState {
                     |row| row.get::<_, String>(0),
                 )
                 .map_err(db_error)?;
+            if is_reached_by_link(root, &path) {
+                return Err(format!("「{path}」是一个链接，不是另一份文件，没有动它们"));
+            }
             let file = root.join(&path);
             let stamp = file_stamp(&file).map_err(|error| format!("「{path}」读不到：{error}"))?;
             let hash = file_sha256_until(&file, cancellation)?;
@@ -115,7 +144,7 @@ impl RepositoryState {
                     Some(_) => format!("「{path}」列出来以后又改过，没有动它们"),
                 });
             }
-            stamps.push((file, stamp));
+            stamps.push(stamp);
             copies.push(Copy {
                 asset_id: asset_id.clone(),
                 path,
@@ -128,13 +157,15 @@ impl RepositoryState {
         })
     }
 
+    /// 一组一组并，交回有没有退回来、要再同步一次的。
     fn merge_checked(
         &self,
         groups: &[Checked],
+        turn: &dyn WriteHold,
         cancellation: &dyn CancellationCheck,
         report: &dyn Fn(DuplicateMergeProgress),
         response: &mut DuplicateMergeResponse,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         // 收尾以前不知道并成了几组；中途断了，按原来要并的说。
         let merged = Cell::new(groups.len());
         let copies = groups[0].drops.len() + 1;
@@ -147,7 +178,9 @@ impl RepositoryState {
         let origin = self.desktop_origin();
         let kind = OperationKind::Duplicate;
         let mut operation = Operation::begin(self, &response.repo_id, origin, kind, sentence)?;
+        let pace = Pace::new(turn);
         for (done, group) in groups.iter().enumerate() {
+            operation.rest_if_due(&pace)?;
             if cancellation.is_cancelled() {
                 response.cancelled = true;
                 break;
@@ -162,18 +195,19 @@ impl RepositoryState {
             }
         }
         merged.set(response.merged);
+        let put_back = operation.needs_sync();
         response.operation_id = operation.finish(None)?;
-        Ok(())
+        Ok(put_back)
     }
 
     fn merge_group(&self, operation: &mut Operation<'_>, group: &Checked) -> Result<(), String> {
-        for (file, stamp) in &group.stamps {
-            if file_stamp(file).ok().as_ref() != Some(stamp) {
+        let repo = operation.repo().clone();
+        let root = Path::new(&repo.summary.path);
+        let copies = std::iter::once(&group.keep).chain(&group.drops);
+        for (copy, stamp) in copies.zip(&group.stamps) {
+            if file_stamp(&root.join(&copy.path)).ok().as_ref() != Some(stamp) {
                 return Err("核对完以后文件又改过，没有动它们".to_string());
             }
-        }
-        let repo = operation.repo().clone();
-        for copy in std::iter::once(&group.keep).chain(&group.drops) {
             let connection = operation.connection();
             if asset_id_at(connection, &repo.library, &copy.path)
                 .map_err(db_error)?
@@ -187,8 +221,13 @@ impl RepositoryState {
             cover: self.cover_to_take(operation.connection(), &repo, group)?,
             folders: linked_folders(&repo, group),
         };
-        let paths: Vec<_> = group.drops.iter().map(|copy| copy.path.clone()).collect();
-        operation.hand_over(&group.keep.asset_id, &paths, |tx, touched| {
+        let kept = Kept {
+            asset_id: group.keep.asset_id.clone(),
+            stamp: group.stamps[0].clone(),
+        };
+        let paths = group.drops.iter().map(|copy| copy.path.clone());
+        let moves: Vec<_> = paths.zip(group.stamps[1..].iter().cloned()).collect();
+        operation.hand_over(kept, &moves, |tx, touched| {
             hand_over(tx, touched, &group.keep, &group.drops, &extras)
         })
     }

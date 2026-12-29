@@ -141,6 +141,8 @@ fn tally(
 /// 在回收站里却拿不回来的：各是什么原因、几项。
 struct Lost {
     reasons: Vec<(String, usize)>,
+    /// 其中在各组里的，组号 → 几项。
+    groups: HashMap<i64, usize>,
     /// 是不是每一项都看过。
     complete: bool,
 }
@@ -154,12 +156,16 @@ fn find_lost(
     trashed: usize,
 ) -> Result<Lost, String> {
     let mut reasons = Vec::<(String, usize)>::new();
+    let mut groups = HashMap::new();
     let mut probed = 0;
     if trashed > 0 {
         let condition = format!("{shown} AND {STANDING} AND {IN_TRASH}");
         visit_items(connection, operation_id, &condition, |item| {
             let place = item.after.as_ref().ok_or("操作记录里少了位置")?;
             if let Err(reason) = site.check_unchanged(connection, &item, place) {
+                if let Some(group) = item.group {
+                    *groups.entry(group).or_default() += 1;
+                }
                 match reasons.iter_mut().find(|(known, _)| *known == reason) {
                     Some((_, count)) => *count += 1,
                     None => reasons.push((reason, 1)),
@@ -180,7 +186,44 @@ fn find_lost(
             complete = true;
         }
     }
-    Ok(Lost { reasons, complete })
+    Ok(Lost {
+        reasons,
+        groups,
+        complete,
+    })
+}
+
+/// 文件一个都回不来的组里，跟着改的元数据和记录有几项：它们也退不了，见 `group`。
+fn count_stranded(
+    connection: &Connection,
+    operation_id: &str,
+    lost: &Lost,
+    trashed: usize,
+) -> Result<usize, String> {
+    if lost.groups.is_empty() || !lost.complete {
+        return Ok(0);
+    }
+    let all = lost.reasons.iter().map(|(_, count)| count).sum::<usize>() == trashed;
+    let mut stranded = 0;
+    let mut statement = connection
+        .prepare_cached(&format!(
+            "SELECT group_number, COUNT(*) FILTER (WHERE {IN_TRASH}),
+                    COUNT(*) FILTER (WHERE what IN ('metadata', 'record'))
+             FROM operation_items
+             WHERE operation_id = ?1 AND {STANDING} AND group_number IS NOT NULL
+             GROUP BY group_number"
+        ))
+        .map_err(db_error)?;
+    let mut rows = statement.query([operation_id]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let count = |index| row.get::<_, u32>(index).map(|count| count as usize);
+        let group = row.get::<_, i64>(0).map_err(db_error)?;
+        let (away, values) = (count(1).map_err(db_error)?, count(2).map_err(db_error)?);
+        if away > 0 && (all || lost.groups.get(&group) == Some(&away)) {
+            stranded += values;
+        }
+    }
+    Ok(stranded)
 }
 
 /// 没退成的几项：头一个的原因和一共几项。`known` 是上面已经说过的原因。
@@ -225,10 +268,11 @@ pub(super) fn summarize(
     let shown = shown_items(connection, operation_id)?;
     let tally = tally(connection, operation_id, &shown)?;
     let lost = find_lost(site, connection, operation_id, &shown.all, tally.trashed)?;
+    let stranded = count_stranded(connection, operation_id, &lost, tally.trashed)?;
     let mut notes = Vec::from_iter(header.note.clone());
     for (reason, count) in &lost.reasons {
         notes.push(match lost.complete {
-            true if *count == tally.standing => reason.clone(),
+            true if *count + stranded == tally.standing => reason.clone(),
             true => format!("其中 {count} 项{reason}"),
             false => format!("其中至少 {count} 项{reason}"),
         });
@@ -266,7 +310,7 @@ pub(super) fn summarize(
         summary: header.summary.clone(),
         note: (!notes.is_empty()).then(|| notes.join("，")),
         state: header.state,
-        can_undo: tally.standing > lost
+        can_undo: tally.standing > lost + stranded
             || matches!(
                 header.state,
                 OperationState::Running | OperationState::Undoing

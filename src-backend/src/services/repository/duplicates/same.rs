@@ -3,6 +3,7 @@
 use super::analysis::{self, MAIN_PLACE};
 use super::dismissed::Dismissed;
 use super::merge::managed_by;
+use super::part_of::Sets;
 use super::picture::{describe, Described};
 use super::*;
 
@@ -43,6 +44,7 @@ impl RepositoryState {
             managed_by: managed_by(&repo),
             ..SameFiles::default()
         };
+        let mut freed = Vec::with_capacity(found.len());
         for (key, ids) in found {
             let copies = ids.iter().filter_map(|id| described.remove(id)).collect();
             if let Some((mut group, files)) = arrange_copies(key, copies, root) {
@@ -50,8 +52,19 @@ impl RepositoryState {
                     let mine = collections.remove(&copy.picture.asset_id);
                     copy.collections = mine.unwrap_or_default();
                 }
-                same.freeable += group.size_bytes * (files as i64 - 1);
                 same.groups.push(group);
+                freed.push(files as i64 - 1);
+            }
+        }
+        let kinds = AssetKinds::load(self);
+        if !same.groups.is_empty() {
+            let sets = Sets::load(self, &repo, &connection, &kinds).map_err(db_error)?;
+            for (group, files) in same.groups.iter_mut().zip(freed) {
+                sets.mark(&mut group.copies);
+                // 会拆散别的东西的由用户逐组定，不算在全部并好里。
+                if group.torn_from(&group.kept).is_none() {
+                    same.freeable += group.size_bytes * files;
+                }
             }
         }
         same.groups.sort_by(|one, two| {
@@ -59,7 +72,17 @@ impl RepositoryState {
             (taken(two).cmp(&taken(one))).then_with(|| one.key.cmp(&two.key))
         });
         analysis::start(&connection, &repo, false);
-        (same.similar_count, same.similar_pending) = similar::count(&repo, &connection)?;
+        match grouped::ready(&connection, &repo, &kinds, Closeness::Very)? {
+            Some(known) => {
+                same.similar_count = Some(known.groups.len());
+                same.similar_pending = known.pending;
+            }
+            None => {
+                let (pending, _) = analysis::count(&connection, &repo).map_err(db_error)?;
+                same.similar_pending = pending;
+                grouped::start(&connection, &repo, &kinds, Closeness::Very, pending);
+            }
+        }
         Ok(same)
     }
 }
@@ -121,6 +144,14 @@ fn same_content(
         .collect())
 }
 
+/// 这个位置是不是经过符号链接才到的：它自己是链接，或者路上有一层文件夹是。指着的真文件在别处，不是另一份。
+pub(super) fn is_reached_by_link(root: &Path, path: &str) -> bool {
+    let ends = path.match_indices('/').map(|(at, _)| at);
+    ends.chain([path.len()]).any(|end| {
+        fs::symlink_metadata(root.join(&path[..end])).is_ok_and(|info| info.is_symlink())
+    })
+}
+
 /// 谁该留下：最早收的，一样早的取路径最短的。时间的写法不一定一样（时区、小数位数），认得出的按真的先后比。
 pub(super) fn collected_order(
     added: &str,
@@ -135,6 +166,7 @@ pub(super) fn collected_order(
 fn arrange_copies(key: String, copies: Vec<Described>, root: &Path) -> Option<(SameGroup, usize)> {
     let mut copies: Vec<_> = copies
         .into_iter()
+        .filter(|copy| !is_reached_by_link(root, &copy.picture.path))
         .map(|copy| {
             let added = copy.added_at().to_string();
             let rating = copy.metadata.get(RATING).and_then(|value| value.as_f64());
@@ -163,6 +195,7 @@ fn arrange_copies(key: String, copies: Vec<Described>, root: &Path) -> Option<(S
                 added_at: Some(added),
                 rating,
                 collections: Vec::new(),
+                part_of: None,
             }
         })
         .collect();

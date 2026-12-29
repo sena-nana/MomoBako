@@ -61,7 +61,7 @@ pub struct RevisionRestoreRequest {
 }
 
 /// 给一批素材加减标签、设评分，或者各写各的字段。至少要改一样。
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct MetadataBatchRequest {
     pub repo_id: String,

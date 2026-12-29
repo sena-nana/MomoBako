@@ -56,6 +56,19 @@ pub(super) fn split_target(target: &str) -> (&str, &str) {
     target.split_once('/').unwrap_or((target, ""))
 }
 
+/// 从名单里去掉的这一行，说的是不是 `entry` 这个文件：编号里带着它，或者哪一列写着它。
+pub(super) fn belongs_to(item: &Item, entry: &Item) -> bool {
+    let (Some(Place::Record { value: Some(row) }), Some(Place::Record { value: None })) =
+        (&item.before, &item.after)
+    else {
+        return false;
+    };
+    let is_it =
+        |text: &str| !text.is_empty() && (text == entry.target || Some(text) == entry.home());
+    let mut values = row.values().filter_map(serde_json::Value::as_str);
+    split_target(&item.target).1.split('/').any(is_it) || values.any(is_it)
+}
+
 fn kind_named(name: &str) -> Result<&'static RecordKind, String> {
     KINDS
         .iter()

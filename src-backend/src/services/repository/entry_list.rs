@@ -37,6 +37,18 @@ struct Listed {
     others: Vec<(String, GroupSeed)>,
 }
 
+/// 整个库的每一行，当成一件的文件夹里面的不在。先补索引，补完用索引，用不了时逐条看。
+pub(super) fn list_everything(
+    connection: &Connection,
+    repo: &RepositoryRecord,
+    kinds: &Arc<AssetKinds>,
+    whole: &WholeFolders,
+) -> Result<Vec<ListRow>, rusqlite::Error> {
+    catch_up(connection, repo, kinds);
+    let every = Condition::All(AllOf { all: Vec::new() });
+    Ok(listed(connection, repo, kinds, whole, &every, None)?.rows)
+}
+
 /// 执行一次查询，列出全部结果。`seed` 是重列时传回来的随机种子。
 pub(super) fn list_entries(
     connection: &Connection,

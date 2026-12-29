@@ -1,4 +1,4 @@
-//! 多的那几份有的东西接到留下的那份上：标签、评分、说明、来历、手动合成的组，合集、播放集、快捷入口、进度和封面。
+//! 多的那几份有的东西接到留下的那份上：标签、评分、说明、来历、手动合成的组、用户填过的别的字段，合集、播放集、快捷入口、进度和封面。
 //!
 //! 留下的那份自己有的都不盖掉。改的每一行都先报给操作记录，整件能撤。
 
@@ -7,8 +7,12 @@ use super::*;
 use crate::services::repository::collections::{
     add_members, ensure_collection, Container, PLACEMENT,
 };
-use crate::services::repository::operation::{unique_suffix, RecordKind, Row, Touched};
+use crate::services::repository::operation::{entry_name, unique_suffix, RecordKind, Row, Touched};
 use serde_json::{json, Value};
+
+mod filled;
+
+pub(super) use filled::{filled_by_user, Filled};
 
 type Metadata = BTreeMap<String, Value>;
 
@@ -46,16 +50,22 @@ pub(super) fn hand_over(
     let library = touched.site().library();
     let theirs = drops
         .iter()
-        .map(|copy| metadata_of(tx, &copy.asset_id))
+        .map(|copy| filled(tx, copy))
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_error)?;
+    let mine = filled(tx, keep).map_err(db_error)?;
     revision::patch_in_transaction(
         tx,
         library,
         &keep.asset_id,
         "duplicates.merge",
         None,
-        |mine, _| merged_metadata(mine, &theirs),
+        |now, _| {
+            let others: Vec<_> = theirs.iter().map(|other| other.values.clone()).collect();
+            let mut patch = filled_by_user(&mine, &theirs);
+            patch.extend(merged_metadata(now, &others));
+            patch
+        },
     )?;
     for copy in drops {
         take_collections(tx, touched, &keep.asset_id, &copy.asset_id)?;
@@ -73,13 +83,17 @@ pub(super) fn hand_over(
     Ok(())
 }
 
-/// 一件素材的元数据，没有写标签字段的用索引里的标签补上。
-fn metadata_of(tx: &Transaction<'_>, asset_id: &str) -> Result<Metadata, rusqlite::Error> {
-    let mut metadata = load_metadata_map_from_transaction(tx, asset_id)?;
-    if !metadata.contains_key(TAGS) {
-        metadata.insert(TAGS.to_string(), json!(load_tags(tx, asset_id)?));
+/// 一份的元数据和各是谁填的，没有写标签字段的用索引里的标签补上。
+fn filled(tx: &Transaction<'_>, copy: &Copy) -> Result<Filled, rusqlite::Error> {
+    let mut values = load_metadata_map_from_transaction(tx, &copy.asset_id)?;
+    if !values.contains_key(TAGS) {
+        values.insert(TAGS.to_string(), json!(load_tags(tx, &copy.asset_id)?));
     }
-    Ok(metadata)
+    Ok(Filled {
+        values,
+        origins: load_origins(tx, &copy.asset_id)?,
+        filename: entry_name(&copy.path).to_string(),
+    })
 }
 
 fn is_blank(value: Option<&Value>) -> bool {

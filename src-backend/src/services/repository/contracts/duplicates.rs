@@ -36,6 +36,17 @@ pub struct SameCopy {
     pub rating: Option<f64>,
     /// 在哪几个合集里。
     pub collections: Vec<CollectionName>,
+    /// 它在哪一套东西里，移走以后那一套可能缺文件。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<PartOf>,
+}
+
+/// 一套东西：当一件素材的文件夹、自动成的组，或者会用到旁边文件的那个素材。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartOf {
+    pub id: String,
+    pub name: String,
 }
 
 /// 一个合集的编号和名字。
@@ -59,11 +70,22 @@ pub struct SameGroup {
     pub copies: Vec<SameCopy>,
 }
 
+impl SameGroup {
+    /// 只留 `keep` 时会拆散哪一套。有的话不跟着「全部并好」一起并，由用户定。
+    pub fn torn_from(&self, keep: &str) -> Option<&PartOf> {
+        let mut gone = self
+            .copies
+            .iter()
+            .filter(|copy| copy.picture.asset_id != keep);
+        gone.find_map(|copy| copy.part_of.as_ref())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SameFiles {
     pub groups: Vec<SameGroup>,
-    /// 全部并好、清空回收站以后省下的字节数。
+    /// 全部并好、清空回收站以后省下的字节数。会拆散别的东西的几组不算在内。
     pub freeable: i64,
     /// 看着像的（很像的那一档）有几组，按现在看过的算。一张图都还没看过时没有。
     #[serde(skip_serializing_if = "Option::is_none")]

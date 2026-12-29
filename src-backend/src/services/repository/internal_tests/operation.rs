@@ -17,6 +17,7 @@ pub(in super::super) fn apply(
             action,
             operation_id: operation_id.map(str::to_string),
         },
+        &Alone,
         &NeverCancelled,
         &mut |_| Ok(()),
     )

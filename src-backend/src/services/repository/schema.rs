@@ -618,6 +618,8 @@ CREATE TABLE IF NOT EXISTS operation_items (
   state TEXT NOT NULL,
   error TEXT,
   contents_json TEXT,
+  -- 同号的几项是一组：要么都做，要么都不做。空的各算各的。
+  group_number INTEGER,
   PRIMARY KEY(operation_id, position),
   FOREIGN KEY(operation_id) REFERENCES operations(operation_id) ON DELETE CASCADE
 );
