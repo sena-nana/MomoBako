@@ -187,35 +187,15 @@ pub(super) fn restore(
     tx.commit().map_err(db_error)
 }
 
-/// 记着的那一行现在是什么样。
-pub(super) enum Standing {
-    /// 这台电脑上没有。
-    Missing,
-    /// 已经是做之后的样子。
-    Made,
-    Other,
-}
-
-/// 断在半路的 [`is_elsewhere`] 看现在的值认：改过了，还是没来得及改。
-pub(super) fn standing(
+/// 这一项说的那一行现在还在不在。
+pub(super) fn exists(
     site: &Site<'_>,
     connection: &Connection,
     item: &Item,
-) -> Result<Standing, String> {
+) -> Result<bool, String> {
     let (kind, id) = split_target(&item.target);
-    let Some(now) = (kind_named(kind)?.read)(site, connection, id)? else {
-        return Ok(Standing::Missing);
-    };
-    let after = match &item.after {
-        Some(Place::Record { value: Some(after) }) => after,
-        _ => return Ok(Standing::Other),
-    };
-    let made = after.iter().all(|(key, value)| now.get(key) == Some(value));
-    Ok(if made {
-        Standing::Made
-    } else {
-        Standing::Other
-    })
+    let row = (kind_named(kind)?.read)(site, connection, id)?;
+    Ok(row.is_some())
 }
 
 /// 这一项说的是哪一个。

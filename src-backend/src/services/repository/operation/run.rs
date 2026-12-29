@@ -133,10 +133,6 @@ impl<'a, 'b> Runner<'a, 'b> {
                             == Whereabouts::Arrived
                     }
                     (None, Some(to)) if item.is_entry() => self.site.holds(to),
-                    _ if item.state == ItemState::Moving && records::is_elsewhere(&item) => {
-                        let standing = records::standing(self.site, self.connection, &item)?;
-                        matches!(standing, records::Standing::Made)
-                    }
                     _ => false,
                 };
                 if !arrived {
@@ -144,7 +140,6 @@ impl<'a, 'b> Runner<'a, 'b> {
                     continue;
                 }
                 match item.before {
-                    _ if item.what == What::Record => self.mark(index, ItemState::Done, None)?,
                     Some(_) => self.record(index, Direction::Forward)?,
                     None => self.settle_added(index)?,
                 }
@@ -489,8 +484,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             Direction::Forward => (ItemState::Moving, ItemState::Skipped),
             Direction::Back => (ItemState::Undoing, ItemState::Undone),
         };
-        let standing = records::standing(self.site, self.connection, &self.items[index])?;
-        if matches!(standing, records::Standing::Missing) {
+        if !records::exists(self.site, self.connection, &self.items[index])? {
             return self.mark(index, absent, None);
         }
         self.mark(index, started, None)?;

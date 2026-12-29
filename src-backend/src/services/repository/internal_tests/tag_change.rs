@@ -571,3 +571,55 @@ fn a_group_that_comes_back_holds_the_new_name() {
     let list = state.list_tags(&desk.repo_id()).expect("list");
     assert_eq!(list.groups[0].tags, ["青", "街景"]);
 }
+
+/// 导入 Eagle 资源库时，标签组、智能文件夹和动作里的旧名字也换掉。
+#[test]
+fn an_imported_library_uses_the_present_names() {
+    let desk = Desk::new("tags-import");
+    desk.group("原来的", &["Doc", "Reviewed"]);
+    change(&desk, &["Doc"], Some("文档"));
+    change(&desk, &["Reviewed"], Some("看过"));
+    let sample =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../External/EagleLibraryRichSample.library");
+    let copy = desk.bench.root.join("样例.library");
+    copy_folder(&sample, &copy);
+    // 样例里的动作是认不出的步骤，换成写标签的。
+    let step = json!({ "id": 1, "type": "setTags", "tags": ["reviewed", "别的"] });
+    let actions = json!([{ "id": "a", "name": "看过了", "steps": [step] }]);
+    fs::write(copy.join("actions.json"), actions.to_string()).expect("actions");
+    import_eagle_library(
+        &test_support::gather_on(desk.state()),
+        EagleLibraryImportRequest {
+            repo_id: desk.repo_id(),
+            parent_path: None,
+            library_path: copy.to_string_lossy().into_owned(),
+            mode: "copy".to_string(),
+        },
+    )
+    .expect("import");
+    let rows = everything(&desk);
+    let old = ["doc", "reviewed"].map(|tag| format!("\"{tag}\""));
+    // 条件里的「包含」留着旧名字，旁边加上新的。
+    let kinds = ["tag", "member", "action", "step"];
+    for row in &rows {
+        let kind = row.split(' ').next().expect("kind");
+        let named = old.iter().any(|tag| row.contains(tag.as_str()));
+        let member = row.ends_with(" doc") || row.ends_with(" reviewed");
+        assert!(!(kinds.contains(&kind) && (named || member)), "{row}");
+    }
+    let found = desk.state().describe_tag(&desk.repo_id(), "看过");
+    assert_eq!(found.expect("describe").used.actions.len(), 1);
+    let found = desk.state().describe_tag(&desk.repo_id(), "文档");
+    assert_eq!(found.expect("describe").used.smart_folders.len(), 1);
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("folder");
+    for entry in fs::read_dir(from).expect("sample").flatten() {
+        let target = to.join(entry.file_name());
+        match entry.path().is_dir() {
+            true => copy_folder(&entry.path(), &target),
+            false => drop(fs::copy(entry.path(), target).expect("copy")),
+        }
+    }
+}
