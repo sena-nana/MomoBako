@@ -4,7 +4,7 @@
 //! 单击选中，右侧详情给出播放、打开和编辑；400 毫秒内连点直接打开。能多选、拖出去和右键，拿的都是整组。封面缩略图取自和组一一对应的
 //! 代表文件行（见 `library_views/reduce.rs` 的 `show_covers`）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
@@ -151,6 +151,8 @@ pub(super) fn chosen_covers(model: &ShellViewModel, most: usize) -> Vec<PreviewL
 }
 
 /// 列表里 `paths` 所在的前几张卡片画着什么。折起来的一组只算一张，封面视图里 `paths` 是选着的组。
+///
+/// 从头找，凑够 `most` 张就停；找到的里有折起来的组时，再走一遍把它的成员收齐，封面才和列表里的一样。
 pub(in crate::shell) fn card_looks(
     model: &ShellViewModel,
     paths: &[String],
@@ -159,15 +161,44 @@ pub(in crate::shell) fn card_looks(
     if model.library_views.shows_groups() {
         return chosen_covers(model, most);
     }
-    let ctx = FileContext::from_model(model);
-    let cards = fold(model.files.listed_rows(&ctx), model.files.folds_groups());
-    let mut held = Vec::new();
-    for card in &cards {
-        if held.len() < most && card.members.iter().any(|row| paths.contains(&row.path)) {
-            held.push(GroupFace::cover(card));
+    let folding = model.files.folds_groups();
+    let group = |row: &FileRow| {
+        let group = row.asset_group.as_ref();
+        let group = group.filter(|group| folding && group.count > 1);
+        group.map(|group| group.key.clone())
+    };
+    let paths = paths.iter().map(String::as_str).collect::<HashSet<_>>();
+    let rows = model.files.listed_rows(&FileContext::from_model(model));
+    let mut found: Vec<(&FileRow, Option<String>)> = Vec::new();
+    for row in &rows {
+        if found.len() == most {
+            break;
+        }
+        if !paths.contains(row.path.as_str()) {
+            continue;
+        }
+        let key = group(row);
+        if key.is_none() || found.iter().all(|(_, other)| *other != key) {
+            found.push((row, key));
         }
     }
-    held
+    let keys = found.iter().filter_map(|(_, key)| key.as_ref());
+    let keys = keys.collect::<HashSet<_>>();
+    let folds = if keys.is_empty() {
+        Vec::new()
+    } else {
+        let members = rows.iter().copied();
+        fold(
+            members.filter(|row| group(row).is_some_and(|key| keys.contains(&key))),
+            true,
+        )
+    };
+    let looks = found.iter().map(|(row, key)| {
+        let mut folds = folds.iter();
+        let card = folds.find(|card| key.is_some() && group(card.lead) == *key);
+        card.map_or_else(|| PreviewLook::of(row), GroupFace::cover)
+    });
+    looks.collect()
 }
 
 /// 一组的代表文件，只为走文件行的缩略图队列。
@@ -415,4 +446,57 @@ fn card(id: &Arc<str>, width: f32, cards: GroupCards) -> AnyView {
         frame.width(LengthSpec::Px(width))
     };
     widget(frame).children((entry,)).into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::services::repository::AssetGroup;
+    use std::time::{Duration, Instant};
+
+    /// 十万件里拖着折起来的一组和一张图：先后照列表，组只算一张、用组里有封面的那个；凑够就不往下找。
+    #[test]
+    fn the_pile_stops_at_the_first_few_cards() {
+        let mut model = crate::shell::acceptance_scene("live-files-plain");
+        let group = |position| AssetGroup {
+            key: "番剧".into(),
+            count: 2,
+            position,
+            label: "番剧".into(),
+            title: "番剧".into(),
+            subtitle: None,
+            unit: None,
+            noun: None,
+            missing: Vec::new(),
+        };
+        let mut rows = (0..100_000)
+            .map(|index| FileRow {
+                path: format!("{index}.png"),
+                kind: "file".into(),
+                ..FileRow::default()
+            })
+            .collect::<Vec<_>>();
+        rows[1].asset_group = Some(group(1));
+        rows[99_999].asset_group = Some(group(2));
+        rows[99_999].thumbnail_path = Some("封面.png".into());
+        model.files.current_path = String::new();
+        model.files.rows = rows.into();
+        assert!(model.files.folds_groups());
+        let pile = |paths: &[&str]| {
+            let paths = paths.iter().map(|path| path.to_string());
+            card_looks(&model, &paths.collect::<Vec<_>>(), 3)
+        };
+        let looks = pile(&["5.png", "99999.png", "1.png"]);
+        assert_eq!(looks.len(), 2, "一组只算一张");
+        assert!(looks[0].slot.is_some(), "组用有封面的成员");
+        assert!(looks[1].slot.is_none());
+        assert!(pile(&["没有.png"]).is_empty());
+        let all = (0..100_000).map(|index| format!("{index}.png"));
+        let all = all.collect::<Vec<_>>();
+        let started = Instant::now();
+        assert_eq!(card_looks(&model, &all, 3).len(), 3);
+        let took = started.elapsed();
+        eprintln!("十万件全拖着，凑一摞：{took:?}");
+        assert!(took < Duration::from_millis(400), "{took:?}");
+    }
 }
