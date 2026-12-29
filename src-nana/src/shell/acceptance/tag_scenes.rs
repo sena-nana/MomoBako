@@ -202,6 +202,7 @@ fn running(model: &mut ShellViewModel) -> TagChangeRequest {
             repo_id: String::new(),
             from: Vec::new(),
             into: None,
+            merge: false,
             change_id: None,
         }
     })

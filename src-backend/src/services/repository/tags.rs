@@ -30,5 +30,6 @@ pub(super) use records::{
     kept_in_source, write_back, ACTION, FOLDER_TAGS, SMART_FOLDER, TAG_GROUP, TAG_GROUP_MEMBER,
     TAG_INFO, WATCH_TAGS,
 };
-pub(super) use rewrite::{tag_key, Renames};
+pub use rewrite::tag_key;
+pub(super) use rewrite::Renames;
 pub(super) use step::{step_record, TagStep};

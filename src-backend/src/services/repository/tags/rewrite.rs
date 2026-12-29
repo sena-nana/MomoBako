@@ -265,7 +265,7 @@ enum Slot {
 const TAGS_FIELD: &str = "tags";
 
 /// 标签按这个比：不分大小写，和 `tags.normalized_tag` 一样。
-pub(in super::super) fn tag_key(tag: &str) -> String {
+pub fn tag_key(tag: &str) -> String {
     tag.trim().to_lowercase()
 }
 

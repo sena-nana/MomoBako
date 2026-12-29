@@ -20,7 +20,7 @@ use super::operations;
 use super::search_collate::compare_zh;
 use super::status::FailureSource;
 use super::{ShellMessage, ShellViewModel, WorkspacePanel};
-use crate::backend::services::repository::OperationAction;
+use crate::backend::services::repository::{OperationAction, tag_key};
 
 pub(crate) mod aside;
 pub(crate) mod change;
@@ -212,6 +212,13 @@ impl TagsState {
 
     pub(crate) fn tag(&self, name: &str) -> Option<&TagEntry> {
         self.list.as_ref()?.tags.iter().find(|tag| tag.name == name)
+    }
+
+    /// 和打的字是同一个标签的，照后端的规则比，不分大小写。
+    pub(crate) fn same_tag(&self, typed: &str) -> Option<&TagEntry> {
+        let key = tag_key(typed);
+        let mut tags = self.list.as_ref()?.tags.iter();
+        tags.find(|tag| tag_key(&tag.name) == key)
     }
 
     pub(crate) fn group(&self, group_id: &str) -> Option<&TagGroupEntry> {

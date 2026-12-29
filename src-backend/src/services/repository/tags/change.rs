@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
-use super::names::{pointing, refuse_busy, unfinished};
+use super::names::{known_as, pointing, refuse_busy, unfinished};
 use super::query::wanted;
 use super::records::{
     action_row, folder_tag_rows, member_id, member_row, put, smart_folder_row, tag_row, tags_row,
@@ -73,6 +73,8 @@ struct Job {
     operation_id: Option<String>,
     from: Vec<String>,
     into: Option<String>,
+    /// 并进去的那个本来就有。
+    merged: bool,
     renames: Renames,
     sentence: String,
     /// 等着改的素材。
@@ -101,6 +103,7 @@ impl Job {
             None => None,
         };
         let stored = known.is_some();
+        let mut merged = false;
         let (change_id, operation_id, from, into) = match known {
             Some(change) => (
                 change.change_id,
@@ -109,7 +112,19 @@ impl Job {
                 change.into,
             ),
             None => {
-                let (from, into) = wanted(&request.from, request.into.as_deref())?;
+                let (from, mut into) = wanted(&request.from, request.into.as_deref())?;
+                // 只差大小写的也是同一个标签：是合并，照已经有的写法；没说要合并就不动手。
+                let key = into.as_deref().map(tag_key);
+                let key = key.filter(|key| !from.iter().any(|tag| tag_key(tag) == *key));
+                if let Some(key) = key {
+                    if let Some(known) = known_as(&connection, library, &key)? {
+                        if !request.merge {
+                            return Err(format!("已经有标签「{known}」，要并过去得说明是合并"));
+                        }
+                        into = Some(known);
+                        merged = true;
+                    }
+                }
                 let names = from.iter().chain(&into).collect::<Vec<_>>();
                 refuse_busy(&connection, library, &names, None)?;
                 let id = operation::unique_suffix("tag-change");
@@ -117,7 +132,8 @@ impl Job {
             }
         };
         Ok(Self {
-            sentence: sentence(&connection, library, &from, into.as_deref())?,
+            sentence: sentence(&from, into.as_deref(), merged),
+            merged,
             renames: Renames::new(&from, into.as_deref()),
             repo,
             change_id,
@@ -633,30 +649,13 @@ fn asset_place(connection: &Connection, id: &str) -> Result<Option<(String, bool
         .map_err(db_error)
 }
 
-/// 「最近做过的事」里的一句。
-fn sentence(
-    connection: &Connection,
-    repo_id: &LibraryKey,
-    from: &[String],
-    into: Option<&str>,
-) -> Result<String, String> {
+/// 「最近做过的事」里的一句。`merged` 是新名字本来就有。
+fn sentence(from: &[String], into: Option<&str>, merged: bool) -> String {
     let names = from.iter().map(|tag| format!("「{tag}」"));
     let names = names.collect::<String>();
-    let Some(into) = into else {
-        return Ok(format!("删掉了标签{names}"));
-    };
-    let key = tag_key(into);
-    let known = connection
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM tags WHERE normalized_tag = ?2)
-                 OR EXISTS (SELECT 1 FROM tag_group_members WHERE repo_id = ?1 AND normalized_tag = ?2)",
-            params![repo_id, key],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(db_error)?;
-    let merged = from.len() > 1 || (known && from.iter().all(|tag| tag_key(tag) != key));
-    Ok(match merged {
-        true => format!("把标签{names}并进「{into}」"),
-        false => format!("把标签{names}改名叫「{into}」"),
-    })
+    match into {
+        None => format!("删掉了标签{names}"),
+        Some(into) if merged || from.len() > 1 => format!("把标签{names}并进「{into}」"),
+        Some(into) => format!("把标签{names}改名叫「{into}」"),
+    }
 }

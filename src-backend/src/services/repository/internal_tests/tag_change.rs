@@ -26,6 +26,7 @@ pub(super) fn request(desk: &Desk, from: &[&str], into: Option<&str>) -> TagChan
         repo_id: desk.repo_id(),
         from: from.iter().map(|tag| tag.to_string()).collect(),
         into: into.map(str::to_string),
+        merge: true,
         change_id: None,
     }
 }
@@ -176,6 +177,58 @@ fn a_change_of_case_only_rewrites_the_spelling() {
     assert!(has(&after, "info hero Hero #123456 -"));
     undone(&desk, &done.operation_id.expect("operation"));
     assert_eq!(everything(&desk), before);
+}
+
+/// 新名字和别的标签只差大小写：是合并，没说清楚就不动手；说清楚了用已经有的写法，哪里都只有一种。
+#[test]
+fn a_name_that_differs_only_in_case_is_the_same_tag() {
+    let desk = Desk::new("tags-case-merge");
+    desk.tag("图/内/c.png", &["Hero"]);
+    desk.group("题材", &["角色", "蓝"]);
+    let before = everything(&desk);
+    let asked = request(&desk, &["角色"], Some("hero"));
+    let unasked = TagChangeRequest {
+        merge: false,
+        ..asked.clone()
+    };
+    let refused = run(&desk, unasked, &NeverCancelled).expect_err("没问过就并了");
+    assert!(refused.contains("Hero"), "{refused}");
+    assert_eq!(everything(&desk), before);
+
+    let done = run(&desk, asked, &NeverCancelled).expect("merge");
+    assert_eq!(done.failures, []);
+    let after = everything(&desk);
+    let mixed = |row: &&String| row.replace("info hero", "").contains("hero ");
+    assert!(has(&after, "member 题材 0 Hero hero"));
+    assert!(has(&after, "info 角色 角色 - Hero"));
+    assert_eq!(desk.tags("图/a.png"), ["Hero", "蓝"]);
+    let odd = after
+        .iter()
+        .filter(mixed)
+        .filter(|row| !row.starts_with("member"));
+    assert_eq!(odd.count(), 0, "{after:?}");
+    let list = desk.state().list_tags(&desk.repo_id()).expect("list");
+    assert_eq!(list.tags.iter().filter(|tag| tag.name == "Hero").count(), 1);
+    assert!(!list.tags.iter().any(|tag| tag.name == "hero"));
+    undone(&desk, &done.operation_id.expect("operation"));
+    assert_eq!(everything(&desk), before);
+
+    // 换组也照已经有的写法。
+    let request = TagSaveRequest {
+        repo_id: desk.repo_id(),
+        name: "HERO".to_string(),
+        group_id: Some("题材".to_string()),
+        ..TagSaveRequest::default()
+    };
+    desk.state().save_tag(request).expect("group");
+    assert!(has(&everything(&desk), "member 题材 2 Hero hero"));
+    // 改成没有的名字不用说。
+    let rename = TagChangeRequest {
+        merge: false,
+        ..self::request(&desk, &["Hero"], Some("HERO"))
+    };
+    run(&desk, rename, &NeverCancelled).expect("rename");
+    assert!(has(&everything(&desk), "member 题材 2 HERO hero"));
 }
 
 /// 指向永远一步：指着旧名字的跟着走；改回旧名字时它自己的指向去掉；删掉以后指着它的都没了。

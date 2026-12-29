@@ -159,6 +159,9 @@ pub struct TagChangeRequest {
     /// 改成哪个；没有就是删掉。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub into: Option<String>,
+    /// `into` 已经有了也要，就是并过去。没说时碰到已经有的不动手。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merge: bool,
     /// 接着做没做完的一次，名字以那次的为准。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_id: Option<String>,

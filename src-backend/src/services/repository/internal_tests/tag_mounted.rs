@@ -150,6 +150,7 @@ impl Mounted {
             repo_id: self.repo_id.clone(),
             from: from.iter().map(|tag| tag.to_string()).collect(),
             into: into.map(str::to_string),
+            merge: true,
             change_id: None,
         })
     }

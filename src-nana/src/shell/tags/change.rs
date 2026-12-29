@@ -259,7 +259,8 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ChangeMessage) {
             };
             let from = vec![card.from];
             let says = describe(&from, card.into.as_deref());
-            start(model, from, card.into, None, says);
+            // 卡片就是问过了。
+            start(model, from, (card.into, true), None, says);
         }
         ChangeMessage::Finished { request, result } => finished(model, request, result),
         ChangeMessage::Retry(change_id) => {
@@ -271,7 +272,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ChangeMessage) {
             };
             let (from, into) = (change.from.clone(), change.into.clone());
             let says = describe(&from, into.as_deref());
-            start(model, from, into, Some(change_id), says);
+            start(model, from, (into, true), Some(change_id), says);
         }
         ChangeMessage::Abandon(change_id) => {
             let mut unfinished = model.tags.unfinished().iter();
@@ -341,19 +342,8 @@ fn refuse_busy(model: &mut ShellViewModel) -> bool {
 /// 名字打好了。已经有这个标签时是合并，先给卡片；别的先问后端是不是旧名字（[`super::old_name`]）。
 /// 现在改不了时打的字留着。
 pub(super) fn rename(model: &mut ShellViewModel, name: String, typed: String) {
-    let editing = TagEditing {
-        field: TagField::Name,
-        of: name.clone(),
-    };
-    if typed.is_empty() || typed == name {
-        super::forget_draft(model, TagField::Name, &name);
-        if model.tags.editing == Some(editing) {
-            model.tags.editing = None;
-        }
+    if settled_name(model, &name, &typed) {
         return;
-    }
-    if model.tags.tag(&typed).is_some() {
-        return ask(model, name, Some(typed));
     }
     if !refuse_busy(model) {
         let place = super::old_name::Place::Rename(name);
@@ -361,17 +351,39 @@ pub(super) fn rename(model: &mut ShellViewModel, name: String, typed: String) {
     }
 }
 
+/// 标签 `name` 要叫 `typed`，不用改名就有着落的在这里办完：没有变的收起来；已经有这个标签的是合并，用它原来的
+/// 写法摆出卡片，让用户看过再动。只改自己的大小写仍是改名。返回办没办完。
+pub(super) fn settled_name(model: &mut ShellViewModel, name: &str, typed: &str) -> bool {
+    if typed.is_empty() || typed == name {
+        super::forget_draft(model, TagField::Name, name);
+        let editing = TagEditing {
+            field: TagField::Name,
+            of: name.to_string(),
+        };
+        if model.tags.editing == Some(editing) {
+            model.tags.editing = None;
+        }
+        return true;
+    }
+    let known = model.tags.same_tag(typed).map(|tag| tag.name.clone());
+    let Some(known) = known.filter(|known| known != name) else {
+        return false;
+    };
+    ask(model, name.to_string(), Some(known));
+    true
+}
+
 /// 新名字能用，开始改名。
 pub(super) fn rename_to(model: &mut ShellViewModel, name: String, typed: String) {
     let says = format!("把「{name}」改名叫「{typed}」");
-    start(model, vec![name], Some(typed), None, says);
+    start(model, vec![name], (Some(typed), false), None, says);
 }
 
-/// 交给长任务。`change_id` 有时是接着做没做完的那一次。
+/// 交给长任务。`merge` 是问过用户要并过去的，没问过时后端碰到已经有的标签不动手。`change_id` 有时是接着做没做完的那一次。
 fn start(
     model: &mut ShellViewModel,
     from: Vec<String>,
-    into: Option<String>,
+    (into, merge): (Option<String>, bool),
     change_id: Option<String>,
     says: String,
 ) {
@@ -389,6 +401,7 @@ fn start(
         repo_id,
         from,
         into,
+        merge,
         change_id,
     };
     let state = &mut model.tags;

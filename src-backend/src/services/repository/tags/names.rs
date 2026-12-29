@@ -29,6 +29,26 @@ pub(super) fn pointing(
         })
 }
 
+/// 已经有的标签里和这个小写名字相同的，照标签一览里的写法；没有时是空的。
+pub(super) fn known_as(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+    key: &str,
+) -> Result<Option<String>, String> {
+    connection
+        .prepare_cached(
+            "SELECT COALESCE(
+               (SELECT m.tag FROM tag_group_members m
+                JOIN tag_groups g ON g.repo_id = m.repo_id AND g.tag_group_id = m.tag_group_id
+                WHERE m.repo_id = ?1 AND m.normalized_tag = ?2
+                ORDER BY g.sort_order, g.name COLLATE NOCASE LIMIT 1),
+               (SELECT MIN(t.tag) FROM tags t JOIN assets a ON a.asset_id = t.asset_id
+                WHERE a.repo_id = ?1 AND t.normalized_tag = ?2 AND a.status != 'deleted'))",
+        )
+        .and_then(|mut statement| statement.query_row(params![repo_id, key], |row| row.get(0)))
+        .map_err(db_error)
+}
+
 /// `since` 以后才有的指向。
 pub(super) fn pointing_since(
     connection: &Connection,

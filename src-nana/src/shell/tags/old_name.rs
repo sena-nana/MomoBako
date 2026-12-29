@@ -11,7 +11,7 @@ use super::super::files::{BatchChange, FileContext};
 use super::super::inspect::InspectMessage;
 use super::super::status::FailureSource;
 use super::super::{ShellMessage, ShellViewModel, files};
-use super::change::{self, ChangeMessage};
+use super::change;
 use super::{Resolved, TagEditing, TagField, TagsEffect, TagsMessage, tags_message};
 
 /// 名字是给谁打的。
@@ -265,14 +265,7 @@ fn use_current(model: &mut ShellViewModel) {
 fn accept(model: &mut ShellViewModel, asked: Asked, name: String) {
     match asked.place.clone() {
         Place::Rename(tag) => {
-            // 现在的名字已经有了，改名就是并过去，让用户看过再动。
-            if model.tags.tag(&name).is_some() {
-                let message = ChangeMessage::Ask {
-                    from: tag,
-                    into: Some(name),
-                };
-                change::reduce(model, message);
-            } else {
+            if !change::settled_name(model, &tag, &name) {
                 change::rename_to(model, tag, name);
             }
         }

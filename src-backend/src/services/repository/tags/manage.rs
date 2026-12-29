@@ -1,6 +1,6 @@
 //! 标签的颜色和分组。改名、合并、删除见 `change`。
 
-use super::names::refuse_busy;
+use super::names::{known_as, refuse_busy};
 use super::records::{member_id, member_row, put, tag_row};
 use super::*;
 use crate::services::repository::operation::{Row, Touched};
@@ -37,7 +37,12 @@ pub(in super::super) fn save_tag(
     state: &RepositoryState,
     request: TagSaveRequest,
 ) -> Result<TagEditResponse, String> {
-    let name = valid_tag(&request.name)?;
+    let name = {
+        // 已经有的照它原来的写法，组里不会另有一种大小写。
+        let name = valid_tag(&request.name)?;
+        let (repo, connection) = open_repository(state, &request.repo_id)?;
+        known_as(&connection, &repo.library, &tag_key(&name))?.unwrap_or(name)
+    };
     let color = wanted_color(&request.color);
     let sentence = match (&request.group_id, &color) {
         (Some(group), _) if !group.is_empty() => format!("给标签「{name}」换了组"),

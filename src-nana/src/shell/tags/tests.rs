@@ -140,6 +140,75 @@ fn renaming_onto_an_existing_tag_asks_to_merge_and_can_be_turned_around() {
     );
 }
 
+/// 列表里多一个「Hero」。
+fn with_hero(model: &mut ShellViewModel) {
+    let mut list = model.tags.list.clone().unwrap_or_default();
+    let mut hero = list.tags[0].clone();
+    hero.name = "Hero".into();
+    list.tags.push(hero);
+    let generation = model.tags.generation();
+    let result = Ok(list);
+    send(model, TagsMessage::Loaded { generation, result });
+}
+
+fn commit_name(model: &mut ShellViewModel, of: &str, text: &str) {
+    typed(model, TagField::Name, of, text);
+    send(model, TagsMessage::Commit(TagField::Name, of.into()));
+}
+
+fn carded(model: &ShellViewModel) -> Option<(&str, Option<&str>)> {
+    let card = model.tags.change.card()?;
+    Some((card.from.as_str(), card.into.as_deref()))
+}
+
+/// 和已有的只差大小写也是同一个标签：先问，用已有的写法；只改自己的大小写仍是改名。
+#[test]
+fn a_name_that_differs_only_in_case_is_the_same_tag() {
+    let mut model = plain();
+    with_hero(&mut model);
+    commit_name(&mut model, "角色", " hero ");
+    assert_eq!(carded(&model), Some(("角色", Some("Hero"))));
+    assert!(runs(&mut model).is_empty());
+
+    change(&mut model, ChangeMessage::Dismiss);
+    commit_name(&mut model, "Hero", "HERO");
+    assert_eq!(carded(&model), None, "改的是它自己");
+    answer_new(&mut model);
+    let done = runs(&mut model);
+    assert_eq!(
+        done.iter().map(names).collect::<Vec<_>>(),
+        [("Hero", Some("HERO"))]
+    );
+}
+
+/// 打的是旧名字，它现在的名字按同一规则找；现在的名字就是它自己时没有要改的。
+#[test]
+fn the_present_name_of_an_old_one_is_found_whatever_its_case() {
+    let answer = |model: &mut ShellViewModel, now: &str| {
+        let ask = model.tags.old_name.ask_id();
+        let result = Ok(ResolvedTag {
+            name: "主人公".into(),
+            merged_into: Some(now.into()),
+        });
+        model.reduce(old_name_message(OldNameMessage::Resolved { ask, result }));
+        model.reduce(old_name_message(OldNameMessage::UseCurrent));
+    };
+    let mut model = plain();
+    with_hero(&mut model);
+    commit_name(&mut model, "角色", "主人公");
+    answer(&mut model, "hero");
+    assert_eq!(carded(&model), Some(("角色", Some("Hero"))));
+
+    change(&mut model, ChangeMessage::Dismiss);
+    model.tags.take_effects();
+    commit_name(&mut model, "人物", "主人公");
+    answer(&mut model, "人物");
+    assert_eq!(carded(&model), None);
+    assert!(runs(&mut model).is_empty(), "它本来就叫这个");
+    assert!(model.tags.editing().is_none());
+    assert_eq!(draft(&model, TagField::Name, "人物"), "人物");
+}
+
 /// 先前那次「会改掉什么」晚到，不能写进后来的卡片。
 #[test]
 fn a_late_preview_does_not_land_on_another_card() {
