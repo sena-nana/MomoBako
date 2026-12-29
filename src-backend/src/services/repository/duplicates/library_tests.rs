@@ -80,8 +80,8 @@ impl Drop for Shelf {
     }
 }
 
-fn copies(paths: &[(&str, bool)]) -> Vec<(String, bool)> {
-    let owned = |(path, same): &(&str, bool)| (path.to_string(), *same);
+fn copies(paths: &[(&str, usize)]) -> Vec<(String, usize)> {
+    let owned = |(path, file): &(&str, usize)| (path.to_string(), *file);
     paths.iter().map(owned).collect()
 }
 
@@ -139,11 +139,7 @@ fn a_hard_link_is_told_apart_and_frees_nothing() {
     for path in ["甲.txt", "丙/另存.txt", "乙乙/甲.txt"] {
         shelf.describe(path, "addedToLibraryAt", "2026-01-01T09:00:00Z".into());
     }
-    let expected = copies(&[
-        ("甲.txt", 0),
-        ("丙/另存.txt", 1),
-        ("乙乙/甲.txt", 0),
-    ]);
+    let expected = copies(&[("甲.txt", 0), ("丙/另存.txt", 1), ("乙乙/甲.txt", 0)]);
     assert_eq!(shelf.same(), (vec![expected], "内容".len() as i64));
 }
 

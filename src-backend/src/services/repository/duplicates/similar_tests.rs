@@ -297,6 +297,10 @@ fn pictures_already_put_into_one_group_are_left_out() {
     assert_eq!(similar(&shelf, Closeness::Very).groups.len(), 0);
     let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
     assert_eq!(same.similar_count, Some(0));
-    shelf.describe("海报.png", "manualGroup", json!({ "id": "g2", "title": "海报" }));
+    shelf.describe(
+        "海报.png",
+        "manualGroup",
+        json!({ "id": "g2", "title": "海报" }),
+    );
     assert_eq!(similar(&shelf, Closeness::Very).groups.len(), 1);
 }

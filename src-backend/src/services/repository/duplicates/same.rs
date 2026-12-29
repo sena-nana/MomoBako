@@ -2,8 +2,8 @@
 
 use super::analysis::{self, MAIN_PLACE};
 use super::dismissed::Dismissed;
-use super::picture::{describe, Described};
 use super::merge::managed_by;
+use super::picture::{describe, Described};
 use super::*;
 
 const RATING: &str = "rating";
