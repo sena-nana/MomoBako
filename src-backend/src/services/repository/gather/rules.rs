@@ -49,6 +49,14 @@ impl Rules {
     }
 }
 
+/// 全部规则：文件夹的路径和标签，外层的在前。
+pub(in super::super) fn folder_tag_rules(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+) -> Result<Vec<(String, Vec<String>)>, String> {
+    Rules::load(connection, repo_id).map(|rules| rules.0)
+}
+
 /// 一个文件夹自己的规则，没有时是空的。
 pub(in super::super) fn folder_tags(
     state: &RepositoryState,

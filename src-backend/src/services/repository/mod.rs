@@ -89,6 +89,7 @@ mod sync_neighbours;
 mod sync_reread;
 mod sync_run;
 mod sync_unchanged;
+mod tags;
 mod take;
 #[cfg(test)]
 mod test_plugin;

@@ -7,6 +7,7 @@ use crate::services::plugin_error::PluginCallError;
 mod files;
 mod ownership;
 mod registry;
+mod tag_names;
 mod thumbnails;
 mod works;
 

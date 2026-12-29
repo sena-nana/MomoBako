@@ -9,7 +9,7 @@ pub mod task;
 pub use plugin::PluginService;
 pub use repository::{
     FileBrowserService, RepositoryInteractionService, RepositoryManagementService,
-    RepositoryQueryService,
+    RepositoryQueryService, RepositoryTags,
 };
 pub use system::SystemService;
 pub use task::TaskService;

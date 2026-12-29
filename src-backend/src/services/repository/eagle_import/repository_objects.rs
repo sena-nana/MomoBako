@@ -360,15 +360,37 @@ fn build_repository_action_step_plans(
         .collect()
 }
 
+fn action_step_type(step: &serde_json::Map<String, Value>) -> String {
+    first_non_empty_string(step, &["type", "kind", "action", "command", "name"])
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
+fn sets_tags(step_type: &str, step: &serde_json::Map<String, Value>) -> bool {
+    matches!(step_type, "tag" | "tags" | "settags" | "addtags") || step.contains_key("tags")
+}
+
+fn action_tags_slot(step: &serde_json::Map<String, Value>) -> Option<&'static str> {
+    ["tags", "value", "values"]
+        .into_iter()
+        .find(|key| step.contains_key(*key))
+}
+
+/// Eagle 动作的一步要是在写标签，标签写在哪一格。
+pub(in super::super) fn action_tags_key(step: &Value) -> Option<&'static str> {
+    let step = step.as_object()?;
+    sets_tags(&action_step_type(step), step)
+        .then(|| action_tags_slot(step))
+        .flatten()
+}
+
 fn convert_repository_action_step(
     repo_id: &str,
     action_id: &str,
     index: usize,
     step: &serde_json::Map<String, Value>,
 ) -> RepositoryActionStepPlan {
-    let step_type = first_non_empty_string(step, &["type", "kind", "action", "command", "name"])
-        .unwrap_or_default()
-        .to_lowercase();
+    let step_type = action_step_type(step);
     let mut metadata = serde_json::Map::new();
     if matches!(step_type.as_str(), "rating" | "score" | "setrating") || step.contains_key("rating")
     {
@@ -394,14 +416,9 @@ fn convert_repository_action_step(
             .unwrap_or(true);
         metadata.insert("favorite".to_string(), Value::Bool(value));
     }
-    if matches!(step_type.as_str(), "tag" | "tags" | "settags" | "addtags")
-        || step.contains_key("tags")
-    {
-        let tags = dedupe_preserve_order(normalize_text_values(
-            step.get("tags")
-                .or_else(|| step.get("value"))
-                .or_else(|| step.get("values")),
-        ));
+    if sets_tags(&step_type, step) {
+        let tags = action_tags_slot(step).and_then(|key| step.get(key));
+        let tags = dedupe_preserve_order(normalize_text_values(tags));
         return RepositoryActionStepPlan {
             step_id: action_step_id(
                 repo_id,

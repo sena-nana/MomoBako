@@ -386,6 +386,26 @@ pub(in super::super) fn list_watch_rules(
         .collect()
 }
 
+/// 这个资源库的规则各自加什么标签。
+pub(in super::super) fn watch_rule_tags(
+    state: &RepositoryState,
+    connection: &Connection,
+    repo_id: &str,
+) -> Result<Vec<(TagWatchRule, Vec<String>)>, String> {
+    let rules = Ledger::open(state)?.rules()?.into_iter();
+    rules
+        .filter(|rule| rule.repo_id == repo_id)
+        .map(|rule| {
+            let named = TagWatchRule {
+                parent_path: folder_of(connection, &rule)?.unwrap_or_default(),
+                source_path: rule.source.to_string_lossy().into_owned(),
+                rule_id: rule.rule_id,
+            };
+            Ok((named, rule.tags))
+        })
+        .collect()
+}
+
 fn nested(library: &str) -> String {
     format!("这个文件夹和资源库「{library}」套在一起，停下不收了")
 }
