@@ -100,6 +100,12 @@ fn listed(shelf: &Shelf, path: &str) -> (String, String) {
     (id, content)
 }
 
+/// 它在哪个手动组里，没有时是空的。
+fn group_of(shelf: &Shelf, path: &str) -> serde_json::Value {
+    let mut known = metadata(shelf, path);
+    known.remove("manualGroup").unwrap_or_default()
+}
+
 /// 同一张图的大小两张、加一张不相干的、一份原样的复制、一部视频。
 fn album(label: &str) -> Shelf {
     let shelf = Shelf::new(label, &[("片/海报.mp4", "不是图")]);
@@ -244,7 +250,8 @@ fn a_dismissed_group_stays_away_until_something_changes() {
     save(&shelf, "后来的.png", &small);
     shelf.sync();
     let found = similar(&shelf, Closeness::Very);
-    assert_eq!(found.groups[0].members.len(), 3);
+    // 只问新来的和最大的那张，定过的两张不一起再问。
+    assert_eq!(paths(&found), [["海报.png", "后来的.png"]]);
     fs::remove_file(shelf.repo_root.join("后来的.png")).expect("删掉");
     shelf.sync();
     assert_eq!(similar(&shelf, Closeness::Very).groups.len(), 0);
@@ -357,10 +364,11 @@ fn only_the_pictures_the_user_saw_are_settled() {
     let settle = |members: &[DuplicatePicture]| shelf.state.keep_all_duplicates(request(members));
     settle(&first[..3]).expect("不是一回事");
     let second = members(&shelf);
-    assert_eq!(order(&second), "03412");
+    assert_eq!(order(&second), "034");
     // 和最大的那张都定过了，剩下的几张自己还像，接着问。
-    settle(&second[..3]).expect("不是一回事");
-    assert_eq!(order(&members(&shelf)), "1342");
+    settle(&second).expect("不是一回事");
+    // 三和四刚说过不是一回事，不同时列。
+    assert_eq!(order(&members(&shelf)), "13");
 }
 
 /// 合成一组也只动看到的；剩下的后来并进同一组，用户起的名字不变。
@@ -380,12 +388,168 @@ fn combining_the_rest_joins_the_same_group() {
     combine(&first[..2], "海报").expect("合成一组");
     let second = groups().remove(0).members;
     let names: Vec<_> = second.iter().map(|member| &*member.filename).collect();
-    assert_eq!(names, ["0.png", "2.png", "3.png", "4.png", "1.png"]);
-    combine(&second[..4], "另一个名字").expect("并进来");
+    assert_eq!(names, ["0.png", "2.png", "3.png", "4.png"]);
+    combine(&second, "另一个名字").expect("并进来");
     assert_eq!(groups().len(), 0);
     let group = |path: &str| metadata(&shelf, path)["manualGroup"].clone();
     assert_eq!(group("1.png")["title"], "海报");
     assert!((0..5).all(|at| group(&format!("{at}.png")) == group("0.png")));
+}
+
+/// 三十张里定过二十四张：下一屏只有第一张和没定过的，留一张、合成一组都碰不到定过的。
+#[test]
+fn settled_pictures_are_not_shown_or_moved_again() {
+    let shelf = Shelf::new("similar-second-screen", &[]);
+    for at in 0..30 {
+        let width = 600 - at * 9;
+        let size = picture(1, width, width / 3 * 4);
+        save(&shelf, &format!("{at:02}.png"), &size);
+    }
+    shelf.sync();
+    let members = || similar(&shelf, Closeness::Very).groups.remove(0).members;
+    let first = members();
+    assert_eq!(first.len(), 30);
+    let request = KeepAllRequest {
+        repo_id: shelf.repo_id.clone(),
+        kind: DuplicateKind::Similar,
+        seen: seen(&first[..24]),
+    };
+    let settled = shelf.state.keep_all_duplicates(request).expect("记下");
+    let second = members();
+    let names = |members: &[DuplicatePicture]| -> Vec<String> {
+        members
+            .iter()
+            .map(|member| member.filename.clone())
+            .collect()
+    };
+    let all = names(&first);
+    let wanted = [&all[..1], &all[24..]].concat();
+    assert_eq!(names(&second), wanted);
+
+    let undo = OperationRequest {
+        repo_id: shelf.repo_id.clone(),
+        action: OperationAction::Undo,
+        operation_id: settled,
+    };
+    shelf
+        .state
+        .apply_operation(undo, &Alone, &NeverCancelled, &mut |_| Ok(()))
+        .expect("撤销");
+    let combine = |members: &[DuplicatePicture]| {
+        let request = CombineRequest {
+            repo_id: shelf.repo_id.clone(),
+            title: "连拍".into(),
+            seen: seen(members),
+        };
+        shelf.state.combine_similar(request).expect("合成一组")
+    };
+    combine(&members()[..24]);
+    assert_eq!(names(&members()), wanted);
+    combine(&members());
+    assert_eq!(similar(&shelf, Closeness::Very).groups.len(), 0);
+}
+
+/// 两张早就说过不是一回事，后来扫到一张更大的和它们都像：不把那两张又摆到一起。
+#[test]
+fn two_settled_pictures_do_not_share_a_screen() {
+    let shelf = Shelf::new("similar-larger-later", &[]);
+    for (name, width) in [("小.png", 300), ("中.png", 420)] {
+        save(&shelf, name, &picture(1, width, width / 3 * 4));
+    }
+    shelf.sync();
+    let settle = |members: &[DuplicatePicture]| {
+        let request = KeepAllRequest {
+            repo_id: shelf.repo_id.clone(),
+            kind: DuplicateKind::Similar,
+            seen: seen(members),
+        };
+        shelf.state.keep_all_duplicates(request).expect("记下")
+    };
+    settle(&similar(&shelf, Closeness::Very).groups[0].members);
+    save(&shelf, "大.png", &picture(1, 600, 800));
+    shelf.sync();
+    let found = similar(&shelf, Closeness::Very);
+    assert_eq!(paths(&found), [["大.png", "中.png"]]);
+    settle(&found.groups[0].members);
+    let found = similar(&shelf, Closeness::Very);
+    assert_eq!(paths(&found), [["大.png", "小.png"]]);
+}
+
+/// 看到的几张分在两个手动组里：不替用户并组、也不拆，说得出是哪两组。
+#[test]
+fn pictures_of_two_groups_are_not_combined() {
+    let shelf = five_sizes("similar-two-groups");
+    let combine = |paths: &[&str], title: &str| {
+        let seen = paths.iter().map(|path| listed(&shelf, path)).collect();
+        shelf.state.combine_similar(CombineRequest {
+            repo_id: shelf.repo_id.clone(),
+            title: title.into(),
+            seen,
+        })
+    };
+    combine(&["0.png", "1.png"], "海报").expect("合成一组");
+    combine(&["2.png", "3.png"], "草稿").expect("合成一组");
+    let count = || {
+        shelf
+            .state
+            .list_operations(&shelf.repo_id)
+            .expect("清单")
+            .len()
+    };
+    let before = count();
+    let error = combine(&["0.png", "2.png", "4.png"], "新的").expect_err("不能并");
+    assert!(
+        error.contains("「海报」") && error.contains("「草稿」"),
+        "{error}"
+    );
+    let title = |path: &str| group_of(&shelf, path)["title"].clone();
+    let titles = ["0.png", "1.png", "2.png", "3.png", "4.png"].map(title);
+    assert_eq!(
+        titles,
+        [
+            json!("海报"),
+            json!("海报"),
+            json!("草稿"),
+            json!("草稿"),
+            json!(null)
+        ]
+    );
+    assert_eq!(count(), before);
+}
+
+/// 并进已有的组：清单里说并进了哪一组，撤销只拿出新来的，原来那一组还在。
+#[test]
+fn joining_a_group_can_be_undone() {
+    let shelf = five_sizes("similar-join-undo");
+    let combine = |paths: &[&str], title: &str| {
+        let request = CombineRequest {
+            repo_id: shelf.repo_id.clone(),
+            title: title.into(),
+            seen: paths.iter().map(|path| listed(&shelf, path)).collect(),
+        };
+        shelf.state.combine_similar(request).expect("合成一组")
+    };
+    combine(&["0.png", "1.png"], "海报");
+    let joined = combine(&["0.png", "2.png", "3.png"], "别的名字");
+    let last = shelf
+        .state
+        .list_operations(&shelf.repo_id)
+        .expect("清单")
+        .remove(0);
+    assert_eq!(last.summary, "把 2 项并进「海报」");
+    let undo = OperationRequest {
+        repo_id: shelf.repo_id.clone(),
+        action: OperationAction::Undo,
+        operation_id: joined.operation_id,
+    };
+    shelf
+        .state
+        .apply_operation(undo, &Alone, &NeverCancelled, &mut |_| Ok(()))
+        .expect("撤销");
+    let group = |path: &str| group_of(&shelf, path);
+    assert_eq!(group("0.png")["title"], "海报");
+    assert_eq!(group("0.png"), group("1.png"));
+    assert_eq!([group("2.png"), group("3.png")], [json!(null), json!(null)]);
 }
 
 /// 列出来以后换过内容的，「不是一回事」「合成一组」都不做，说得出是哪一张。
