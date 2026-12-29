@@ -45,10 +45,21 @@ pub(super) fn surely_gone(path: &Path) -> bool {
     matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
+/// 磁盘上的一个文件，几个硬链接交回同一个。读不出来时为空。
+pub(super) fn disk_file_of(path: &Path) -> Option<(u64, u64)> {
+    system::disk_file_of(path)
+}
+
 #[cfg(unix)]
 mod system {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+
+    /// 设备号和文件编号。
+    pub(super) fn disk_file_of(path: &Path) -> Option<(u64, u64)> {
+        let info = fs::metadata(path).ok()?;
+        Some((info.dev(), info.ino()))
+    }
 
     pub(super) fn volume_of(folder: &Path) -> Option<Volume> {
         let device = fs::metadata(folder).ok()?.dev();
@@ -113,7 +124,26 @@ mod system {
 mod system {
     use super::*;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, GetVolumeInformationW, GetVolumePathNameW,
+        BY_HANDLE_FILE_INFORMATION,
+    };
+
+    /// 卷序列号和文件编号。
+    pub(super) fn disk_file_of(path: &Path) -> Option<(u64, u64)> {
+        let file = File::open(path).ok()?;
+        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+        // SAFETY: 句柄在调用期间开着，`info` 是大小正确、可写的缓冲；只有成功时才读它。
+        let info = unsafe {
+            if GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) == 0 {
+                return None;
+            }
+            info.assume_init()
+        };
+        let index = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
+        Some((u64::from(info.dwVolumeSerialNumber), index))
+    }
 
     /// 卷序列号，格式化时定下。
     pub(super) fn volume_of(folder: &Path) -> Option<Volume> {

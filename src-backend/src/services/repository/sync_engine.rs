@@ -330,6 +330,9 @@ fn sync_discovered_entry_thumbnail(
     asset_store::set_asset_thumbnail(connection, asset_id, reported)
 }
 
+/// `asset_alias_groups.source`：挂载的来源把同一件素材列在几个文件夹里，磁盘上只有一个文件。
+pub(super) const SHARED_BY_SOURCE: &str = "source-shared-asset";
+
 fn clear_source_shared_asset_relations(
     tx: &Transaction<'_>,
     repo_id: &LibraryKey,
@@ -385,7 +388,7 @@ pub(super) fn rebuild_source_shared_asset_relations(
             INSERT INTO asset_alias_groups (alias_group_id, repo_id, source, created_at, updated_at)
             VALUES (?1, ?2, ?3, ?4, ?5)
             "#,
-            params![alias_group_id, repo_id, "source-shared-asset", now, now],
+            params![alias_group_id, repo_id, SHARED_BY_SOURCE, now, now],
         )?;
 
         for (index, file) in members.iter().enumerate() {

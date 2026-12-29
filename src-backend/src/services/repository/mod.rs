@@ -35,6 +35,7 @@ mod conditions;
 mod contracts;
 mod deletion;
 mod discovery;
+mod duplicates;
 pub mod eagle_import;
 mod entry_list;
 mod entry_names;
