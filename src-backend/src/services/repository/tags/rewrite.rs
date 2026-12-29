@@ -168,49 +168,96 @@ impl Renames {
     }
 
     /// 一个仓库动作：每一步的写法，和 Eagle 那边的原文，返回改没改。原文也要改，写回和下次读回来才是新名字。
+    ///
+    /// 标签删得一个不剩的那一步整个去掉：留着空的会变成「清空标签」。一步都不剩的动作停用。
     pub(in super::super) fn action(&self, action: &mut RepositoryAction) -> bool {
         let mut changed = false;
-        for step in &mut action.steps {
-            changed |= self.at(&mut step.config, &["tags"]);
-            changed |= self.at(&mut step.config, &["metadata", "tagGroups"]);
-            changed |= self.raw_step(&mut step.raw);
+        let before = action.steps.len();
+        action.steps.retain_mut(|step| {
+            let slot = match step.config.get("tags") {
+                Some(_) => self.slot(&mut step.config, "tags"),
+                None => self.metadata_step(&mut step.config),
+            };
+            changed |= slot != Slot::Same;
+            self.raw_step(&mut step.raw);
+            slot != Slot::Emptied
+        });
+        if before > 0 && action.steps.is_empty() {
+            action.enabled = false;
         }
         let steps = ["steps", "tasks", "actions", "items"]
             .into_iter()
             .find(|key| action.raw.get(key).is_some())
             .and_then(|key| action.raw.get_mut(key));
         match steps {
-            Some(serde_json::Value::Array(steps)) => {
-                for step in steps {
-                    changed |= self.raw_step(step);
+            Some(serde_json::Value::Array(steps)) => steps.retain_mut(|step| {
+                let slot = self.raw_step(step);
+                changed |= slot != Slot::Same;
+                slot != Slot::Emptied
+            }),
+            Some(step) => {
+                let slot = self.raw_step(step);
+                changed |= slot != Slot::Same;
+                if slot == Slot::Emptied {
+                    *step = serde_json::json!([]);
                 }
             }
-            Some(step) => changed |= self.raw_step(step),
             None => {}
         }
         changed
     }
 
     /// Eagle 的一步。标签写在哪一格，和导入时认的一样。
-    fn raw_step(&self, step: &mut serde_json::Value) -> bool {
+    fn raw_step(&self, step: &mut serde_json::Value) -> Slot {
         match action_tags_key(step) {
-            Some(key) => self.at(step, &[key]),
-            None => self.at(step, &["metadata", "tagGroups"]),
+            Some(key) => self.slot(step, key),
+            None => self.metadata_step(step),
         }
     }
 
-    fn at(&self, value: &mut serde_json::Value, path: &[&str]) -> bool {
-        let slot = path
-            .iter()
-            .try_fold(value, |value, key| value.get_mut(*key));
-        let Some(slot) = slot else { return false };
-        let next = self.value(slot);
-        let changed = next.is_some();
-        if let Some(next) = next {
-            *slot = next;
+    /// 改元数据的一步：标签删光了就不再动标签，别的字段照写；只写标签的才算空了。
+    fn metadata_step(&self, step: &mut serde_json::Value) -> Slot {
+        let metadata = step.get_mut("metadata");
+        let Some(metadata) = metadata.filter(|metadata| metadata.is_object()) else {
+            return Slot::Same;
+        };
+        let slot = self.slot(metadata, "tagGroups");
+        let fields = metadata.as_object_mut();
+        match (slot, fields) {
+            (Slot::Emptied, Some(fields)) => {
+                fields.remove("tagGroups");
+                match fields.is_empty() {
+                    true => Slot::Emptied,
+                    false => Slot::Changed,
+                }
+            }
+            (slot, _) => slot,
         }
-        changed
     }
+
+    fn slot(&self, holder: &mut serde_json::Value, key: &str) -> Slot {
+        let Some(value) = holder.get_mut(key) else {
+            return Slot::Same;
+        };
+        let Some(next) = self.value(value) else {
+            return Slot::Same;
+        };
+        let emptied = next.as_array().is_some_and(Vec::is_empty);
+        *value = next;
+        match emptied {
+            true => Slot::Emptied,
+            false => Slot::Changed,
+        }
+    }
+}
+
+/// 写着标签的一格改成了什么样。
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    Same,
+    Changed,
+    /// 本来有标签，删得一个不剩。
+    Emptied,
 }
 
 /// 条件里比标签的字段。
@@ -474,6 +521,39 @@ mod tests {
             assert_eq!(action.raw, json!({ "id": 1, "steps": [next_raw] }));
             assert!(!merge.action(&mut action));
         }
+        // 删掉标签：还有别的就少一个，一个不剩就去掉这一步，一步不剩就停用。
+        let gone = delete("角色");
+        let mut both = action(
+            json!({ "tags": ["角色", "甲"] }),
+            json!({ "tags": ["角色", "甲"] }),
+        );
+        assert!(gone.action(&mut both));
+        assert_eq!(both.steps[0].config, json!({ "tags": ["甲"] }));
+        assert!(both.enabled);
+        let only = json!({ "metadata": { "tagGroups": ["角色"] } });
+        for (raw, config) in [
+            (json!({ "tags": ["角色"] }), json!({ "tags": ["角色"] })),
+            (
+                json!({ "type": "metadata", "metadata": { "tagGroups": ["角色"] } }),
+                only,
+            ),
+        ] {
+            let mut emptied = action(raw, config);
+            assert!(gone.action(&mut emptied));
+            assert!(emptied.steps.is_empty() && !emptied.enabled);
+            assert_eq!(emptied.raw, json!({ "id": 1, "steps": [] }));
+        }
+        let rated = json!({ "metadata": { "tagGroups": ["角色"], "rating": 3 } });
+        let mut rated = action(rated.clone(), rated);
+        assert!(gone.action(&mut rated));
+        assert_eq!(
+            rated.steps[0].config,
+            json!({ "metadata": { "rating": 3 } })
+        );
+        // 本来就是空的那一步是用户要清空，不动。
+        let mut clears = action(json!({ "tags": [] }), json!({ "tags": [] }));
+        assert!(!gone.action(&mut clears));
+        assert!(clears.enabled && clears.steps.len() == 1);
         // 说明里提到、别的字段里写着的不是标签。
         let comment = json!({ "type": "comment", "comment": "角色" });
         let mut comment = action(comment, json!({ "metadata": { "comment": "角色" } }));
