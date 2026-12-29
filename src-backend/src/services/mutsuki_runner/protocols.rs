@@ -8,11 +8,11 @@ use crate::services::repository::{
     EagleLibraryImportRequest, EagleLibraryImportResponse, EntryDeleteRequest, EntryDeleteResponse,
     EntryPlaybackRequest, EntryPlaybackSourceResponse, FileBrowserSnapshot, FileCopyRequest,
     FileMoveRequest, GatherRequest, GatherResponse, MetadataLookupRequest, MetadataLookupResponse,
-    OperationOutcome, OperationRequest, OrganizePlanRequest, OrganizeResult, OrganizeRunRequest,
-    RepositoryActionRunRequest, RepositoryActionRunResponse, RepositoryFolderRequest,
-    RepositoryMutationRequest, RepositoryMutationResponse, RepositoryRelocateRequest, SyncRequest,
-    SyncResult, TagChangeRequest, TagChangeResponse, TakeRequest, TakeResponse, ThumbnailRequest,
-    ThumbnailResponse,
+    OperationOutcome, OperationRequest, OrderChange, OrganizePlanRequest, OrganizeResult,
+    OrganizeRunRequest, RepositoryActionRunRequest, RepositoryActionRunResponse,
+    RepositoryFolderRequest, RepositoryMutationRequest, RepositoryMutationResponse,
+    RepositoryRelocateRequest, SyncRequest, SyncResult, TagChangeRequest, TagChangeResponse,
+    TakeRequest, TakeResponse, ThumbnailRequest, ThumbnailResponse,
 };
 
 pub const PROTOCOL_REPOSITORY_CREATE: &str = "momobako.repository.create";
@@ -36,6 +36,7 @@ pub const PROTOCOL_PLAYBACK_PREPARE: &str = "momobako.playback.prepare";
 pub const PROTOCOL_PLAYLIST_DOWNLOAD: &str = "momobako.playlist.download";
 pub const PROTOCOL_METADATA_LOOKUP: &str = "momobako.metadata.lookup";
 pub const PROTOCOL_TAG_CHANGE: &str = "momobako.tag.change";
+pub const PROTOCOL_ORDER_CHANGE: &str = "momobako.order.change";
 
 /// 宿主提交的内建长任务：协议标识、请求类型和结果类型绑在一起，宿主拿到的是带类型的结果
 /// （见 `MomoTaskRuntime::run`）。任务在 runner 里照旧按 JSON 收发，这里只是两头的类型。
@@ -107,10 +108,12 @@ task_protocol!(/// 联网查一批素材的信息，结果存成候选。
     MetadataLookup, PROTOCOL_METADATA_LOOKUP, MetadataLookupRequest => MetadataLookupResponse);
 task_protocol!(/// 改名、合并或删除标签。
     TagRename, PROTOCOL_TAG_CHANGE, TagChangeRequest => TagChangeResponse);
+task_protocol!(/// 手动排一个地方的次序。
+    OrderChanged, PROTOCOL_ORDER_CHANGE, OrderChange => ());
 
 /// 返回宿主内建 runner 接受的全部协议。
 #[cfg(test)]
-const fn all() -> [&'static str; 21] {
+const fn all() -> [&'static str; 22] {
     [
         PROTOCOL_REPOSITORY_CREATE,
         PROTOCOL_REPOSITORY_IMPORT,
@@ -133,6 +136,7 @@ const fn all() -> [&'static str; 21] {
         PROTOCOL_PLAYLIST_DOWNLOAD,
         PROTOCOL_METADATA_LOOKUP,
         PROTOCOL_TAG_CHANGE,
+        PROTOCOL_ORDER_CHANGE,
     ]
 }
 

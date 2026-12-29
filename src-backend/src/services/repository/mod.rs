@@ -123,6 +123,7 @@ pub(crate) use self::cancellation::{CancellationCheck, NeverCancelled};
 pub(crate) use self::candidates::ParsedCandidates;
 use self::candidates::*;
 pub use self::candidates::{candidate_field_vacant, writable_candidate_fields};
+pub(crate) use self::collections::OrderTask;
 pub use self::conditions::parse_query;
 use self::conditions::*;
 pub use self::contracts::*;

@@ -10,10 +10,14 @@ mod edit;
 mod gone;
 mod list;
 mod nudge;
+mod plan;
 mod rank;
 mod records;
+mod spot;
 
-pub(super) use self::arrange::{arrange, set_manual_order};
+#[cfg(test)]
+pub(super) use self::arrange::always_slice;
+pub(crate) use self::arrange::OrderTask;
 pub(super) use self::edit::{
     add_members, delete_collection, ensure_collection, save_collection, set_collection_members,
 };

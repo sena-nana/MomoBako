@@ -20,8 +20,8 @@ use crate::services::repository::{
     DuplicateMergeProgress, DuplicateMergeResponse, EntryDeleteRequest, EntryDeleteResponse,
     EntryPlaybackProgressEvent, EntryPlaybackRequest, Gather, GatherProgress, Lookup,
     LookupProgress, MetadataLookupRequest, NeverCancelled, OperationOutcome, OperationProgress,
-    Permit, PluginLookupHost, RepositoryMutationResponse, RepositoryState, SyncRequest, SyncResult,
-    TagChange, Take, TakeProgress, TakeRequest, WriteHold,
+    OrderTask, Permit, PluginLookupHost, RepositoryMutationResponse, RepositoryState, SyncRequest,
+    SyncResult, TagChange, Take, TakeProgress, TakeRequest, WriteHold,
 };
 use crate::services::runtime::{sync_watched_paths, RepositoryRuntime};
 
@@ -203,6 +203,7 @@ impl<'a> RepositoryTaskExecutor<'a> {
             PROTOCOL_METADATA_LOOKUP => self.lookup_metadata(task, events),
             PROTOCOL_ENTRY_TAKE => self.take_entries(task, events),
             PROTOCOL_TAG_CHANGE => self.change_tags(task, events),
+            PROTOCOL_ORDER_CHANGE => finish_operation(task, events, self.change_order(task)),
             protocol_id => Err(runtime_error(
                 "task.unsupported",
                 protocol_id,
@@ -376,6 +377,26 @@ impl<'a> RepositoryTaskExecutor<'a> {
         };
         let operation = decode_request(task).and_then(|request| change.run(request));
         finish_operation(task, events, operation)
+    }
+
+    /// 排次序：算的时候不占写锁，写得多时隔一会儿让一让。每次占锁都另起一轮，排队时能取消。
+    fn change_order(&self, task: &Task) -> Result<(), String> {
+        let report = |progress: OperationProgress| {
+            if let Err(error) = self.report_live(progress) {
+                eprintln!("order progress could not be encoded: {error}");
+            }
+        };
+        let held = |work: &mut dyn FnMut(&dyn WriteHold) -> Result<(), String>| {
+            let turn = WriteTurn::new(&self.runtime.write_lock, self.cancellation);
+            turn.hold(&mut || work(&turn))
+        };
+        OrderTask {
+            state: &self.runtime.repository_state,
+            cancellation: self.cancellation,
+            report: &report,
+            held: &held,
+        }
+        .run(decode_request(task)?)
     }
 
     /// 取用：只读资源库，不占写锁。

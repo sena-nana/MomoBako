@@ -55,6 +55,7 @@ mod place;
 mod records;
 mod recover;
 mod run;
+mod slices;
 mod step;
 mod store;
 mod summary;
@@ -72,6 +73,7 @@ pub(super) use self::metadata::latest_revision;
 pub(super) use self::place::Site;
 pub(super) use self::records::{RecordKind, Row, Touched, CHANGED_SINCE};
 pub(super) use self::recover::{recover_operations, settle_interrupted_steps};
+pub(super) use self::slices::Slices;
 pub(super) use self::store::{
     find_headers, load_items, Header, Item, ItemState, Place, Stamp, What,
 };
