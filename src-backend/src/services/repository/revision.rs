@@ -15,6 +15,10 @@ pub(super) fn change_metadata<T>(
 ) -> Result<T, String> {
     let repo_id = &repo.library;
     let tx = connection.transaction().map_err(db_error)?;
+    if !repository_supports_local_root_access(repo) {
+        // 来源的标签以前只写进索引。不补上，改别的字段时写回去的是空的，撤销也找不回来。
+        asset_store::adopt_index_tags(&tx, asset_id, &now_rfc3339()).map_err(db_error)?;
+    }
     let previous = load_metadata_map_from_transaction(&tx, asset_id).map_err(db_error)?;
     let changed = change(&tx)?;
     let current = load_metadata_map_from_transaction(&tx, asset_id).map_err(db_error)?;
@@ -61,11 +65,19 @@ pub(super) fn restore_revision(
             .filter(|revision| revision.asset_id == asset_id)
             .ok_or_else(|| format!("revision not found for asset {asset_id}: {revision_id}"))?;
         let origins = load_revision_origins(tx, &revision_id).map_err(db_error)?;
+        // 那以后并过、改过名的标签用现在的名字，旧名字不会跟着回来。
+        let mut after = revision.after;
+        let renames = tags::pointers(tx, &library).map_err(db_error)?;
+        if let Some(tags) = after.get_mut("tagGroups") {
+            if let Some(next) = renames.value(tags) {
+                *tags = next;
+            }
+        }
         apply_revision_state(
             tx,
             &library,
             &asset_id,
-            &revision.after,
+            &after,
             origins.as_ref().map(|origins| &origins.after),
             "metadata.restored",
             "restore",

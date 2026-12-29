@@ -639,6 +639,10 @@ pub(in super::super) fn ensure_repository_backend_runtime_available(
         // 后端单测使用协议等价的 cfg(test) 本地适配器；生产仍要求独立 ABI Host。
         return Ok(());
     }
+    #[cfg(test)]
+    if test_plugin::test_source_answers(&manifest.plugin_id) {
+        return Ok(());
+    }
     if manifest.sdk != "backend" || manifest.runtime != "native-dylib" {
         return Err(format!(
             "plugin runtime is not available: {}",

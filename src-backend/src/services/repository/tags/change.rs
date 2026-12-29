@@ -524,7 +524,7 @@ impl Job {
         let olds = olds.collect::<Vec<_>>();
         let is_old = |key: &str| olds.iter().any(|(old, _)| old == key);
         let into_key = self.into.as_deref().map(tag_key);
-        for (key, target) in pointing(tx, library)? {
+        for (key, target) in pointing(tx, library).map_err(db_error)? {
             if !is_old(&tag_key(&target)) || is_old(&key) || into_key.as_ref() == Some(&key) {
                 continue;
             }

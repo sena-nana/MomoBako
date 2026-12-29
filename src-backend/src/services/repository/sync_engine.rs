@@ -546,9 +546,7 @@ pub(super) fn upsert_discovered_asset(
             source_payload.as_ref(),
             source_metadata_keys,
         )?;
-        if let Some(tags) = &file.tags {
-            asset_store::replace_tags(tx, &asset_id, tags)?;
-        }
+        write_source_tags(tx, &repo.library, &asset_id, file, now)?;
         sync_discovered_entry_thumbnail(tx, &repo.library, &asset_id, file)?;
         if let Some(rereading) = rereading {
             if update.changed() && !source_manages_thumbnail {
@@ -625,9 +623,7 @@ pub(super) fn upsert_discovered_asset(
         source_payload.as_ref(),
         source_metadata_keys,
     )?;
-    if let Some(tags) = &file.tags {
-        asset_store::replace_tags(tx, &asset_id, tags)?;
-    }
+    write_source_tags(tx, &repo.library, &asset_id, file, now)?;
     sync_discovered_entry_thumbnail(tx, &repo.library, &asset_id, file)?;
     asset_store::note_defaults(tx, &asset_id, update.stamp)?;
     insert_event(
@@ -643,6 +639,22 @@ pub(super) fn upsert_discovered_asset(
     result.created_assets = 1;
     result.created_events = 1;
     Ok(result)
+}
+
+/// 来源报的标签。来源里还写着并过的旧名字的，换成现在的名字；这里再查一遍指向，列完以后才并的也不会漏。
+fn write_source_tags(
+    tx: &Transaction<'_>,
+    repo_id: &LibraryKey,
+    asset_id: &str,
+    file: &DiscoveredFile,
+    now: &str,
+) -> Result<(), rusqlite::Error> {
+    let Some(tags) = &file.tags else {
+        return Ok(());
+    };
+    let renamed = tags::pointers(tx, repo_id)?.tags(tags);
+    let tags = renamed.as_ref().unwrap_or(tags);
+    asset_store::replace_source_tags(tx, asset_id, tags, now)
 }
 
 /// 扫描发现素材的文件不见了。

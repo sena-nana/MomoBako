@@ -101,6 +101,12 @@ fn next_order(tx: &Transaction<'_>, library: &LibraryKey, group_id: &str) -> Res
     .map_err(db_error)
 }
 
+/// 新标签组的编号。这样开头的写进 Eagle 再读回来还是同一个。
+pub(in super::super) fn new_group_id() -> String {
+    let suffix = operation::unique_suffix("tag-group");
+    format!("tag-group-{}", safe_prefix(&suffix, 32))
+}
+
 /// 新建一个标签组，或者改它的名字、颜色、排第几。
 pub(in super::super) fn save_tag_group(
     state: &RepositoryState,
@@ -112,11 +118,7 @@ pub(in super::super) fn save_tag_group(
     }
     let color = wanted_color(&request.color);
     let made = request.group_id.is_none();
-    let group_id = request.group_id.unwrap_or_else(|| {
-        // 这个开头的编号写进 Eagle 再读回来不会变。
-        let suffix = operation::unique_suffix("tag-group");
-        format!("tag-group-{}", safe_prefix(&suffix, 16))
-    });
+    let group_id = request.group_id.unwrap_or_else(new_group_id);
     let sentence = {
         let (_, connection) = open_repository(state, &request.repo_id)?;
         let known = connection

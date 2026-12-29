@@ -59,6 +59,21 @@ impl Desk {
         self.batch(path, tags, &[])
     }
 
+    pub(super) fn untag(&self, path: &str, tags: &[&str]) -> String {
+        self.batch(path, &[], tags)
+    }
+
+    pub(super) fn color(&self, tag: &str, color: &str) {
+        self.state()
+            .save_tag(TagSaveRequest {
+                repo_id: self.repo_id(),
+                name: tag.to_string(),
+                color: Some(color.to_string()),
+                group_id: None,
+            })
+            .expect("color");
+    }
+
     /// 素材现在的标签，回收站里的也看得到。
     pub(super) fn tags(&self, original: &str) -> Vec<String> {
         let connection = open(self.state(), &self.bench.repo_id);
@@ -249,7 +264,7 @@ fn undoing_tags_takes_back_only_what_was_added() {
     let desk = Desk::new("tags-undo");
     let added = desk.tag("图/a.png", &["夏天"]);
     desk.tag("图/a.png", &["后来的"]);
-    let removed = desk.batch("图/a.png", &[], &["角色"]);
+    let removed = desk.untag("图/a.png", &["角色"]);
     desk.tag("图/a.png", &["最后的"]);
     assert_eq!(desk.tags("图/a.png"), ["蓝", "夏天", "后来的", "最后的"]);
 

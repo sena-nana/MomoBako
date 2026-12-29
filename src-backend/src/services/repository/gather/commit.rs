@@ -276,6 +276,7 @@ impl Commit<'_> {
         let repo_id = plan.repo_id.clone();
         let library_key = operation.repo().library.clone();
         let (choice, keep_twins) = (plan.on_duplicate, plan.keep_twins);
+        let renames = tags::pointers(operation.connection(), &library_key).map_err(db_error)?;
         let mut to_place = Vec::new();
         // 这一批里已经见过的内容 → 第几项。
         let mut seen = HashMap::<(u64, String), usize>::new();
@@ -293,6 +294,11 @@ impl Commit<'_> {
                     parcel.tags.push(tag.clone());
                 }
             }
+            // 程序写进来的旧名字换成并过去的那个。
+            if let Some(tags) = renames.tags(&parcel.tags) {
+                parcel.tags = tags;
+            }
+            renames.metadata(&mut parcel.metadata);
             if let Some(target) = &parcel.target {
                 // 上次断掉的：放过的只补来历；后来出了库的不再放一遍，它也算收过。
                 if !operation::occupied(&self.staging.path(&parcel.staged)) {

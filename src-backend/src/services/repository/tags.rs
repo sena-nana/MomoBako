@@ -19,6 +19,8 @@ mod records;
 mod rewrite;
 
 pub(crate) use change::TagChange;
+#[cfg(test)]
+pub(super) use manage::new_group_id;
 pub(super) use manage::{delete_tag_group, save_tag, save_tag_group};
 pub(super) use names::{forget_change_of, keep_tag, pointers, resolve_tag};
 pub(super) use query::{describe_tag, list_tags, preview_tag_change, valid_tag};

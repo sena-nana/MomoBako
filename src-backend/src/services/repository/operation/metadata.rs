@@ -132,7 +132,7 @@ pub(super) fn restore(
             }
             .unwrap_or_default();
             // 后来并过、改过名的标签按新名字算，旧名字不会跟着回来。撤合并自己时指向已经先撤了。
-            let renames = tags::pointers(tx, site.library())?;
+            let renames = tags::pointers(tx, site.library()).map_err(db_error)?;
             for change in changes.fields {
                 let (mut expected, mut wanted) = match direction {
                     Direction::Forward => (change.before, change.after),

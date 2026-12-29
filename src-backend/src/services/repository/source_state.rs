@@ -241,9 +241,20 @@ pub(super) fn replace_source_repository_state(
 ) -> Result<(), rusqlite::Error> {
     replace_folder_metadata_records(connection, repo_id, &state.directory_metadata_by_path)?;
     replace_repository_shortcuts(connection, repo_id, &state.quick_access)?;
-    replace_repository_tag_groups(connection, repo_id, &state.tag_groups)?;
-    replace_repository_smart_folders(connection, repo_id, &state.smart_folders)?;
-    replace_repository_actions(connection, repo_id, &state.repository_actions)?;
+    // 来源里还写着并过的旧名字的，读进来就是现在的名字。
+    let renames = tags::pointers(connection, repo_id)?;
+    let (mut groups, mut folders) = (state.tag_groups.clone(), state.smart_folders.clone());
+    let mut actions = state.repository_actions.clone();
+    renames.groups(&mut groups);
+    for folder in &mut folders {
+        renames.condition(&mut folder.query.condition);
+    }
+    for action in &mut actions {
+        renames.action(action);
+    }
+    replace_repository_tag_groups(connection, repo_id, &groups)?;
+    replace_repository_smart_folders(connection, repo_id, &folders)?;
+    replace_repository_actions(connection, repo_id, &actions)?;
     replace_source_trash_entries(connection, repo_id, &state.trash_entries)?;
     Ok(())
 }
@@ -470,6 +481,10 @@ fn replace_repository_tag_groups(
     repo_id: &LibraryKey,
     entries: &[RepositoryTagGroup],
 ) -> Result<(), rusqlite::Error> {
+    // 没变的不重新排，撤销时次序才对得上。
+    if load_repository_tag_groups(connection, repo_id)? == entries {
+        return Ok(());
+    }
     connection.execute(
         "DELETE FROM tag_group_members WHERE repo_id = ?1",
         [repo_id],

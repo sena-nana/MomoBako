@@ -274,7 +274,7 @@ fn restore_member(
 ) -> Result<(), String> {
     let (group_id, key) = split_member(id)?;
     let new = match (before, row) {
-        (None, Some(_)) => pointers(tx, repo_id)?.points_at(key),
+        (None, Some(_)) => pointers(tx, repo_id).map_err(db_error)?.points_at(key),
         _ => None,
     };
     let (Some(new), Some(row)) = (new, row) else {

@@ -9,7 +9,7 @@ use super::*;
 pub(in super::super) fn pointers(
     connection: &Connection,
     repo_id: &LibraryKey,
-) -> Result<Renames, String> {
+) -> Result<Renames, rusqlite::Error> {
     pointing(connection, repo_id).map(Renames::pointers)
 }
 
@@ -17,7 +17,7 @@ pub(in super::super) fn pointers(
 pub(super) fn pointing(
     connection: &Connection,
     repo_id: &LibraryKey,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<(String, String)>, rusqlite::Error> {
     connection
         .prepare_cached(
             "SELECT normalized, merged_into FROM tag_info
@@ -27,7 +27,6 @@ pub(super) fn pointing(
             let rows = statement.query_map([repo_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
             rows.collect()
         })
-        .map_err(db_error)
 }
 
 /// 用户打的名字是不是并过的旧名字。
@@ -38,7 +37,9 @@ pub(in super::super) fn resolve_tag(
 ) -> Result<ResolvedTag, String> {
     let (repo, connection) = open_repository(state, repo_id)?;
     let name = valid_tag(name)?;
-    let merged_into = pointers(&connection, &repo.library)?.points_at(&name);
+    let merged_into = pointers(&connection, &repo.library)
+        .map_err(db_error)?
+        .points_at(&name);
     Ok(ResolvedTag { name, merged_into })
 }
 
