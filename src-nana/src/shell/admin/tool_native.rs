@@ -437,15 +437,9 @@ fn eagle_result_card(view: Signal<ImportView>) -> AnyView {
         count_row(view, "标签组", "admin-tool-eagle-tag-groups", |summary| {
             summary.imported_tag_groups
         }),
-        count_row(view, "Alias 组", "admin-tool-eagle-aliases", |summary| {
-            summary.imported_alias_groups
+        count_row(view, "合集", "admin-tool-eagle-collections", |summary| {
+            summary.imported_collections
         }),
-        count_row(
-            view,
-            "硬链接组",
-            "admin-tool-eagle-hardlinks",
-            |summary| summary.imported_hardlink_groups,
-        ),
         warning_title(view),
     ];
     rows.extend((0..20).map(|index| warning_row(view, index)));

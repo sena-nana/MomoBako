@@ -6,6 +6,12 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 pub(super) struct FolderNode {
+    /// Eagle 的文件夹编号和原来的名字，路径里的名字可能为了合法改过。
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) note: Option<String>,
+    pub(super) icon: Option<String>,
+    pub(super) color: Option<String>,
     pub(super) path: String,
     pub(super) protected: bool,
     pub(super) password_tip: Option<String>,
@@ -14,6 +20,8 @@ pub(super) struct FolderNode {
 
 #[derive(Debug, Clone)]
 pub(super) struct AssetMembership {
+    /// Eagle 的文件夹编号，放在最外层的是空的。
+    pub(super) folder_id: String,
     pub(super) target_relative_path: String,
     pub(super) target_relative_dir: String,
     pub(super) target_filename: String,

@@ -4,7 +4,9 @@
 
 use super::records::{COVER, PLAYLIST_ITEM, PROGRESS, SHORTCUT};
 use super::*;
-use crate::services::repository::collections::{add_members, Container, COLLECTION, PLACEMENT};
+use crate::services::repository::collections::{
+    add_members, ensure_collection, Container, PLACEMENT,
+};
 use crate::services::repository::operation::{unique_suffix, RecordKind, Row, Touched};
 use serde_json::{json, Value};
 
@@ -16,8 +18,6 @@ const COMMENT: &str = "comment";
 /// `comment` 空着时读的是它。
 const NOTE: &str = "note";
 const LINK: &str = "link";
-/// 同一层里挨着的两个合集之间留的空。
-const GAP: i64 = 1024;
 
 /// 一组里的一份。
 #[derive(Debug, Clone)]
@@ -351,27 +351,14 @@ fn stand_in_for_folder(
             parent = Some(known);
             continue;
         }
-        let last = tx
-            .query_row(
-                "SELECT MAX(sort_order) FROM collections WHERE repo_id = ?1 AND parent_id IS ?2",
-                params![touched.site().library(), parent],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .map_err(db_error)?;
         let id = format!("collection-{}", unique_suffix(name));
-        let mut row = Row::from([
-            ("name".to_string(), json!(name)),
-            ("manualOrder".to_string(), json!(false)),
-            (
-                "sortOrder".to_string(),
-                json!(last.map_or(0, |last| last + GAP)),
-            ),
-            ("createdAt".to_string(), json!(now_rfc3339())),
-        ]);
-        if let Some(parent) = &parent {
-            row.insert("parentId".to_string(), json!(parent));
-        }
-        change(tx, touched, &COLLECTION, &id, Some(row))?;
+        let wanted = Collection {
+            collection_id: id.clone(),
+            parent_id: parent.take(),
+            name: name.to_string(),
+            ..Collection::default()
+        };
+        ensure_collection(tx, touched, wanted)?;
         parent = Some(id);
     }
     let Some(collection) = parent else {

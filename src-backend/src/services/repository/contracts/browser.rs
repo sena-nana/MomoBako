@@ -167,6 +167,9 @@ pub struct FileBrowserEntry {
 pub struct SourceRepositoryStateSnapshot {
     #[serde(default)]
     pub directory_metadata_by_path: BTreeMap<String, FolderMetadata>,
+    /// 文件夹的说明、图标和颜色。只从来源读进来，不写回去。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folder_info_by_path: BTreeMap<String, SourceFolderInfo>,
     #[serde(default)]
     pub quick_access: Vec<RepositoryShortcut>,
     #[serde(default)]

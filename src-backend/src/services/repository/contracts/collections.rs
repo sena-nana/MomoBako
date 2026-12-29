@@ -131,6 +131,18 @@ pub struct FolderInfo {
     pub manual_order: bool,
 }
 
+/// 来源给一个文件夹的说明、图标和颜色。
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SourceFolderInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
 /// 改一个文件夹的说明、图标、颜色，只改给了的几项；空文本是去掉。
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", default)]

@@ -20,10 +20,6 @@ impl Commit<'_> {
             };
             changed.extend(parcel.target.clone());
             files.extend(files_in(parcel));
-            for companion in &parcel.companions {
-                changed.extend(companion.target.clone());
-                files.extend(companion.target.clone());
-            }
         }
         // 是用户刚挑过要不要都留的，不再问要不要合成硬链接。
         // 取的时候算过的哈希一起交过去，没再变的不用拿着写锁又读一遍。
@@ -56,22 +52,12 @@ impl Commit<'_> {
                     links.push(link(from.trim_end_matches('/'), target, file.linked));
                 }
             }
-            let companions = parcel.companions.iter();
-            links.extend(
-                companions
-                    .clone()
-                    .filter_map(|one| Some(link(&path, one.target.clone()?, one.linked))),
-            );
             placed.push(Placed {
                 index: parcel.index,
                 is_folder: parcel.is_folder,
                 asset_ids: files_in(parcel)
                     .iter()
                     .filter_map(|file| ids.get(file).cloned())
-                    .collect(),
-                companions: companions
-                    .filter_map(|one| one.target.clone())
-                    .map(|target| (target.clone(), ids.get(&target).cloned()))
                     .collect(),
                 path,
             });
@@ -81,7 +67,7 @@ impl Commit<'_> {
         Ok(placed)
     }
 
-    /// 给新收进来的写来历和标签，同一件放在几处的每一处都写。它们是新的，撤销时跟着文件一起走，不另外登记。
+    /// 给新收进来的写来历和标签。它们是新的，撤销时跟着文件一起走，不另外登记。
     /// 库内复制的不是收来的，不写。
     pub(super) fn describe_new(
         &mut self,
@@ -100,9 +86,7 @@ impl Commit<'_> {
             let Some(parcel) = plan.parcel(*at) else {
                 continue;
             };
-            // 几处是同一件要等收集口的主人来记，这时还不会互相带上。
-            let companions = entry.companions.iter().filter_map(|(_, id)| id.as_ref());
-            for asset_id in entry.asset_ids.iter().chain(companions) {
+            for asset_id in &entry.asset_ids {
                 // 接着用旧的那件的编号，来历和标签它都有。
                 let old = parcel.instead_of.as_ref();
                 if old.is_some_and(|old| old.asset_id == *asset_id) {
@@ -242,12 +226,6 @@ impl Commit<'_> {
                 continue;
             };
             paths.extend(parcel.target.clone());
-            paths.extend(
-                parcel
-                    .companions
-                    .iter()
-                    .filter_map(|one| one.target.clone()),
-            );
         }
         if paths.is_empty() {
             return Ok(());

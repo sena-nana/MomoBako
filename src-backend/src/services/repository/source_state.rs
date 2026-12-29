@@ -101,6 +101,7 @@ pub(super) fn load_source_repository_state_snapshot(
         .collect();
     Ok(SourceRepositoryStateSnapshot {
         directory_metadata_by_path: load_directory_metadata_by_path(connection, repo_id)?,
+        folder_info_by_path: BTreeMap::new(),
         quick_access: load_repository_shortcuts(connection, repo_id)?,
         tag_groups: load_repository_tag_groups(connection, repo_id)?,
         smart_folders,

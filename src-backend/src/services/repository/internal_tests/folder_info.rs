@@ -1,5 +1,6 @@
 //! 文件夹说明、图标和颜色的测试：跟着文件夹改名，用户的盖在来源的上面，撤销以后回到来源的。
 
+use super::super::folder_info::replace_source;
 use super::grouping::open;
 use super::operation::Bench;
 use super::*;
@@ -55,11 +56,22 @@ fn notes_follow_the_folder_and_can_be_undone() {
 fn a_user_value_covers_the_one_from_the_source() {
     let bench = Bench::new("folder-source");
     note(&bench, "图", "先占一行").expect("写");
-    let source = |text: &str| {
-        let sql = "UPDATE folder_info SET source_note = ?1, source_icon = 'book'";
-        let connection = open(&bench.state, &bench.repo_id);
-        connection.execute(sql, [text]).expect("source");
+    let sync = |folders: &[(&str, &str)]| {
+        let folders = folders.iter().map(|(path, text)| {
+            let info = SourceFolderInfo {
+                note: Some(text.to_string()),
+                icon: Some("book".to_string()),
+                color: None,
+            };
+            (path.to_string(), info)
+        });
+        let mut connection = open(&bench.state, &bench.repo_id);
+        let (repo, _) = open_repository(&bench.state, &bench.repo_id).expect("repo");
+        let tx = connection.transaction().expect("tx");
+        replace_source(&tx, &repo.library, &folders.collect()).expect("source");
+        tx.commit().expect("commit");
     };
+    let source = |text: &str| sync(&[("图", text)]);
     source("来源的说明");
     let shown = info(&bench, "图");
     assert_eq!(shown.note.as_deref(), Some("先占一行"));
@@ -73,4 +85,14 @@ fn a_user_value_covers_the_one_from_the_source() {
     assert_eq!(info(&bench, "图").note, None);
     assert!(bench.undo().failures.is_empty(), "同步换了来源的不挡着撤销");
     assert_eq!(info(&bench, "图").note.as_deref(), Some("第三次"));
+
+    // 来源里去掉了的跟着没有，用户写的留着；没有写过的那一行整行不留。
+    note(&bench, "图", "我写的").expect("写");
+    sync(&[("图", "还在"), ("", "最外层的")]);
+    assert_eq!(info(&bench, "").note.as_deref(), Some("最外层的"));
+    sync(&[]);
+    let left = info(&bench, "图");
+    assert_eq!((left.note.as_deref(), left.icon), (Some("我写的"), None));
+    let infos = bench.state.list_folder_info(&bench.repo_id).expect("infos");
+    assert_eq!(infos.len(), 1);
 }

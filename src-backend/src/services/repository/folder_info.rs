@@ -89,14 +89,7 @@ fn write_row(
             now_rfc3339()
         ],
     )
-    .and_then(|_| {
-        tx.execute(
-            "DELETE FROM folder_info
-             WHERE repo_id = ?1 AND folder_id = ?2 AND manual_order = 0
-               AND COALESCE(note, icon, color, source_note, source_icon, source_color) IS NULL",
-            params![library, folder_id],
-        )
-    })
+    .and_then(|_| drop_empty(tx, library))
     .map(|_| ())
     .map_err(db_error)
 }
@@ -230,6 +223,75 @@ pub(super) fn set_folder_info(
     operation.finish(None)?;
     let mut infos = list_folder_info(state, &request.repo_id)?;
     Ok(infos.remove(&path).unwrap_or_default())
+}
+
+/// 导入时给文件夹补上说明、图标、颜色，用户已经写了的不换。
+pub(super) fn fill(
+    tx: &Transaction<'_>,
+    touched: &mut Touched<'_>,
+    path: &str,
+    fields: [(&str, &Option<String>); 3],
+) -> Result<(), String> {
+    if fields.iter().all(|(_, value)| value.is_none()) {
+        return Ok(());
+    }
+    let library = touched.site().library();
+    let folder_id = folder_id_for(tx, library, path)?;
+    touched.touch(tx, &FOLDER_INFO, &folder_id)?;
+    let mut row = read_row(library, tx, &folder_id)?.unwrap_or_default();
+    for (key, value) in fields {
+        if let Some(value) = value {
+            row.entry(key.to_string()).or_insert_with(|| json!(value));
+        }
+    }
+    write_row(library, tx, &folder_id, Some(&row))
+}
+
+/// 来源给的那几列，和内容有关的。
+pub(super) const SOURCE_COLUMNS: (&str, &str) = (
+    "folder_info",
+    "folder_id, source_note, source_icon, source_color",
+);
+
+/// 换上来源这一次给的说明、图标、颜色，用户写的不动。
+pub(super) fn replace_source(
+    tx: &Transaction<'_>,
+    library: &LibraryKey,
+    folders: &BTreeMap<String, SourceFolderInfo>,
+) -> Result<(), rusqlite::Error> {
+    tx.execute(
+        "UPDATE folder_info SET source_note = NULL, source_icon = NULL, source_color = NULL
+         WHERE repo_id = ?1",
+        [library],
+    )?;
+    let now = now_rfc3339();
+    for (path, info) in folders {
+        if *info == SourceFolderInfo::default() {
+            continue;
+        }
+        let folder_id = folders::ensure_folder_id(tx, library, path)?.unwrap_or_default();
+        tx.prepare_cached(
+            "INSERT INTO folder_info
+               (repo_id, folder_id, source_note, source_icon, source_color, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(repo_id, folder_id) DO UPDATE SET
+               source_note = excluded.source_note, source_icon = excluded.source_icon,
+               source_color = excluded.source_color",
+        )?
+        .execute(params![
+            library, folder_id, info.note, info.icon, info.color, now
+        ])?;
+    }
+    drop_empty(tx, library).map(|_| ())
+}
+
+/// 什么都没有的行去掉。
+fn drop_empty(tx: &Transaction<'_>, library: &LibraryKey) -> Result<usize, rusqlite::Error> {
+    tx.execute(
+        "DELETE FROM folder_info WHERE repo_id = ?1 AND manual_order = 0
+           AND COALESCE(note, icon, color, source_note, source_icon, source_color) IS NULL",
+        [library],
+    )
 }
 
 /// 开、关「按手动排的次序看」。

@@ -103,8 +103,28 @@ fn sentence(old: Option<&Collection>, new: &Collection) -> String {
     format!("挪了合集「{name}」")
 }
 
+/// 没有这个编号的合集时新建一个，排在同一层最后；已经有的一点不动，用户可能改过。
+pub(in super::super) fn ensure_collection(
+    tx: &Transaction<'_>,
+    touched: &mut Touched<'_>,
+    mut wanted: Collection,
+) -> Result<(), String> {
+    let library = touched.site().library();
+    let there = exists(
+        tx,
+        "SELECT 1 FROM collections WHERE collection_id = ?1",
+        &[&wanted.collection_id],
+    )?;
+    if there {
+        return Ok(());
+    }
+    touched.touch(tx, &COLLECTION, &wanted.collection_id)?;
+    wanted.sort_order = make_room(tx, touched, &wanted, None)?;
+    store(library, tx, &wanted).map_err(db_error)
+}
+
 /// 写一个合集，没有时新建。
-pub(super) fn store(
+fn store(
     library: &LibraryKey,
     tx: &Transaction<'_>,
     collection: &Collection,
