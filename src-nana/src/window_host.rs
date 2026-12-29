@@ -10,6 +10,7 @@ use nana_ui::{
 };
 
 use crate::frame_clock::{FrameClock, FrameStep};
+use crate::shell::input::{CloseDecision, decide_close};
 use crate::shell::{
     GapMessage, ShellMessage, ShellView, ShellViewModel, SidebarMessage, WindowAction,
 };
@@ -71,7 +72,7 @@ pub(crate) fn on_tray(
             crate::tray::show(&window);
             app.shell.motion.set_hidden(false);
         }
-        crate::tray::TrayAction::Quit if save_before_close(app) => crate::tray::quit(&window),
+        crate::tray::TrayAction::Quit if may_quit(app) => crate::tray::quit(&window),
         // 要问用户，窗口收着看不见。
         crate::tray::TrayAction::Quit => {
             crate::tray::show(&window);
@@ -469,29 +470,45 @@ pub(crate) fn save_before_close(app: &mut MomoBakoApplication) -> bool {
     saved
 }
 
+/// 按关闭设置 `behavior` 现在能不能关。没存的字先存上，有没存上的就要问。关窗口和托盘退出都照它。
+pub(crate) fn close_decision(app: &mut MomoBakoApplication, behavior: &str) -> CloseDecision {
+    match decide_close(behavior, app.shell.close_is_dirty()) {
+        CloseDecision::CloseNow if !save_before_close(app) => CloseDecision::Ask { dirty: true },
+        decision => decision,
+    }
+}
+
+/// 从托盘退出：和关闭设置选了「退出」时关窗口一样看。还有没存好的就问，返回假。
+pub(crate) fn may_quit(app: &mut MomoBakoApplication) -> bool {
+    let decision = close_decision(app, "quit");
+    if decision == CloseDecision::CloseNow {
+        return true;
+    }
+    app.shell.input.apply_close(decision, true);
+    app.shell.mark_surface_dirty();
+    false
+}
+
 /// 系统关闭请求按关闭设置回答。确认和托盘只重绘，不立刻关闭。
 pub(crate) fn answer_close(
     app: &mut MomoBakoApplication,
     id: nana_ui_platform::WindowId,
     context: &RuntimeProgramContext<ShellMessage>,
 ) -> RuntimeProgramUpdate {
-    let decision = crate::shell::input::decide_close(
-        app.shell.settings.close_behavior.as_str(),
-        app.shell.close_is_dirty(),
-    );
-    match decision {
-        crate::shell::input::CloseDecision::CloseNow if !save_before_close(app) => {
-            RuntimeProgramUpdate::redraw(id)
-        }
-        crate::shell::input::CloseDecision::CloseNow => RuntimeProgramUpdate {
+    let behavior = app.shell.settings.close_behavior.as_str().to_string();
+    match close_decision(app, &behavior) {
+        CloseDecision::CloseNow => RuntimeProgramUpdate {
             window_commands: vec![
                 host_api::WindowCommand::Close
                     .to_platform_command(id, context.geometry().maximized),
             ],
             ..RuntimeProgramUpdate::redraw(id)
         },
-        crate::shell::input::CloseDecision::Ask { .. }
-        | crate::shell::input::CloseDecision::HoldForTray => {
+        // 刚才存不上时已经在问了。
+        CloseDecision::Ask { .. } if app.shell.input.pending_close => {
+            RuntimeProgramUpdate::redraw(id)
+        }
+        CloseDecision::Ask { .. } | CloseDecision::HoldForTray => {
             context.dispatch(ShellMessage::WindowAction(WindowAction::Close));
             RuntimeProgramUpdate::redraw(id)
         }

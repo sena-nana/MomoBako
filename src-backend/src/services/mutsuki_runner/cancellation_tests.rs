@@ -141,6 +141,31 @@ impl Drop for RuntimeFixture {
     }
 }
 
+/// 限时的写：轮不到时到点报错，什么也不写；轮得到时和平常一样。
+#[test]
+fn a_write_can_give_up_waiting_for_its_turn() {
+    let fixture = RuntimeFixture::new("write-until");
+    let runtime = fixture.runtime();
+    let limit = Duration::from_millis(200);
+    let written = AtomicBool::new(false);
+    let write = || {
+        runtime.write_until(Some(Instant::now() + limit), |_| {
+            written.store(true, Ordering::Release);
+            Ok(())
+        })
+    };
+    let busy = runtime.write_lock.lock().expect("占上");
+    let started = Instant::now();
+    let error = write().expect_err("轮不到");
+    let took = started.elapsed();
+    assert!(error.contains("没有等到"), "{error}");
+    assert!(took >= limit && took < WAIT_TIMEOUT, "{took:?}");
+    assert!(!written.load(Ordering::Acquire));
+    drop(busy);
+    write().expect("轮到了");
+    assert!(written.load(Ordering::Acquire));
+}
+
 /// 在领域检查点满足条件时阻塞，直到测试线程发出取消。
 struct CancellationGate {
     predicate: Box<dyn Fn() -> bool + Send + Sync>,

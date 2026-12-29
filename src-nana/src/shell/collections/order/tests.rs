@@ -284,6 +284,25 @@ fn a_slow_order_is_announced() {
     assert_ne!(StatusLine::project(&model), ordering, "重新计时");
 }
 
+/// 次序没记好时，从托盘退出和关窗口一样先问一句；答了不关就还能再问，记好以后直接退出。
+#[test]
+fn quitting_from_the_tray_asks_about_unrecorded_orders() {
+    let mut model = collection(["a", "b", "c"].map(row).to_vec(), false);
+    drop_on(&mut model, "c", "a");
+    let mut app = crate::MomoBakoApplication {
+        shell: model,
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        assert!(!crate::window_host::may_quit(&mut app));
+        assert!(app.shell.input.pending_close);
+        assert!(app.shell.input.notice.contains("确认关闭"));
+        app.shell.input.answer_close(false);
+    }
+    answer(&mut app.shell);
+    assert!(crate::window_host::may_quit(&mut app));
+}
+
 /// 换到别的资源库以后，剩下的还接着交完，不动现在这个的清单。
 #[test]
 fn orders_left_behind_are_still_sent() {
