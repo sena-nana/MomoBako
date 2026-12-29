@@ -1,9 +1,12 @@
 //! 元数据改动的登记和恢复。
 //!
 //! 一项只存修订号：第一次修订之前、最后一次修订之后各是什么样，都从 `revisions` 里读。恢复时只碰这件事改过
-//! 的字段，而且现在的值得还是当时留下的那个；恢复本身是一条新修订，不动以前的。
+//! 的字段，而且现在的值得还是当时留下的那个；恢复本身是一条新修订，不动以前的。标签例外：只收回当时增减的那几个，
+//! 后来另外加的、去掉的都留着，不挡着撤销。
 
 use super::*;
+
+const TAGS: &str = "tagGroups";
 
 /// 这件事改过的字段，做之前和做之后各是什么。
 struct Changed {
@@ -138,7 +141,18 @@ pub(super) fn restore(
                     continue;
                 }
                 if current != expected.as_ref() {
-                    return Err("后来又改过，没有动它".to_string());
+                    if change.key != TAGS {
+                        return Err("后来又改过，没有动它".to_string());
+                    }
+                    let list = metadata_tags_from_tag_groups;
+                    let current = list(current);
+                    let tags =
+                        stepped_tags(&current, &list(expected.as_ref()), &list(wanted.as_ref()));
+                    if tags != current {
+                        touched = true;
+                        fields.insert(change.key, serde_json::json!(tags));
+                    }
+                    continue;
                 }
                 touched = true;
                 match recorded.get(&change.key) {
@@ -166,4 +180,58 @@ pub(super) fn restore(
             save_item(tx, item).map_err(db_error)
         },
     )
+}
+
+/// 后来又改过的标签照当时从 `from` 到 `to` 的增减走一步：当时多出来的加上，少掉的拿掉，别的不动。
+///
+/// 加上的站在 `to` 里排在它前面、现在也有的那个后面；只换了大小写的换写法。
+fn stepped_tags(current: &[String], from: &[String], to: &[String]) -> Vec<String> {
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let find = |tags: &[String], tag: &str| tags.iter().position(|known| same(known, tag));
+    let mut tags = current.to_vec();
+    tags.retain(|tag| find(from, tag).is_none() || find(to, tag).is_some());
+    for (index, tag) in to.iter().enumerate() {
+        match (find(from, tag), find(&tags, tag)) {
+            (Some(old), Some(at)) if tags[at] == from[old] => tags[at] = tag.clone(),
+            (None, None) => {
+                let before = to[..index].iter().rev();
+                let after = before.filter_map(|known| find(&tags, known)).next();
+                tags.insert(after.map_or(0, |at| at + 1), tag.clone());
+            }
+            _ => {}
+        }
+    }
+    tags
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_tags_of_the_change_are_taken_back() {
+        let list = |tags: &str| {
+            tags.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        for (current, from, to, expected) in [
+            // 合并以后又加了一个：旧名字回到原来的位置，后加的留着。
+            ("甲 人物 乙 新", "甲 人物 乙", "甲 角色 乙", "甲 角色 乙 新"),
+            // 两个都有的合成一个，退回时两个都在。
+            ("人物 新", "人物", "角色 人物", "角色 人物 新"),
+            // 后来去掉的别的标签不回来。
+            ("人物", "甲 人物", "甲 角色", "角色"),
+            // 加标签退回：拿掉当时加的，留着后来加的。
+            ("甲 新", "甲", "", "新"),
+            // 当时加的已经自己去掉了。
+            ("新", "甲", "", "新"),
+            ("Hero 新", "Hero", "hero", "hero 新"),
+            // 写法后来又改过的不动。
+            ("HERO", "Hero", "hero", "HERO"),
+        ] {
+            let got = stepped_tags(&list(current), &list(from), &list(to));
+            assert_eq!(got, list(expected), "{current}: {from} -> {to}");
+        }
+    }
 }
