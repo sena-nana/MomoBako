@@ -88,7 +88,9 @@ impl<'a, 'b> Runner<'a, 'b> {
                     Some(_) => self.create_folder(index),
                     None => self.remove_folder(index),
                 },
-                What::Metadata if waiting => self.restore_metadata(index, Direction::Forward),
+                What::Metadata | What::Record if waiting => {
+                    self.restore_values(index, Direction::Forward)
+                }
                 What::File | What::Folder if waiting && item.before.is_none() => {
                     self.settle_added(index)
                 }
@@ -146,7 +148,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             let outcome = match item.what {
-                What::Metadata => self.restore_metadata(index, Direction::Back),
+                What::Metadata | What::Record => self.restore_values(index, Direction::Back),
                 What::EmptyFolder => self.recreate_folder(index),
                 _ => self.relocate(index, Direction::Back),
             };
@@ -451,15 +453,21 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
-    fn restore_metadata(&mut self, index: usize, direction: Direction) -> Result<(), String> {
+    /// 只改库、不动文件的一项。
+    fn restore_values(&mut self, index: usize, direction: Direction) -> Result<(), String> {
         let mut item = self.items[index].clone();
         item.state = match direction {
             Direction::Forward => ItemState::Done,
             Direction::Back => ItemState::Undone,
         };
         item.error = None;
-        metadata::restore(self.site, self.connection, &item, direction)?;
+        match item.what {
+            What::Record => records::restore(self.site, self.connection, &item, direction)?,
+            _ => metadata::restore(self.site, self.connection, &item, direction)?,
+        }
         self.items[index] = item;
+        #[cfg(test)]
+        test_support::operation_crash_point("restored");
         Ok(())
     }
 
