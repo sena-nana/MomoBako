@@ -477,8 +477,8 @@ pub struct FilesState {
     pub(super) sort: FileSort,
     /// 照手动次序看的文件夹，见 `shell/collections/order.rs`。
     manual_folders: std::collections::BTreeSet<String>,
-    /// 眼前的次序是刚排的，后端还没记好，见 [`FilesState::hold_order`]。
-    order_held: bool,
+    /// 哪里的次序是刚排的，后端还没记好，见 [`FilesState::hold_order`]。
+    order_held: Option<super::collections::Unrecorded>,
     pub(super) rows: RowList,
     pub(super) virtual_rows: RowList,
     /// `virtual_rows` 是第几份查询结果。

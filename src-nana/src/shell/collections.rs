@@ -40,6 +40,13 @@ pub enum Place {
     Folder(String),
 }
 
+/// 刚在哪个资源库的哪个地方排过、后端还没记好。只有这一处先不重读，别处照常。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unrecorded {
+    pub(crate) repo_id: String,
+    pub(crate) place: Place,
+}
+
 /// 合集行的右键菜单，坐标是指针按下的位置。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CollectionMenu {

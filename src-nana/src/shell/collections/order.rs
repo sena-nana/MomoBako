@@ -19,7 +19,7 @@ use super::super::ShellViewModel;
 use super::super::files::{DisplayMode, FileContext, FileRow, FileSort, Folded, SortField, fold};
 use super::super::inspect::search::finder;
 use super::super::workspace::WorkspacePanel;
-use super::{Place, queue, writable_repo};
+use super::{Place, Unrecorded, queue, writable_repo};
 
 mod cards;
 
@@ -199,6 +199,10 @@ pub(crate) fn choose(model: &mut ShellViewModel, sort: &FileSort) -> bool {
             model.files.keep_sort(sort.clone());
         }
     }
+    let at = Unrecorded {
+        repo_id: repo_id.clone(),
+        place: place.clone(),
+    };
     let change = OrderChange::SetManual(ManualOrderRequest {
         repo_id,
         container: container_of(&place),
@@ -209,22 +213,29 @@ pub(crate) fn choose(model: &mut ShellViewModel, sort: &FileSort) -> bool {
     queue::push(model, place.clone(), change, manual);
     model.collections.set_manual(&place, wants);
     if wants {
-        hold(model);
+        hold(model, at);
     } else {
         // 别的次序用不着后端记好，当场照它读。
+        release(model, &at);
         refresh(model, &place);
     }
     true
 }
 
 /// 眼前的列表换成照手动的看，次序记好以前先不重读。
-fn hold(model: &mut ShellViewModel) {
+fn hold(model: &mut ShellViewModel, at: Unrecorded) {
     follow_sort(model);
     if FileContext::from_model(model).is_virtual() {
-        model.sidebar.hold_order();
+        model.sidebar.hold_order(at);
     } else {
-        model.files.hold_order();
+        model.files.hold_order(at);
     }
+}
+
+/// 这一处不用再等后端。
+pub(super) fn release(model: &mut ShellViewModel, at: &Unrecorded) {
+    model.sidebar.release_order(at);
+    model.files.release_order(at);
 }
 
 /// 排序跟上清单，正看着的请求也换成它，不发查询。
@@ -237,15 +248,16 @@ fn follow_sort(model: &mut ShellViewModel) {
     }
 }
 
-/// 这个地方的次序定下来了（记好了、退回了，或者改按别的排）：正看着它就重读。
+/// 这个地方的次序定下来了（记好了、退回了，或者改按别的排）：正看着它就重读，不然等文件夹的列表露出来再读。
 pub(super) fn refresh(model: &mut ShellViewModel, place: &Place) {
-    if container(model).as_ref() != Some(place) {
-        return;
+    let shown = container(model).as_ref() == Some(place);
+    if shown {
+        follow_sort(model);
+        relist(model);
     }
-    follow_sort(model);
-    model.sidebar.release_order();
-    model.files.release_order();
-    relist(model);
+    if !shown || FileContext::from_model(model).is_virtual() {
+        model.files.note_order_changed(place);
+    }
 }
 
 /// 重读眼前的列表：名单或次序变了。
@@ -355,6 +367,10 @@ pub(crate) fn arrange(model: &mut ShellViewModel, paths: &[String], slot: &Slot)
     let Some(repo_id) = writable_repo(model, "排次序") else {
         return;
     };
+    let at = Unrecorded {
+        repo_id: repo_id.clone(),
+        place: place.clone(),
+    };
     let change = OrderChange::Arrange(ArrangeRequest {
         repo_id,
         container: container_of(&place),
@@ -370,7 +386,7 @@ pub(crate) fn arrange(model: &mut ShellViewModel, paths: &[String], slot: &Slot)
     let ours = |row: &FileRow| ordered_here(&place, row);
     model.files.rearrange(&ctx, &moved, before.as_deref(), ours);
     model.collections.set_manual(&place, true);
-    hold(model);
+    hold(model, at);
 }
 
 /// 选中的往前或往后挪一张会排到哪。已经在头上、在尾上时没有。

@@ -11,6 +11,8 @@ use crate::shell::inspect::search::finder;
 use crate::shell::status::{ORDERING, StatusLine};
 use crate::shell::{ShellMessage, acceptance_scene};
 
+mod held;
+
 fn row(path: &str) -> FileRow {
     FileRow {
         path: path.into(),
