@@ -8,7 +8,7 @@ use serde_json::json;
 
 const FILES: [&str; 4] = ["图/a.png", "图/b.png", "图/内/c.png", "别处/d.png"];
 
-fn save(bench: &Bench, name: &str, parent: Option<&str>) -> Collection {
+pub(super) fn save(bench: &Bench, name: &str, parent: Option<&str>) -> Collection {
     let request = CollectionSaveRequest {
         repo_id: bench.repo_id.clone(),
         name: Some(name.to_string()),
@@ -40,7 +40,12 @@ fn ids(bench: &Bench, paths: &[&str]) -> Vec<String> {
         .collect()
 }
 
-fn members(bench: &Bench, id: &str, add: &[&str], remove: &[&str]) -> CollectionMembersResponse {
+pub(super) fn members(
+    bench: &Bench,
+    id: &str,
+    add: &[&str],
+    remove: &[&str],
+) -> CollectionMembersResponse {
     bench
         .state
         .set_collection_members(CollectionMembersRequest {
@@ -73,7 +78,7 @@ fn tree(bench: &Bench) -> Vec<String> {
 }
 
 /// 一次列出来的素材，用最初的路径说。
-fn shown(bench: &Bench, query: EntryQuery) -> Vec<&'static str> {
+pub(super) fn shown(bench: &Bench, query: EntryQuery) -> Vec<&'static str> {
     let list = bench.state.list_entries(&bench.repo_id, query, None);
     let rows = list.expect("list").list.rows;
     let original = |row: &EntryRow| {
@@ -85,7 +90,7 @@ fn shown(bench: &Bench, query: EntryQuery) -> Vec<&'static str> {
         .collect()
 }
 
-fn in_collection(bench: &Bench, id: &str) -> Vec<&'static str> {
+pub(super) fn in_collection(bench: &Bench, id: &str) -> Vec<&'static str> {
     shown(
         bench,
         EntryQuery {
@@ -96,11 +101,11 @@ fn in_collection(bench: &Bench, id: &str) -> Vec<&'static str> {
     )
 }
 
-fn by(field: &str) -> Vec<SearchSort> {
+pub(super) fn by(field: &str) -> Vec<SearchSort> {
     vec![SearchSort::ascending(field)]
 }
 
-fn arrange(
+pub(super) fn arrange(
     bench: &Bench,
     container: &OrderContainer,
     moved: &[&str],
@@ -117,14 +122,14 @@ fn arrange(
     })
 }
 
-fn placements(bench: &Bench) -> i64 {
+pub(super) fn placements(bench: &Bench) -> i64 {
     let connection = open(&bench.state, &bench.repo_id);
     let count = connection.query_row("SELECT COUNT(*) FROM placements", [], |row| row.get(0));
     count.expect("count")
 }
 
 /// 最近一次操作记了哪几类，各几项。
-fn recorded(bench: &Bench) -> BTreeMap<String, usize> {
+pub(super) fn recorded(bench: &Bench) -> BTreeMap<String, usize> {
     let connection = open(&bench.state, &bench.repo_id);
     let mut statement = connection
         .prepare(
@@ -514,7 +519,7 @@ fn a_folder_has_its_own_order() {
     .expect("拖");
     assert_eq!(browser("manual"), ["内", "b.png", "a.png"]);
 
-    // 搬出去的那一行，下次排的时候去掉；改名跟着走。
+    // 搬出去的那一行，下次整个重新排的时候去掉；改名跟着走。
     bench.relocate(&["图/内/c.png"], "图").expect("搬进来");
     bench.rename("图", "画").expect("改名");
     let place = OrderContainer::Folder("画".to_string());
@@ -533,7 +538,7 @@ fn a_folder_has_its_own_order() {
         &place,
         &["图/a.png"],
         Some("图/内/c.png"),
-        by("manual"),
+        by("name"),
     )
     .expect("拖");
     assert_eq!(placements(&bench), 2);

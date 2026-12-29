@@ -14,10 +14,10 @@ impl Places {
     pub(super) fn load(
         connection: &Connection,
         repo_id: &LibraryKey,
-        container: Option<&Container<'_>>,
+        place: Option<&OrderPlace<'_>>,
     ) -> Result<Self, String> {
-        let container = container.ok_or("手动次序只能在一个合集或文件夹里用")?;
-        let placed = collections::places(connection, repo_id, container).map_err(db_error)?;
+        let place = place.ok_or("手动次序只能在一个合集或文件夹里用")?;
+        let placed = collections::places(connection, repo_id, place).map_err(db_error)?;
         let mut places = Self::default();
         for (at, (asset_id, path)) in placed.into_iter().enumerate() {
             places.by_asset.insert(asset_id, at as u64);

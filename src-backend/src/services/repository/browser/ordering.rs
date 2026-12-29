@@ -7,7 +7,7 @@ use std::cmp::{Ordering, Reverse};
 
 use super::*;
 use crate::services::repository::asset_group::natural_cmp;
-use crate::services::repository::collections::{self, Container};
+use crate::services::repository::collections::{self, OrderPlace};
 use crate::services::repository::conditions::{field_type, FieldType};
 use crate::services::repository::progress::{
     is_progress_key, load_stored_progress, overlay_progress, related_metadata_keys, PROGRESS_KEYS,
@@ -94,14 +94,14 @@ impl DirectorySort {
         connection: &Connection,
         repo_id: &LibraryKey,
         only: Option<&[String]>,
-        container: Option<&Container<'_>>,
+        place: Option<&OrderPlace<'_>>,
     ) -> Result<MetadataValues, String> {
         match &self.field {
             SortField::Metadata(key) => {
                 MetadataValues::load(connection, repo_id, key, only).map_err(db_error)
             }
             SortField::Manual => {
-                let places = Places::load(connection, repo_id, container)?;
+                let places = Places::load(connection, repo_id, place)?;
                 let collected = MetadataValues::load(connection, repo_id, COLLECTED_AT, only);
                 Ok(MetadataValues::placed(places, collected.map_err(db_error)?))
             }
@@ -134,14 +134,14 @@ impl DirectorySorts {
     }
 
     /// 只给这些条目排序用：自己就带着值的不读库，不多时按编号读。`seed` 是上一次随机排用的种子，
-    /// `container` 是手动次序在哪个合集或文件夹里排的。
+    /// `place` 是手动次序在哪个合集或文件夹里排的。
     pub(in super::super) fn load_for<T: SortableEntry>(
         connection: &Connection,
         repo_id: &LibraryKey,
         sorts: &[SearchSort],
         items: &[T],
         seed: Option<u64>,
-        container: Option<&Container<'_>>,
+        place: Option<&OrderPlace<'_>>,
     ) -> Result<Self, String> {
         let load = |key: &str| {
             if items.iter().all(|item| item.stored(key).is_some()) {
@@ -162,7 +162,7 @@ impl DirectorySorts {
             });
             MetadataValues::load_by_asset(connection, repo_id, key, few.as_deref())
         };
-        let places = || Places::load(connection, repo_id, container);
+        let places = || Places::load(connection, repo_id, place);
         let mut sorts = Self::parse(sorts, load, places)?;
         if let Some(seed) = seed {
             for (sort, _) in &mut sorts.0 {

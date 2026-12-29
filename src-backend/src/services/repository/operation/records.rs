@@ -31,6 +31,7 @@ pub(in super::super) struct RecordKind {
 /// 认得的全部种类。
 const KINDS: &[&RecordKind] = &[
     &collections::COLLECTION,
+    &collections::COLLECTION_MEMBERS,
     &collections::PLACEMENT,
     &collections::PLACEMENT_ORDER,
     &folder_info::FOLDER_INFO,

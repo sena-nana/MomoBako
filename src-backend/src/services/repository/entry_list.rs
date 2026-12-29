@@ -5,7 +5,7 @@
 
 use super::asset_group::{list_groups, GroupSeed};
 use super::browser::DirectorySorts;
-use super::collections::Container;
+use super::collections::OrderPlace;
 use super::grouping::fill_entries;
 use super::progress::is_progress_key;
 use super::search_index::{Revisions, Scanned};
@@ -94,9 +94,12 @@ fn read_list(
         }
         false => None,
     };
-    let container = match &query.collection_id {
-        Some(id) => Some(Container::collection(id)),
-        None => folder_id.as_deref().map(Container::folder),
+    let place = match &query.collection_id {
+        Some(id) => Some(OrderPlace::collection(id)),
+        None => {
+            let id = folder_id.as_deref();
+            id.map(|id| OrderPlace::folder(id, &folder, &whole))
+        }
     };
     let sorts = DirectorySorts::load_for(
         connection,
@@ -104,8 +107,9 @@ fn read_list(
         &query.sort,
         &rows,
         seed,
-        container.as_ref(),
+        place.as_ref(),
     )?;
+    drop(place);
     let order = sorts.order(&rows);
 
     let members = order

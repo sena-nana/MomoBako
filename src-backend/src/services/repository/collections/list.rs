@@ -170,13 +170,48 @@ pub(in super::super) fn members(
         .map_err(db_error)
 }
 
-/// 这里排过次序的素材，按次序：编号和路径。
+/// 排次序的一个地方，和哪些素材算在这里。
+pub(in super::super) struct OrderPlace<'p> {
+    pub(super) container: Container<'p>,
+    /// 文件夹里只排直接放着的；合集里的都算。
+    pub(super) folder: Option<DirectlyIn<'p>>,
+}
+
+impl<'p> OrderPlace<'p> {
+    pub(in super::super) fn collection(id: &'p str) -> Self {
+        Self {
+            container: Container::collection(id),
+            folder: None,
+        }
+    }
+
+    /// `directory` 是编号为 `id` 的文件夹现在的路径。
+    pub(in super::super) fn folder(
+        id: &'p str,
+        directory: &'p str,
+        whole: &'p WholeFolders,
+    ) -> Self {
+        Self {
+            container: Container::folder(id),
+            folder: Some(whole.directly_in(directory)),
+        }
+    }
+
+    /// 这条路径上的素材归不归这里排。
+    pub(super) fn holds(&self, path: &str) -> bool {
+        let mut folder = self.folder.iter();
+        folder.all(|folder| folder.holds(path))
+    }
+}
+
+/// 这里排过次序的素材，按次序：编号和路径。搬进下一层的不算，搬回来还在原处。
 pub(in super::super) fn places(
     connection: &Connection,
     library: &LibraryKey,
-    container: &Container<'_>,
+    place: &OrderPlace<'_>,
 ) -> Result<Vec<(String, String)>, rusqlite::Error> {
-    connection
+    let container = &place.container;
+    let mut placed = connection
         .prepare_cached(
             "SELECT p.asset_id, a.path FROM placements p JOIN assets a ON a.asset_id = p.asset_id
              WHERE p.repo_id = ?1 AND p.container_kind = ?2 AND p.container_id = ?3
@@ -187,5 +222,7 @@ pub(in super::super) fn places(
             params![library, container.kind.as_str(), container.id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?
-        .collect()
+        .collect::<Result<Vec<(String, String)>, _>>()?;
+    placed.retain(|(_, path)| place.holds(path));
+    Ok(placed)
 }

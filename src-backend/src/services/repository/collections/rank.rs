@@ -6,6 +6,8 @@ const DIGITS: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop
 const BASE: u64 = DIGITS.len() as u64;
 /// 一整批排开、往最后面加时先用这么多位；往后加一千四百万件都不会变长。
 const PLACES: usize = 4;
+/// 一个最多写这么长。往同一条缝里插得太多、超过了就整批重新隔开。
+const LONGEST: usize = 24;
 
 fn digit(byte: u8) -> usize {
     DIGITS.iter().position(|known| *known == byte).unwrap_or(0)
@@ -34,49 +36,71 @@ pub(super) fn spread(count: usize) -> Vec<String> {
         .collect()
 }
 
-/// 排在 `after` 后面、`before` 前面的 `count` 个，空的是没有那一头。两头已经挨着或者反了时没有，要整批重排。
-pub(super) fn between(
-    after: Option<&str>,
-    before: Option<&str>,
-    count: usize,
-) -> Option<Vec<String>> {
-    if let (Some(after), Some(before)) = (after, before) {
-        if after >= before {
-            return None;
-        }
-    }
-    let mut ranks = Vec::with_capacity(count);
-    match (after, before) {
-        (None, None) => ranks = spread(count),
-        // 往最后面加是最常见的，一个接一个，不对半分，免得越来越长。
-        (Some(after), None) => {
-            let mut last = after.to_string();
-            for _ in 0..count {
-                last = following(&last);
-                ranks.push(last.clone());
-            }
-        }
-        (after, Some(before)) => fill(after.unwrap_or(""), before, count, &mut ranks),
-    }
-    Some(ranks)
+/// 接在 `last` 后面的 `count` 个，空的是一件也没有。一个接一个，不对半分，免得越来越长。
+pub(super) fn after(last: Option<&str>, count: usize) -> Vec<String> {
+    let Some(last) = last else {
+        return spread(count);
+    };
+    let ranks = std::iter::successors(Some(following(last)), |rank| Some(following(rank)));
+    ranks.take(count).collect()
 }
 
-/// 紧跟在 `rank` 后面的一个：前几位加一。
+/// 排在 `first` 前面的 `count` 个，和 [`after`] 对称。
+fn ahead(first: &str, count: usize) -> Vec<String> {
+    let ranks = std::iter::successors(Some(preceding(first)), |rank| Some(preceding(rank)));
+    let mut ranks = ranks.take(count).collect::<Vec<_>>();
+    ranks.reverse();
+    ranks
+}
+
+/// 排在 `low` 后面、`high` 前面的 `count` 个，空的是没有那一头。两头已经挨着、反了，或者再插就太长时没有，
+/// 要整批重排。
+pub(super) fn between(low: Option<&str>, high: Option<&str>, count: usize) -> Option<Vec<String>> {
+    let ranks = match (low, high) {
+        (low, None) => after(low, count),
+        (None, Some(high)) => ahead(high, count),
+        (Some(low), Some(high)) if low >= high => return None,
+        (Some(low), Some(high)) => {
+            let mut ranks = Vec::with_capacity(count);
+            fill(low, high, count, &mut ranks);
+            ranks
+        }
+    };
+    ranks
+        .iter()
+        .all(|rank| rank.len() <= LONGEST)
+        .then_some(ranks)
+}
+
+/// 紧跟在 `rank` 后面的一个：前几位加一，都到头了再往后看几位。
 fn following(rank: &str) -> String {
-    let places = rank.len().max(PLACES);
-    // 前几位都到头了就再往后加一位。
-    (PLACES..=places + 1)
-        .find_map(|places| {
-            let digits = rank.bytes().chain(std::iter::repeat(b'0')).take(places);
-            let head = digits.clone().take(places - PLACES);
-            let head = head.map(char::from).collect::<String>();
-            let tail = digits
-                .skip(places - PLACES)
-                .fold(0, |number, byte| number * BASE + digit(byte) as u64);
-            let next = tail + 1;
-            (next < BASE.pow(PLACES as u32)).then(|| head + &fraction(next, PLACES))
-        })
-        .unwrap_or_else(|| format!("{rank}V"))
+    let (head, number) = first_group(rank, |number| number + 1 < BASE.pow(PLACES as u32));
+    head + &fraction(number + 1, PLACES)
+}
+
+/// 紧挨在 `rank` 前面的一个：前几位减一，减到头了往后加几位，从最大的开始减。
+fn preceding(rank: &str) -> String {
+    let (head, number) = first_group(rank, |number| number > 0);
+    match number {
+        1 => head + &"0".repeat(PLACES) + &fraction(BASE.pow(PLACES as u32) - 1, PLACES),
+        _ => head + &fraction(number - 1, PLACES),
+    }
+}
+
+/// 每 [`PLACES`] 位当一个整数，第一个还能走一步的，和它前面的那几位。
+fn first_group(rank: &str, movable: impl Fn(u64) -> bool) -> (String, u64) {
+    let mut digits = rank.bytes().chain(std::iter::repeat(b'0'));
+    let mut head = String::new();
+    loop {
+        let group = digits.by_ref().take(PLACES).collect::<Vec<_>>();
+        let number = group
+            .iter()
+            .fold(0, |number, byte| number * BASE + digit(*byte) as u64);
+        if movable(number) {
+            return (head, number);
+        }
+        head.extend(group.into_iter().map(char::from));
+    }
 }
 
 /// 对半分着填，长度只跟个数的对数走。
@@ -144,15 +168,28 @@ mod tests {
         assert_ordered(&ranks);
         assert!(ranks.last().is_some_and(|rank| rank.len() <= PLACES));
 
-        // 反复往同一个缝里插、往最前面插。
-        let mut ranks = spread(2);
-        for turn in 0..300 {
-            let at = turn % 2;
-            let after = (at > 0).then(|| ranks[at - 1].as_str());
-            let added = between(after, Some(&ranks[at]), 1 + turn % 3).expect("中间");
-            ranks.splice(at..at, added);
-            assert_ordered(&ranks);
+        // 往前加两万件也一样，减到头了只多几位。
+        let mut ranks = spread(3);
+        for turn in 0..20_000 {
+            let added = between(None, Some(&ranks[0]), 1 + turn % 3).expect("前面");
+            ranks.splice(0..0, added);
         }
+        assert_ordered(&ranks);
+        assert!(ranks[0].len() <= PLACES);
+        let first = preceding("0001");
+        assert_eq!(first, "0000zzzz");
+        assert_ordered(&[preceding(&first), first, "0001".to_string()]);
+
+        // 反复往同一条缝里插，插到太长就要整批重排，不会一直变长。
+        let mut ranks = spread(2);
+        let mut turns = 0;
+        while let Some(added) = between(Some(&ranks[0]), Some(&ranks[1]), 1 + turns % 3) {
+            ranks.splice(1..1, added);
+            assert_ordered(&ranks);
+            turns += 1;
+        }
+        assert!((40..1_000).contains(&turns), "{turns}");
+        assert!(ranks.iter().all(|rank| rank.len() <= LONGEST));
     }
 
     /// 前几位都到头了也接得下去。

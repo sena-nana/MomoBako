@@ -1,11 +1,13 @@
-//! 手动排次序：拖一件只写一行；头一次排、或者有几件还没排过时，先照屏幕上的次序补齐，整批记一项。
+//! 手动排次序：拖一件只写一行（`nudge.rs`）；头一次排、或者有几件还没排过时，先照屏幕上的次序补齐，整批记一项。
 
+use super::list::OrderPlace;
+use super::nudge::nudge;
 use super::*;
 
 /// 一件素材排到哪去：放在谁前面，没有就是最后。
-struct Move<'m> {
-    ids: &'m [String],
-    before: Option<&'m str>,
+pub(super) struct Move<'m> {
+    pub(super) ids: &'m [String],
+    pub(super) before: Option<&'m str>,
 }
 
 /// 挪几件素材，并改成按手动次序看。
@@ -111,6 +113,13 @@ impl Spot {
         }
     }
 
+    fn order_place<'p>(&'p self, whole: &'p WholeFolders) -> OrderPlace<'p> {
+        match self.kind {
+            ContainerKind::Collection => OrderPlace::collection(&self.id),
+            ContainerKind::Folder => OrderPlace::folder(&self.id, &self.path, whole),
+        }
+    }
+
     /// 现在是不是按手动次序看。
     fn is_manual(&self, connection: &Connection, library: &LibraryKey) -> Result<bool, String> {
         let table = match self.kind {
@@ -155,6 +164,7 @@ impl Spot {
         connection: &Connection,
         repo: &RepositoryRecord,
         kinds: &Arc<AssetKinds>,
+        place: &OrderPlace<'_>,
         sort: Vec<SearchSort>,
         seed: Option<u64>,
     ) -> Result<Vec<String>, String> {
@@ -170,20 +180,16 @@ impl Spot {
             })
         };
         let list = entry_list::list_entries(connection, repo, kinds, &query, seed)?;
-        let direct = |row: &EntryRow| {
-            // 代表整个文件夹的，看那个文件夹在哪。
-            let path = row.work_folder.as_ref().unwrap_or(&row.path);
-            parent_relative_path(path) == self.path
-        };
         let rows = list.rows.into_iter();
-        let rows = rows.filter(|row| !is_folder || direct(row));
+        let rows = rows.filter(|row| place.holds(&row.path));
         Ok(rows.map(|row| row.asset_id).collect())
     }
 }
 
 /// 照 `sort` 说的次序补齐，再挪 `moved` 里的几件，写成手动次序。
 ///
-/// 算法：屏幕上本来就是手动次序时，排过的一个不动，没排过的接在最后，挪的那几件插进两个之间；屏幕上是别的次序
+/// 算法：本来就是手动次序的，只动挪的那几件（[`nudge`]）。走不了时列出这里全部的来排：屏幕上本来就是
+/// 手动次序时，排过的一个不动，没排过的接在最后，挪的那几件插进两个之间；屏幕上是别的次序
 /// 时，以前手动排过什么都不算，整批照屏幕上的重新排。看不见的（在回收站里的、藏在整件文件夹里的）留着自己的位置，
 /// 重新排时接在最后。
 fn reorder(
@@ -204,7 +210,15 @@ fn reorder(
     };
     // 换成手动看法时，以前排过的留着；拖动时屏幕上是什么次序就从什么次序开始。
     let keeps = moved.is_none() || sort.first().is_some_and(|sort| sort.field == MANUAL_SORT);
-    let shown = place.listed(connection, &repo, &kinds, sort.to_vec(), seed)?;
+    let whole = WholeFolders::load(connection, &repo.library, &kinds).map_err(db_error)?;
+    let order_place = place.order_place(&whole);
+    if let Some(moved) = moved.as_ref().filter(|_| manual && keeps) {
+        if operation.change_records(|tx, touched| nudge(tx, touched, &order_place, moved))? {
+            return Ok(());
+        }
+    }
+    let connection: &Connection = operation.connection();
+    let shown = place.listed(connection, &repo, &kinds, &order_place, sort.to_vec(), seed)?;
     operation.change_records(|tx, touched| {
         let library = touched.site().library();
         let old = load_ranks(library, tx, &place.container())?;
@@ -256,7 +270,7 @@ fn settled(old: &Ranks, shown: &[String], keeps: bool) -> Ranks {
     }
     let missing = missing.collect::<Vec<_>>();
     let last = old.values().max().map(String::as_str);
-    let added = rank::between(last, None, missing.len()).unwrap_or_default();
+    let added = rank::after(last, missing.len());
     let mut ranks = old.clone();
     ranks.extend(missing.into_iter().zip(added));
     ranks
@@ -270,7 +284,7 @@ fn place_before(ranks: &mut Ranks, shown: &[String], moved: &Move<'_>) -> Result
     let ids = ids.filter(|id| known.contains(id) && taken.insert(*id));
     let ids = ids.collect::<Vec<_>>();
     if ids.is_empty() {
-        return Err("要排的素材已经不在这里了".to_string());
+        return Err(NOT_HERE.to_string());
     }
     let mut order = shown.iter().map(String::as_str).collect::<Vec<_>>();
     order.sort_by_key(|id| ranks.get(*id));
@@ -279,7 +293,7 @@ fn place_before(ranks: &mut Ranks, shown: &[String], moved: &Move<'_>) -> Result
         None => None,
         Some(before) => {
             let at = order.iter().position(|id| *id == before);
-            let at = at.ok_or("排到的那个位置已经不在这里了")?;
+            let at = at.ok_or(SPOT_GONE)?;
             order[at..].iter().find(|id| !taken.contains(*id)).copied()
         }
     };

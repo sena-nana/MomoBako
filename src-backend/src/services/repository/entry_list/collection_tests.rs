@@ -3,6 +3,7 @@
 use super::tests::{fixture, listed, sorted, whole_rows};
 use super::*;
 use crate::services::repository::asset_store;
+use crate::services::repository::collections::Container;
 use crate::services::repository::search_index::tests::{Fixture, NOW};
 use serde_json::json;
 

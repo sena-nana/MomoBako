@@ -234,10 +234,8 @@ pub(in super::super) fn delete_collection(
             if !inside.contains(id) {
                 continue;
             }
-            let container = Container::collection(id);
-            for asset_id in placed_assets(library, tx, &container)? {
-                touched.touch(tx, &PLACEMENT, &container.placement(&asset_id))?;
-            }
+            // 名单整批记一项，十万件也退得快。
+            touched.touch(tx, &COLLECTION_MEMBERS, id)?;
             touched.touch(tx, &COLLECTION, id)?;
             tx.execute(
                 "DELETE FROM placements
@@ -356,7 +354,7 @@ pub(in super::super) fn add_members(
             |row| row.get::<_, Option<String>>(0),
         )
         .map_err(db_error)?;
-    let ranks = rank::between(last.as_deref(), None, fresh.len()).unwrap_or_default();
+    let ranks = rank::after(last.as_deref(), fresh.len());
     let now = now_rfc3339();
     for (asset_id, rank) in fresh.iter().zip(ranks) {
         touched.touch(tx, &PLACEMENT, &container.placement(asset_id))?;

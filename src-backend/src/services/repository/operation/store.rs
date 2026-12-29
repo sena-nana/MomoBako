@@ -393,7 +393,23 @@ pub(super) fn insert_item(connection: &Connection, item: &Item) -> Result<(), ru
 }
 
 /// 一项的状态、位置和说明都照现在的写回去。
+///
+/// 库里的记录改前改后是什么样，记下以后不会再变，只写状态：一项可能是十万件的名单，不值得来回写。
 pub(super) fn save_item(connection: &Connection, item: &Item) -> Result<(), rusqlite::Error> {
+    if item.what == What::Record {
+        return connection
+            .prepare_cached(
+                "UPDATE operation_items SET state = ?3, error = ?4
+                 WHERE operation_id = ?1 AND position = ?2",
+            )?
+            .execute(params![
+                item.operation_id,
+                item.position,
+                item.state.as_str(),
+                item.error
+            ])
+            .map(|_| ());
+    }
     connection
         .prepare_cached(
             "UPDATE operation_items

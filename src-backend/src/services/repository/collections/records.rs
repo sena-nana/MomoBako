@@ -59,6 +59,15 @@ pub(in super::super) static PLACEMENT_ORDER: RecordKind = RecordKind {
     },
 };
 
+/// 删掉一个合集时它的整份名单，`id` 是合集编号，内容是素材编号 → [次序, 什么时候放进来的]。
+pub(in super::super) static COLLECTION_MEMBERS: RecordKind = RecordKind {
+    name: "collectionMembers",
+    sparse: true,
+    read: |site, connection, id| read_members(site.library(), connection, id),
+    write: |site, tx, id, before, after| write_members(site.library(), tx, id, before, after),
+    named: |site, connection, id, _| (COLLECTION.named)(site, connection, id, None),
+};
+
 /// 排次序的是哪种地方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in super::super) enum ContainerKind {
@@ -324,6 +333,26 @@ fn write_placement(
     {
         return Err("合集已经不在了".to_string());
     }
+    let added_at = text(row, "addedAt").unwrap_or_else(now_rfc3339);
+    put_placement(
+        library,
+        tx,
+        container,
+        asset_id,
+        text(row, "rank").as_deref(),
+        &added_at,
+    )
+}
+
+fn put_placement(
+    library: &LibraryKey,
+    tx: &Transaction<'_>,
+    container: &Container<'_>,
+    asset_id: &str,
+    rank: Option<&str>,
+    added_at: &str,
+) -> Result<(), String> {
+    let kind = container.kind.as_str();
     tx.prepare_cached(
         "INSERT INTO placements (repo_id, container_kind, container_id, asset_id, rank, added_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -336,8 +365,8 @@ fn write_placement(
             kind,
             container.id,
             asset_id,
-            text(row, "rank"),
-            text(row, "addedAt").unwrap_or_else(now_rfc3339),
+            rank,
+            added_at
         ])
     })
     .map(|_| ())
@@ -365,6 +394,84 @@ fn read_order(
         })
         .map(Some)
         .map_err(db_error)
+}
+
+/// 名单多过这么多件时，写回去以前先放大页缓存。
+const MANY_MEMBERS: usize = 5_000;
+
+/// 合集的整份名单。合集一直在，没有成员时是空的一行。
+fn read_members(
+    library: &LibraryKey,
+    connection: &Connection,
+    collection_id: &str,
+) -> Result<Option<Row>, String> {
+    connection
+        .prepare_cached(
+            "SELECT asset_id, rank, added_at FROM placements
+             WHERE repo_id = ?1 AND container_kind = 'collection' AND container_id = ?2",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![library, collection_id], |row| {
+                    let rank = row.get::<_, Option<String>>(1)?;
+                    let added_at = row.get::<_, String>(2)?;
+                    Ok((row.get(0)?, json!([rank, added_at])))
+                })?
+                .collect::<Result<Row, _>>()
+        })
+        .map(Some)
+        .map_err(db_error)
+}
+
+/// 只写变了的几件：没有的放回来，多的拿掉。
+fn write_members(
+    library: &LibraryKey,
+    tx: &Transaction<'_>,
+    collection_id: &str,
+    before: Option<&Row>,
+    after: Option<&Row>,
+) -> Result<(), String> {
+    let none = Row::new();
+    let (before, after) = (before.unwrap_or(&none), after.unwrap_or(&none));
+    if after.len() > MANY_MEMBERS {
+        // 次序那个索引是乱着插的，默认 2 MB 的页缓存放不下，每插一件都要读写磁盘。只管这个连接，用完就关了。
+        tx.execute_batch("PRAGMA cache_size = -65536")
+            .map_err(db_error)?;
+    }
+    let container = Container::collection(collection_id);
+    let gone = before.keys().filter(|id| !after.contains_key(*id));
+    for asset_id in gone {
+        write_placement(library, tx, &container, asset_id, None)?;
+    }
+    // 没有的直接加：带 `ON CONFLICT` 的每插一件都要先备份碰到的几页，十万件时大半时间花在这上面。
+    let mut insert = tx
+        .prepare_cached(
+            "INSERT INTO placements (repo_id, container_kind, container_id, asset_id, rank, added_at)
+             VALUES (?1, 'collection', ?2, ?3, ?4, ?5)",
+        )
+        .map_err(db_error)?;
+    let changed = after
+        .iter()
+        .filter(|(id, one)| before.get(*id) != Some(*one));
+    for (asset_id, member) in changed {
+        let (rank, added_at) =
+            <(Option<String>, String)>::deserialize(member).map_err(json_error)?;
+        if before.contains_key(asset_id) {
+            put_placement(
+                library,
+                tx,
+                &container,
+                asset_id,
+                rank.as_deref(),
+                &added_at,
+            )?;
+        } else {
+            insert
+                .execute(params![library, collection_id, asset_id, rank, added_at])
+                .map_err(db_error)?;
+        }
+    }
+    Ok(())
 }
 
 /// 只写变了的几件。

@@ -36,6 +36,27 @@ enum Place<'a> {
     Within,
 }
 
+/// 直接放在一个文件夹里的：文件自己在那里，或者它代表的整个文件夹在那里。
+pub(super) struct DirectlyIn<'w> {
+    directory: &'w str,
+    leads: HashSet<&'w str>,
+}
+
+impl DirectlyIn<'_> {
+    pub(super) fn directory(&self) -> &str {
+        self.directory
+    }
+
+    /// 代表整个文件夹的那些主文件。
+    pub(super) fn leads(&self) -> impl Iterator<Item = &str> {
+        self.leads.iter().copied()
+    }
+
+    pub(super) fn holds(&self, path: &str) -> bool {
+        parent_of(path) == self.directory || self.leads.contains(path)
+    }
+}
+
 /// 整个文件夹的合计。
 pub(super) struct Totals {
     pub(super) size_bytes: i64,
@@ -149,6 +170,14 @@ impl WholeFolders {
     /// 站在 `scope` 看，这个文件是不是藏在某一件里面。
     pub(super) fn hides(&self, path: &str, scope: &str) -> bool {
         self.place(path, scope) == Place::Within
+    }
+
+    /// 直接放在这个文件夹里的有哪些。
+    pub(super) fn directly_in<'w>(&'w self, directory: &'w str) -> DirectlyIn<'w> {
+        DirectlyIn {
+            directory,
+            leads: self.leads_in(directory),
+        }
     }
 
     /// 直接放在这个目录里的那些件的主文件。

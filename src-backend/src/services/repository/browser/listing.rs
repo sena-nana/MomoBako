@@ -2,7 +2,7 @@
 
 use super::ordering::{sort_by_path, sort_directory_entries, DirectorySort, MetadataValues};
 use super::*;
-use crate::services::repository::collections::Container;
+use crate::services::repository::collections::OrderPlace;
 
 pub(in super::super) const NETEASE_DIRECTORY_CACHE_TTL_SECS: i64 = 24 * 60 * 60;
 
@@ -440,8 +440,9 @@ pub(in super::super) fn load_file_browser(
                 None => folder_info::known_folder_id(&connection, &repo.library, &current_path)
                     .map_err(db_error)?,
             };
-            let container = folder_id.as_deref().map(Container::folder);
-            sort.load_values(&connection, &repo.library, None, container.as_ref())?
+            let place = folder_id.as_deref();
+            let place = place.map(|id| OrderPlace::folder(id, &current_path, &whole));
+            sort.load_values(&connection, &repo.library, None, place.as_ref())?
         }
         None => MetadataValues::default(),
     };
