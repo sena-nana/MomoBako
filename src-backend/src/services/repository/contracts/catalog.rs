@@ -83,8 +83,59 @@ pub struct MetadataBatchRequest {
     /// 手动合成、改名或拆开一组。
     #[serde(default)]
     pub group: Option<ManualGroupChange>,
+    /// 改 `assetIds` 的来源网址。
+    #[serde(default)]
+    pub link: Option<LinkChange>,
     #[serde(default)]
     pub source: Option<String>,
+}
+
+/// 来源网址怎么改。
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum LinkChange {
+    /// 有这段的网址里换成另一段。
+    Replace {
+        from: String,
+        to: String,
+    },
+    /// 都写成一个网址；没有来源的只在 `add_missing` 时写。
+    Set {
+        address: String,
+        #[serde(default)]
+        add_missing: bool,
+    },
+    Clear,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkChangePreviewRequest {
+    pub repo_id: String,
+    pub asset_ids: Vec<String>,
+    pub link: LinkChange,
+}
+
+/// 改来源会改成什么样：几件会改、几件不动、几件换出来的不是网址。
+#[derive(Debug, Serialize, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkChangePreview {
+    pub changed: usize,
+    pub unchanged: usize,
+    pub refused: usize,
+    pub samples: Vec<LinkChangeSample>,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkChangeSample {
+    pub asset_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// 手动合成的组怎么改。两个都没有时，`assetIds` 离开各自现在的手动组。

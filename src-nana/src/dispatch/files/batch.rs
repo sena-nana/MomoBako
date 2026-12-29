@@ -27,6 +27,7 @@ pub(super) fn dispatch_batch(
         remove_tags: Vec::new(),
         patches: Vec::new(),
         group: None,
+        link: None,
         source: None,
     };
     match change {

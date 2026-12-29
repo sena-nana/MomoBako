@@ -68,6 +68,7 @@ fn a_manual_group_joins_any_files_and_comes_apart_again() {
             remove_tags: Vec::new(),
             patches: Vec::new(),
             group: Some(group),
+            link: None,
             source: None,
         })
     };
@@ -181,6 +182,7 @@ fn metadata_batch_writes_fields_per_asset() {
                 metadata: serde_json::from_value(fields).expect("fields should be a map"),
             })
             .collect(),
+        link: None,
         source: None,
     };
     let candidates = serde_json::json!([{ "source": "s", "fields": { "album": "新专辑" } }]);
@@ -279,6 +281,7 @@ fn metadata_batch_merges_tags_and_reports_each_asset() {
         remove_tags: vec!["旧".to_string()],
         patches: Vec::new(),
         group: None,
+        link: None,
         source: None,
     };
     let first = state
@@ -425,6 +428,7 @@ fn aliases_count_as_one_file_in_a_manual_group() {
                 id: None,
                 title: title.map(str::to_string),
             }),
+            link: None,
             source: None,
         })
     };
@@ -562,6 +566,7 @@ fn parsed_candidates_wait_for_adoption_and_only_fill_vacant_fields() {
             remove_tags: Vec::new(),
             patches: Vec::new(),
             group: None,
+            link: None,
             source: None,
         })
         .expect("adoption should run");

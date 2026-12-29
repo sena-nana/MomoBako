@@ -113,9 +113,11 @@ pub(super) fn update_metadata_batch(
         && remove_tags.is_empty()
         && request.patches.is_empty()
         && request.group.is_none()
+        && request.link.is_none()
     {
         return Err("metadata batch has nothing to change".to_string());
     }
+    request.link.as_ref().map_or(Ok(()), link_change::check)?;
     let source = request
         .source
         .take()
@@ -162,7 +164,19 @@ pub(super) fn update_metadata_batch(
         if !seen.insert(asset_id.clone()) {
             continue;
         }
+        let mut refused = None;
         let changed = operation.patch_asset(&asset_id, &source, |current, summary| {
+            let link = request.link.as_ref();
+            let link = match link
+                .map(|link| link_change::patch(link, current))
+                .transpose()
+            {
+                Ok(link) => link.unwrap_or_default(),
+                Err(error) => {
+                    refused = Some(error);
+                    return BTreeMap::new();
+                }
+            };
             let mut patch = if request.adopt_candidates {
                 adopted_candidates(current, &summary.filename, &writable)
             } else {
@@ -184,9 +198,10 @@ pub(super) fn update_metadata_batch(
                     .as_ref()
                     .and_then(|group| group.patch(&asset_id, current)),
             );
+            patch.extend(link);
             patch
         });
-        response.note(asset_id, changed);
+        response.note(asset_id, refused.map_or(changed, Err));
     }
     for MetadataAssetPatch { asset_id, metadata } in request.patches {
         let changed = operation.patch_asset(&asset_id, &source, |current, _| {
@@ -232,6 +247,9 @@ fn batch_sentence(
     }
     if request.adopt_candidates || !request.patches.is_empty() {
         parts.push(("给", "补全了信息".to_string()));
+    }
+    if request.link.is_some() {
+        parts.push(("改了", "的来源".to_string()));
     }
     if let Some(group) = &request.group {
         parts.push(match (&group.id, &group.title) {

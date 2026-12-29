@@ -52,6 +52,7 @@ mod internal_tests;
 mod library_id;
 mod library_mark;
 mod library_place;
+mod link_change;
 mod lookup;
 mod management;
 mod metadata_origin;

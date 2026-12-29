@@ -23,6 +23,7 @@ mod grouping;
 mod hardlink_index;
 mod held_moves;
 mod lifecycle;
+mod link_change;
 mod lookup;
 mod metadata;
 mod moved_files;

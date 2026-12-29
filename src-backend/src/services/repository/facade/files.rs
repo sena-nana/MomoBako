@@ -158,6 +158,14 @@ impl RepositoryState {
         revision::update_metadata_batch(self, request)
     }
 
+    /// 看看改来源会改成什么样，不写任何东西。
+    pub fn preview_link_change(
+        &self,
+        request: LinkChangePreviewRequest,
+    ) -> Result<LinkChangePreview, String> {
+        link_change::preview(self, request)
+    }
+
     pub(crate) fn read_metadata_candidates(
         &self,
         request: &MetadataCandidatesRequest,
