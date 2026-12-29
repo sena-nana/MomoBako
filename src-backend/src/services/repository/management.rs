@@ -483,7 +483,7 @@ pub(super) fn configure_netease_repository_cache(
     let mut migration = NeteaseRepositoryCacheMigrationSummary::empty();
     if old_metadata_dir.exists() && old_metadata_dir != storage_paths.metadata_dir {
         // 库文件也在里面，后台开着时挪不走。
-        let _paused = search_index::pause(&old_metadata_dir)?;
+        let _paused = background::pause(&old_metadata_dir)?;
         migration.moved_state_files +=
             merge_netease_cache_state_contents(&old_metadata_dir, &storage_paths.metadata_dir)?;
     }

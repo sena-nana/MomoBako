@@ -10,6 +10,7 @@
 //!
 //! 门槛怎么定的见 `tests/accuracy.rs`：它现画几类最容易认错的图，量漏报和误报。改算法时加大 [`VERSION`]，旧结果会重算。
 
+use super::Closeness;
 use image::{imageops, DynamicImage, GenericImageView, RgbImage};
 
 /// 算法的版本，写进 `analysis.model_version`。
@@ -31,17 +32,9 @@ const NEARLY_EQUAL: f32 = 0.99;
 const COLOR_LUMA: f32 = 110.0;
 const DARKEST: f32 = 16.0;
 
-/// 像到什么程度才算。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Closeness {
-    /// 同一张图的不同尺寸、格式和明暗。
-    Very,
-    /// 还有裁过边的、加了字的。
-    Somewhat,
-}
-
 impl Closeness {
+    /// 很像的是同一张图的不同尺寸、格式和明暗；有点像的还有裁过边的、加了字的。
+    ///
     /// 哈希最多差几位、相关系数至少多少、色彩最多差多少。
     fn limits(self) -> (u32, f32, u8) {
         match self {

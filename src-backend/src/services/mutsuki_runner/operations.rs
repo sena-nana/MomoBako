@@ -16,9 +16,10 @@ use crate::services::plugin_permissions::LibraryOwner;
 use crate::services::repository::{
     copy_entries, download_playlist_with_progress_cancellable, draw_until_current, free_bytes,
     import_eagle_library, CancellationCheck, CoverFrom, DownloaderPlaylistRequest,
-    EntryDeleteRequest, EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest,
-    Gather, GatherProgress, Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled, Permit,
-    PluginLookupHost, RepositoryMutationResponse, RepositoryState, SyncResult, Take, TakeProgress,
+    DuplicateMergeProgress, DuplicateMergeResponse, EntryDeleteRequest, EntryDeleteResponse,
+    EntryPlaybackProgressEvent, EntryPlaybackRequest, Gather, GatherProgress, Lookup,
+    LookupProgress, MetadataLookupRequest, NeverCancelled, Permit, PluginLookupHost,
+    RepositoryMutationResponse, RepositoryState, SyncRequest, SyncResult, Take, TakeProgress,
     TakeRequest,
 };
 use crate::services::runtime::{sync_watched_paths, RepositoryRuntime};
@@ -181,6 +182,9 @@ impl<'a> RepositoryTaskExecutor<'a> {
                     )
                 }),
             ),
+            PROTOCOL_DUPLICATES_MERGE => {
+                finish_operation(task, events, self.merge_duplicates(task))
+            }
             PROTOCOL_REPOSITORY_ACTION_RUN => finish_operation(
                 task,
                 events,
@@ -286,7 +290,35 @@ impl<'a> RepositoryTaskExecutor<'a> {
             work()
         };
         let state = &self.runtime.repository_state;
-        state.sync_repository_in_steps(decode_request(task)?, &locked, self.cancellation)
+        let request = decode_request::<SyncRequest>(task)?;
+        let repo_id = request.repo_id.clone();
+        let result = state.sync_repository_in_steps(request, &locked, self.cancellation)?;
+        // 查重要的图片指纹在后台慢慢算，同步的结果不等它。
+        if let Err(error) = state.look_at_pictures(&repo_id) {
+            crate::app_log!(
+                "warn",
+                "repository.duplicates",
+                "lookNotStarted",
+                "同步以后没能开始在后台看图。",
+                serde_json::json!({ "repoId": repo_id, "error": error })
+            );
+        }
+        Ok(result)
+    }
+
+    /// 重复的并成一份：核对内容时不占写锁，合并时占一次。
+    fn merge_duplicates(&self, task: &Task) -> Result<DuplicateMergeResponse, String> {
+        let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
+            let _guard = acquire_cancellable_lock(&self.runtime.write_lock, self.cancellation)?;
+            work()
+        };
+        let report = |progress: DuplicateMergeProgress| {
+            if let Err(error) = self.report_live(progress) {
+                eprintln!("merge progress could not be encoded: {error}");
+            }
+        };
+        let state = &self.runtime.repository_state;
+        state.merge_duplicates(decode_request(task)?, &locked, self.cancellation, &report)
     }
 
     /// 走收集口的几种：取东西时不占写锁，放进库里时才占一次。

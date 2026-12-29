@@ -532,6 +532,61 @@ impl<'a> Operation<'a> {
         Ok(result)
     }
 
+    /// 在一个事务里做 `change`，登记它改了什么，再登记接下来要做的 `next`：要么都有要么都没有。
+    ///
+    /// 它改元数据的只能是 `edited` 这个素材，不写回来源；改别的行以前先报给 [`Touched`]。
+    pub(super) fn change_and_register<T>(
+        &mut self,
+        edited: Option<&str>,
+        next: Vec<Item>,
+        change: impl FnOnce(&Transaction<'_>, &mut Touched<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if !self.recorded {
+            self.header.summary = (self.describe)(1);
+        }
+        let ledger = Ledger {
+            header: &self.header,
+            items: &self.items,
+            edited: &self.edited,
+            recorded: self.recorded,
+        };
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let mark = metadata::latest_revision_mark(&tx)?;
+        let mut touched = Touched::new(&self.site);
+        let result = change(&tx, &mut touched)?;
+        let edits = match edited {
+            Some(asset_id) => ledger.record(&tx, &[asset_id], mark)?,
+            None => Vec::new(),
+        };
+        let mut items = touched.into_items(&tx)?;
+        items.extend(next);
+        let known = self.items.len();
+        let start = known
+            + edits
+                .iter()
+                .filter(|item| item.position as usize >= known)
+                .count();
+        for (offset, item) in items.iter_mut().enumerate() {
+            item.operation_id = self.header.operation_id.clone();
+            item.position = (start + offset) as i64;
+        }
+        if !items.is_empty() && !self.recorded && edits.is_empty() {
+            self.header.summary = (self.describe)(counted(items.iter()));
+            insert_header(&tx, &self.header).map_err(db_error)?;
+        }
+        for item in &items {
+            insert_item(&tx, item).map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)?;
+        self.recorded |= !items.is_empty();
+        self.keep(edits);
+        self.items.append(&mut items);
+        Ok(result)
+    }
+
     /// 事务提交以后，把记好的几项放进手里这份。
     fn keep(&mut self, items: Vec<Item>) {
         for item in items {

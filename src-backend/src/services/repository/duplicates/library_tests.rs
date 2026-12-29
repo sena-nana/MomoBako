@@ -4,15 +4,15 @@ use super::super::test_support::*;
 use super::*;
 
 /// 一个同步过的资源库。
-struct Shelf {
-    state: RepositoryState,
-    root: PathBuf,
-    repo_root: PathBuf,
-    repo_id: String,
+pub(super) struct Shelf {
+    pub(super) state: RepositoryState,
+    pub(super) root: PathBuf,
+    pub(super) repo_root: PathBuf,
+    pub(super) repo_id: String,
 }
 
 impl Shelf {
-    fn new(label: &str, files: &[(&str, &str)]) -> Self {
+    pub(super) fn new(label: &str, files: &[(&str, &str)]) -> Self {
         let (state, root, repo_root, _) = create_test_state(label);
         for (path, content) in files {
             let path = repo_root.join(path);
@@ -30,21 +30,21 @@ impl Shelf {
         shelf
     }
 
-    fn sync(&self) {
+    pub(super) fn sync(&self) {
         let request = SyncRequest {
             repo_id: self.repo_id.clone(),
         };
         self.state.sync_repository(request).expect("同步");
     }
 
-    fn open(&self) -> Connection {
+    pub(super) fn open(&self) -> Connection {
         let repo = self.state.load_repository_record(&self.repo_id);
         self.state
             .open_repository_connection(&repo.expect("资源库"))
             .expect("打开")
     }
 
-    fn id(&self, path: &str) -> String {
+    pub(super) fn id(&self, path: &str) -> String {
         self.open()
             .query_row(
                 "SELECT asset_id FROM assets WHERE path = ?1",
@@ -54,7 +54,7 @@ impl Shelf {
             .expect("素材")
     }
 
-    fn describe(&self, path: &str, key: &str, value: serde_json::Value) {
+    pub(super) fn describe(&self, path: &str, key: &str, value: serde_json::Value) {
         put_test_metadata(&self.open(), &self.id(path), key, &value).expect("写元数据");
     }
 

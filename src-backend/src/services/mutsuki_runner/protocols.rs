@@ -4,14 +4,14 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 use crate::services::repository::{
-    DownloaderPlaylistRequest, EagleLibraryImportRequest, EagleLibraryImportResponse,
-    EntryDeleteRequest, EntryDeleteResponse, EntryPlaybackRequest, EntryPlaybackSourceResponse,
-    FileBrowserSnapshot, FileCopyRequest, FileMoveRequest, GatherRequest, GatherResponse,
-    MetadataLookupRequest, MetadataLookupResponse, OperationOutcome, OperationRequest,
-    OrganizePlanRequest, OrganizeResult, OrganizeRunRequest, RepositoryActionRunRequest,
-    RepositoryActionRunResponse, RepositoryFolderRequest, RepositoryMutationRequest,
-    RepositoryMutationResponse, RepositoryRelocateRequest, SyncRequest, SyncResult, TakeRequest,
-    TakeResponse, ThumbnailRequest, ThumbnailResponse,
+    DownloaderPlaylistRequest, DuplicateMergeRequest, DuplicateMergeResponse,
+    EagleLibraryImportRequest, EagleLibraryImportResponse, EntryDeleteRequest, EntryDeleteResponse,
+    EntryPlaybackRequest, EntryPlaybackSourceResponse, FileBrowserSnapshot, FileCopyRequest,
+    FileMoveRequest, GatherRequest, GatherResponse, MetadataLookupRequest, MetadataLookupResponse,
+    OperationOutcome, OperationRequest, OrganizePlanRequest, OrganizeResult, OrganizeRunRequest,
+    RepositoryActionRunRequest, RepositoryActionRunResponse, RepositoryFolderRequest,
+    RepositoryMutationRequest, RepositoryMutationResponse, RepositoryRelocateRequest, SyncRequest,
+    SyncResult, TakeRequest, TakeResponse, ThumbnailRequest, ThumbnailResponse,
 };
 
 pub const PROTOCOL_REPOSITORY_CREATE: &str = "momobako.repository.create";
@@ -28,6 +28,7 @@ pub const PROTOCOL_ENTRY_TAKE: &str = "momobako.entry.take";
 pub const PROTOCOL_OPERATION_APPLY: &str = "momobako.operation.apply";
 pub const PROTOCOL_ORGANIZE_RUN: &str = "momobako.organize.run";
 pub const PROTOCOL_ORGANIZE_PLAN: &str = "momobako.organize.plan";
+pub const PROTOCOL_DUPLICATES_MERGE: &str = "momobako.duplicates.merge";
 pub const PROTOCOL_REPOSITORY_ACTION_RUN: &str = "momobako.repository.action.run";
 pub const PROTOCOL_THUMBNAIL_REQUEST: &str = "momobako.thumbnail.request";
 pub const PROTOCOL_PLAYBACK_PREPARE: &str = "momobako.playback.prepare";
@@ -90,6 +91,8 @@ task_protocol!(/// 按模板整理：移动用户确认的文件。
     OrganizeRun, PROTOCOL_ORGANIZE_RUN, OrganizeRunRequest => OrganizeResult);
 task_protocol!(/// 继续或退回一份整理计划。
     OrganizePlanRun, PROTOCOL_ORGANIZE_PLAN, OrganizePlanRequest => OrganizeResult);
+task_protocol!(/// 重复的并成一份。
+    DuplicatesMerge, PROTOCOL_DUPLICATES_MERGE, DuplicateMergeRequest => DuplicateMergeResponse);
 task_protocol!(/// 运行资源库动作。
     RepositoryActionRun, PROTOCOL_REPOSITORY_ACTION_RUN, RepositoryActionRunRequest => RepositoryActionRunResponse);
 task_protocol!(/// 生成或保存缩略图。
@@ -103,7 +106,7 @@ task_protocol!(/// 联网查一批素材的信息，结果存成候选。
 
 /// 返回宿主内建 runner 接受的全部协议。
 #[cfg(test)]
-const fn all() -> [&'static str; 19] {
+const fn all() -> [&'static str; 20] {
     [
         PROTOCOL_REPOSITORY_CREATE,
         PROTOCOL_REPOSITORY_IMPORT,
@@ -119,6 +122,7 @@ const fn all() -> [&'static str; 19] {
         PROTOCOL_OPERATION_APPLY,
         PROTOCOL_ORGANIZE_RUN,
         PROTOCOL_ORGANIZE_PLAN,
+        PROTOCOL_DUPLICATES_MERGE,
         PROTOCOL_REPOSITORY_ACTION_RUN,
         PROTOCOL_THUMBNAIL_REQUEST,
         PROTOCOL_PLAYBACK_PREPARE,

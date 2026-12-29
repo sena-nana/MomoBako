@@ -37,7 +37,10 @@ pub(super) use self::address::AskedFrom;
 pub(super) use self::commit::{Collector, Placed, Sentence};
 pub(super) use self::cover::{download_bytes, CoverLimits};
 pub(super) use self::naming::{sanitize_filename, sanitize_segment};
-pub(super) use self::origin::{clean as clean_origin, common_site, PAGE_URL};
+pub(super) use self::origin::{
+    clean as clean_origin, common_site, for_existing as add_to_existing, MORE_SOURCE_URLS,
+    PAGE_URL, SOURCE_URL,
+};
 pub(crate) use self::page::{read_dropped_page, read_dropped_text};
 pub(super) use self::rules::{folder_tags, set_folder_tags};
 pub(super) use self::staging::{clear_old_bytes, recover_unfinished, stage_bytes};

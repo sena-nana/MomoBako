@@ -1,0 +1,289 @@
+//! 并成一份：留一份，别的有的东西接过来，自己进回收站。
+//!
+//! 先不占写锁把每个文件从头读一遍，对得上的才并；再拿着写锁一组一组做，每组一个事务加几次移动，断在哪里都接得上。
+//! 整批算一件事，能整件撤。中途取消时，并好的留着，后面的不动。
+
+use std::cell::Cell;
+
+use super::dismissed::content_of;
+use super::handover::{hand_over, Copy, Extras};
+use super::*;
+use crate::services::repository::operation::{entry_name, file_stamp};
+
+/// 核对过的一组。
+struct Checked {
+    keep: Copy,
+    drops: Vec<Copy>,
+    /// 读完时每个文件的大小和修改时间，动手以前再对一遍。
+    stamps: Vec<(PathBuf, (i64, String))>,
+}
+
+impl RepositoryState {
+    /// 并几组。`locked` 拿着写锁做一段，`report` 报进度。
+    pub(crate) fn merge_duplicates(
+        &self,
+        request: DuplicateMergeRequest,
+        locked: Locked<'_>,
+        cancellation: &dyn CancellationCheck,
+        report: &dyn Fn(DuplicateMergeProgress),
+    ) -> Result<DuplicateMergeResponse, String> {
+        self.ensure_initialized()?;
+        refuse_repeats(&request.groups)?;
+        let repo = self.load_repository_record(&request.repo_id)?;
+        if !repository_supports_local_root_access(&repo) {
+            return Err(
+                "这个资源库的文件归来源自己管，进了它的回收站就撤不回来，先不能在这里并"
+                    .to_string(),
+            );
+        }
+        let mut response = DuplicateMergeResponse {
+            repo_id: request.repo_id.clone(),
+            merged: 0,
+            trashed: 0,
+            failures: Vec::new(),
+            cancelled: false,
+            operation_id: None,
+        };
+        let total = request.groups.len();
+        let mut checked = Vec::with_capacity(total);
+        for (done, group) in request.groups.iter().enumerate() {
+            report(progress("check", "正在核对内容", done, total));
+            match self.check(&repo, group, cancellation) {
+                Ok(group) => checked.push(group),
+                Err(_) if cancellation.is_cancelled() => {
+                    response.cancelled = true;
+                    return Ok(response);
+                }
+                Err(error) => response.refuse(&group.keep, error),
+            }
+        }
+        if checked.is_empty() {
+            return Ok(response);
+        }
+        let done =
+            locked(&mut || self.merge_checked(&checked, cancellation, report, &mut response));
+        match done {
+            // 还没轮到写就取消了，什么都没动。
+            Err(_) if cancellation.is_cancelled() && response.merged == 0 => {
+                response.cancelled = true;
+                Ok(response)
+            }
+            done => done.map(|()| response),
+        }
+    }
+
+    /// 把一组的文件都读一遍。一样的要一个字节不差，看着像的只要和列出来时一样。
+    fn check(
+        &self,
+        repo: &RepositoryRecord,
+        group: &DuplicateMergeGroup,
+        cancellation: &dyn CancellationCheck,
+    ) -> Result<Checked, String> {
+        let connection = self.open_repository_connection(repo)?;
+        let root = Path::new(&repo.summary.path);
+        let mut copies = Vec::with_capacity(group.drop.len() + 1);
+        let mut stamps = Vec::with_capacity(group.drop.len() + 1);
+        let mut first: Option<String> = None;
+        for asset_id in std::iter::once(&group.keep).chain(&group.drop) {
+            let known = content_of(&connection, &repo.library, asset_id)?;
+            let path = connection
+                .query_row(
+                    "SELECT path FROM assets WHERE asset_id = ?1",
+                    [asset_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(db_error)?;
+            let file = root.join(&path);
+            let stamp = file_stamp(&file).map_err(|error| format!("「{path}」读不到：{error}"))?;
+            let hash = file_sha256_until(&file, cancellation)?;
+            let content = format!("sha256:{hash}:{}", stamp.0);
+            let expected = match &group.seen {
+                None => first.get_or_insert_with(|| content.clone()).clone(),
+                Some(seen) => {
+                    let seen = seen.get(asset_id).cloned();
+                    seen.filter(|seen| *seen == known).unwrap_or_default()
+                }
+            };
+            if content != expected {
+                return Err(match group.seen {
+                    None => "文件的内容已经不一样了，没有动它们".to_string(),
+                    Some(_) => format!("「{path}」列出来以后又改过，没有动它们"),
+                });
+            }
+            stamps.push((file, stamp));
+            copies.push(Copy {
+                asset_id: asset_id.clone(),
+                path,
+            });
+        }
+        Ok(Checked {
+            keep: copies.remove(0),
+            drops: copies,
+            stamps,
+        })
+    }
+
+    fn merge_checked(
+        &self,
+        groups: &[Checked],
+        cancellation: &dyn CancellationCheck,
+        report: &dyn Fn(DuplicateMergeProgress),
+        response: &mut DuplicateMergeResponse,
+    ) -> Result<(), String> {
+        // 收尾以前不知道并成了几组；中途断了，按原来要并的说。
+        let merged = Cell::new(groups.len());
+        let copies = groups[0].drops.len() + 1;
+        let name = entry_name(&groups[0].keep.path).to_string();
+        let sentence = |_| match (groups.len(), merged.get()) {
+            (1, _) => format!("把「{name}」的 {copies} 份并成一份"),
+            (_, 1) => "把 1 组重复的并成一份".to_string(),
+            (_, count) => format!("把 {count} 组重复的各并成一份"),
+        };
+        let origin = self.desktop_origin();
+        let kind = OperationKind::Duplicate;
+        let mut operation = Operation::begin(self, &response.repo_id, origin, kind, sentence)?;
+        for (done, group) in groups.iter().enumerate() {
+            if cancellation.is_cancelled() {
+                response.cancelled = true;
+                break;
+            }
+            report(progress("merge", "正在合并", done, groups.len()));
+            match self.merge_group(&mut operation, group) {
+                Ok(()) => {
+                    response.merged += 1;
+                    response.trashed += group.drops.len();
+                }
+                Err(error) => response.refuse(&group.keep.asset_id, error),
+            }
+        }
+        merged.set(response.merged);
+        response.operation_id = operation.finish(None)?;
+        Ok(())
+    }
+
+    fn merge_group(&self, operation: &mut Operation<'_>, group: &Checked) -> Result<(), String> {
+        for (file, stamp) in &group.stamps {
+            if file_stamp(file).ok().as_ref() != Some(stamp) {
+                return Err("核对完以后文件又改过，没有动它们".to_string());
+            }
+        }
+        let repo = operation.repo().clone();
+        for copy in std::iter::once(&group.keep).chain(&group.drops) {
+            let connection = operation.connection();
+            if asset_id_at(connection, &repo.library, &copy.path)
+                .map_err(db_error)?
+                .as_ref()
+                != Some(&copy.asset_id)
+            {
+                return Err("核对完以后文件又挪过，没有动它们".to_string());
+            }
+        }
+        let extras = Extras {
+            cover: self.cover_to_take(operation.connection(), &repo, group)?,
+            folders: linked_folders(&repo, group),
+        };
+        let paths: Vec<_> = group.drops.iter().map(|copy| copy.path.clone()).collect();
+        operation.hand_over(&group.keep.asset_id, &paths, |tx, touched| {
+            hand_over(tx, touched, &group.keep, &group.drops, &extras)
+        })
+    }
+
+    /// 留下的那份没有换过封面、别的有时，把头一张复制到它名下，交回图在哪。
+    fn cover_to_take(
+        &self,
+        connection: &Connection,
+        repo: &RepositoryRecord,
+        group: &Checked,
+    ) -> Result<Option<String>, String> {
+        let cover = |copy: &Copy| {
+            load_entry_thumbnail_record(connection, &repo.library, &copy.path, "file")
+                .map(|record| record.filter(|record| record.custom))
+                .map_err(db_error)
+        };
+        if cover(&group.keep)?.is_some() {
+            return Ok(None);
+        }
+        for copy in &group.drops {
+            let Some(cover) = cover(copy)? else {
+                continue;
+            };
+            let bytes = match fs::read(&cover.path) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    crate::app_log!(
+                        "warn",
+                        "repository.duplicates",
+                        "coverUnreadable",
+                        "一份重复的自定义封面读不到，不接过去。",
+                        serde_json::json!({ "path": copy.path, "error": error.to_string() })
+                    );
+                    continue;
+                }
+            };
+            let root = self.repository_thumbnail_root(repo)?;
+            return save_custom_thumbnail_bytes(&root, repo, &group.keep.path, "file", &bytes)
+                .map(Some);
+        }
+        Ok(None)
+    }
+}
+
+impl DuplicateMergeResponse {
+    fn refuse(&mut self, keep: &str, error: String) {
+        crate::app_log!(
+            "warn",
+            "repository.duplicates",
+            "groupNotMerged",
+            "有一组重复的没有并，文件没有动。",
+            serde_json::json!({ "repoId": self.repo_id, "keep": keep, "error": error })
+        );
+        self.failures.push(DuplicateMergeFailure {
+            keep: keep.to_string(),
+            error,
+        });
+    }
+}
+
+/// 和留下的那份是同一个文件、又在别的文件夹里的，它们各在哪个文件夹。最外层没有名字，不算。
+fn linked_folders(repo: &RepositoryRecord, group: &Checked) -> Vec<String> {
+    let root = Path::new(&repo.summary.path);
+    let kept = disk_file_of(&root.join(&group.keep.path));
+    let home = parent_relative_path(&group.keep.path);
+    let mut folders: Vec<_> = group
+        .drops
+        .iter()
+        .filter(|copy| kept.is_some() && disk_file_of(&root.join(&copy.path)) == kept)
+        .map(|copy| parent_relative_path(&copy.path))
+        .filter(|folder| !folder.is_empty() && *folder != home)
+        .collect();
+    folders.sort();
+    folders.dedup();
+    folders
+}
+
+/// 一件素材在这一批里只能出现一次，否则留哪份说不清。
+fn refuse_repeats(groups: &[DuplicateMergeGroup]) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for group in groups {
+        if group.drop.is_empty() {
+            return Err("一组里至少要两份才能并".to_string());
+        }
+        if !std::iter::once(&group.keep)
+            .chain(&group.drop)
+            .all(|asset_id| seen.insert(asset_id))
+        {
+            return Err("同一件素材不能并两次".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn progress(phase: &str, label: &str, done: usize, total: usize) -> DuplicateMergeProgress {
+    DuplicateMergeProgress {
+        phase: phase.to_string(),
+        label: label.to_string(),
+        current: done,
+        total,
+        percent: done as f32 * 100.0 / total.max(1) as f32,
+    }
+}

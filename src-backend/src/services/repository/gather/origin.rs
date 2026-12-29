@@ -2,9 +2,9 @@
 
 use super::*;
 
-pub(super) const SOURCE_URL: &str = "sourceUrl";
+pub(in super::super) const SOURCE_URL: &str = "sourceUrl";
 pub(in super::super) const PAGE_URL: &str = "originReferrer";
-const MORE_SOURCE_URLS: &str = "moreSourceUrls";
+pub(in super::super) const MORE_SOURCE_URLS: &str = "moreSourceUrls";
 const COLLECTED_BY: &str = "collectedBy";
 const COLLECTED_AT: &str = "collectedAt";
 pub(super) const EXTRACTED_FROM: &str = "extractedFrom";
@@ -65,7 +65,11 @@ pub(super) fn for_new(
 
 /// 并到库里已有的那件上：标签补上没有的，来历只填空着的；它已经记着别的网址时，新网址排在后面。
 /// 怎么收的、什么时候收的是它自己的事，不改。评分是 0 就是没评过，也算空着：入库时种的就是 0，用户清成 0 的分不出来。
-pub(super) fn for_existing(current: &Metadata, incoming: &Metadata, tags: &[String]) -> Metadata {
+pub(in super::super) fn for_existing(
+    current: &Metadata,
+    incoming: &Metadata,
+    tags: &[String],
+) -> Metadata {
     let mut patch = Metadata::new();
     for (key, value) in incoming.iter().filter(|(key, _)| *key != TAGS) {
         let known = current.get(key);

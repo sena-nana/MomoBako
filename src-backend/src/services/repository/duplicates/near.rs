@@ -8,7 +8,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::fingerprint::{Closeness, Fingerprint, COARSE};
+use super::fingerprint::{Fingerprint, COARSE};
+use super::Closeness;
 
 /// 一批这么多张一起扫。
 const BATCH: usize = 256;

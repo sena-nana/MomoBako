@@ -34,6 +34,11 @@ const KINDS: &[&RecordKind] = &[
     &collections::PLACEMENT,
     &collections::PLACEMENT_ORDER,
     &folder_info::FOLDER_INFO,
+    &duplicates::DISMISSED,
+    &duplicates::PLAYLIST_ITEM,
+    &duplicates::SHORTCUT,
+    &duplicates::PROGRESS,
+    &duplicates::COVER,
 ];
 
 /// 一件素材放进、拿出合集，或者在里面挪了位置的那几项。
@@ -189,6 +194,33 @@ pub(super) fn named(
     (kind_named(kind)?.named)(site, connection, id, value)
 }
 
+impl<'t> Touched<'t> {
+    pub(super) fn new(site: &'t Site<'t>) -> Self {
+        Self {
+            site,
+            rows: Vec::new(),
+            known: HashSet::new(),
+        }
+    }
+
+    /// 改完以后，变了的每一行算一项，都是做完的。
+    pub(super) fn into_items(self, tx: &Transaction<'_>) -> Result<Vec<Item>, String> {
+        let mut items = Vec::new();
+        for (kind, id, before) in self.rows {
+            let after = (kind.read)(self.site, tx, &id)?;
+            let Some((before, after)) = difference(before, after) else {
+                continue;
+            };
+            let place = |value| Some(Place::Record { value });
+            let target = format!("{}/{id}", kind.name);
+            let mut item = Item::new(What::Record, target, place(before), place(after));
+            item.state = ItemState::Done;
+            items.push(item);
+        }
+        Ok(items)
+    }
+}
+
 impl Operation<'_> {
     /// 在一个事务里改库里的几行，并记下每一行从什么样改成了什么样。
     ///
@@ -197,41 +229,7 @@ impl Operation<'_> {
         &mut self,
         change: impl FnOnce(&Transaction<'_>, &mut Touched<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(db_error)?;
-        let mut touched = Touched {
-            site: &self.site,
-            rows: Vec::new(),
-            known: HashSet::new(),
-        };
-        let result = change(&tx, &mut touched)?;
-        let mut items = Vec::new();
-        for (kind, id, before) in touched.rows {
-            let after = (kind.read)(&self.site, &tx, &id)?;
-            let Some((before, after)) = difference(before, after) else {
-                continue;
-            };
-            let place = |value| Some(Place::Record { value });
-            let target = format!("{}/{id}", kind.name);
-            let mut item = Item::new(What::Record, target, place(before), place(after));
-            item.operation_id = self.header.operation_id.clone();
-            item.position = (self.items.len() + items.len()) as i64;
-            item.state = ItemState::Done;
-            items.push(item);
-        }
-        if !items.is_empty() && !self.recorded {
-            self.header.summary = (self.describe)(counted(items.iter()));
-            insert_header(&tx, &self.header).map_err(db_error)?;
-        }
-        for item in &items {
-            insert_item(&tx, item).map_err(db_error)?;
-        }
-        tx.commit().map_err(db_error)?;
-        self.recorded |= !items.is_empty();
-        self.items.append(&mut items);
-        Ok(result)
+        self.change_and_register(None, Vec::new(), change)
     }
 }
 

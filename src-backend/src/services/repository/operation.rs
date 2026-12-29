@@ -5,6 +5,7 @@
 //! - `contents`：放进来的文件夹里当时有什么，后来变过的怎么只收一部分；
 //! - `place`：东西现在在哪、怎么搬、搬完怎么记进资源库；
 //! - `run`：照步骤做、退回、断掉以后接着做；
+//! - `step`：一份素材有的东西接给另一份、自己进回收站，算一步；
 //! - `metadata`：元数据的恢复；
 //! - `undo`：撤销、重做；
 //! - `summary`：「最近做过的事」怎么说；
@@ -48,6 +49,7 @@ mod place;
 mod records;
 mod recover;
 mod run;
+mod step;
 mod store;
 mod summary;
 mod undo;

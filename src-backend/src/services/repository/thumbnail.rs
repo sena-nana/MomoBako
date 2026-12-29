@@ -21,6 +21,24 @@ pub(crate) struct PreparedThumbnail {
     pub(super) downloaded: Option<Result<Vec<u8>, String>>,
 }
 
+/// 最近一次有人要缩略图是什么时候。
+static WANTED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// 有人要缩略图了，后台看图的先让一让。
+pub(super) fn note_thumbnail_wanted() {
+    *WANTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+}
+
+/// 这么久没有人要过缩略图了。
+pub(super) fn thumbnails_quiet_for(time: Duration) -> bool {
+    let wanted = WANTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    !wanted.is_some_and(|at| at.elapsed() < time)
+}
+
 /// 源文件的大小和修改时间。
 pub(super) type SourceMark = (u64, Option<std::time::SystemTime>);
 

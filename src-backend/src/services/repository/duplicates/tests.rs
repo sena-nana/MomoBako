@@ -7,8 +7,9 @@ use std::time::Instant;
 
 use image::{DynamicImage, Rgb, RgbImage};
 
-use super::fingerprint::{Closeness, Fingerprint};
+use super::fingerprint::Fingerprint;
 use super::near::group_similar;
+use super::Closeness;
 use pictures::{blend, thumbnail, Dice, Edit, Subject};
 
 fn print_of(image: &RgbImage) -> Fingerprint {

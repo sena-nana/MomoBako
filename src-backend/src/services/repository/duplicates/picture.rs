@@ -1,8 +1,11 @@
 //! 组里每件素材给画面的那几样。
 
+use super::analysis::CONTENT_KEY;
 use super::*;
 use crate::services::{image_codec, mutsuki_host};
 
+/// 收进资源库的时间。来源或导入时写明的优先于登记的时间。
+const ADDED_AT: &str = "addedToLibraryAt";
 /// 一次按编号读这么多件。
 const CHUNK: usize = 5_000;
 
@@ -20,6 +23,13 @@ pub(super) struct Described {
     pub(super) picture: DuplicatePicture,
     pub(super) created_at: String,
     pub(super) metadata: BTreeMap<String, serde_json::Value>,
+}
+
+impl Described {
+    pub(super) fn added_at(&self) -> &str {
+        let stated = self.metadata.get(ADDED_AT).and_then(|value| value.as_str());
+        stated.unwrap_or(&self.created_at)
+    }
 }
 
 /// 按编号读这些素材。回收站里的、没有了的不在结果里。
@@ -55,6 +65,7 @@ pub(super) fn describe(
                 filename: row.filename,
                 size_bytes: row.size_bytes,
                 extension: row.extension,
+                content_key: row.content_key,
             };
             described.insert(
                 row.asset_id,
@@ -76,13 +87,15 @@ struct Row {
     size_bytes: i64,
     extension: String,
     created_at: String,
+    content_key: String,
 }
 
 fn load_rows(connection: &Connection, asset_ids: &[String]) -> Result<Vec<Row>, rusqlite::Error> {
     let (among, ids) = among("asset_id", Some(asset_ids));
     connection
         .prepare(&format!(
-            "SELECT asset_id, path, filename, size_bytes, extension, created_at FROM assets
+            "SELECT asset_id, path, filename, size_bytes, extension, created_at, {CONTENT_KEY}
+             FROM assets
              WHERE status != 'deleted' {among}"
         ))?
         .query_map(rusqlite::params_from_iter(ids), |row| {
@@ -93,6 +106,7 @@ fn load_rows(connection: &Connection, asset_ids: &[String]) -> Result<Vec<Row>, 
                 size_bytes: row.get(3)?,
                 extension: row.get(4)?,
                 created_at: row.get(5)?,
+                content_key: row.get(6)?,
             })
         })?
         .collect()

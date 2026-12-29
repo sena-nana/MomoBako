@@ -27,6 +27,7 @@ impl RepositoryState {
         cover_from: CoverFrom,
         cancellation: &dyn CancellationCheck,
     ) -> PreparedThumbnail {
+        note_thumbnail_wanted();
         if let Some(url) = cover_to_download(request) {
             return PreparedThumbnail {
                 downloaded: Some(self.download_cover(request, url, cover_from, cancellation)),
@@ -224,6 +225,7 @@ impl RepositoryState {
         request: &ThumbnailRequest,
         prepared: PreparedThumbnail,
     ) -> Result<Option<ThumbnailResponse>, String> {
+        note_thumbnail_wanted();
         self.ensure_initialized()?;
         let repo = self.load_repository_record(&request.repo_id)?;
         let entry_path = normalize_entry_path(&request.path)?;

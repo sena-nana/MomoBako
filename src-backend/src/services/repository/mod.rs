@@ -27,6 +27,7 @@ mod asset_kind;
 mod asset_mutation;
 mod asset_store;
 mod atomic_io;
+mod background;
 mod browser;
 mod cache_usage;
 mod cancellation;
