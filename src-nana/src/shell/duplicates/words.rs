@@ -110,6 +110,9 @@ pub(super) fn near_title(list: Option<&SimilarPictures>) -> String {
     }
 }
 
+/// 引用还没读完，现在全部并好可能拆散别的。
+pub(super) const READING: &str = "还在看有没有别的文件用着它们，看完就能全部并好。";
+
 /// 去一样的那一页的词。
 pub(super) fn same_link(list: Option<&SameList>) -> String {
     match list.map_or(0, |list| list.files.groups.len()) {

@@ -3765,6 +3765,7 @@ dependencies = [
  "time",
  "tokio",
  "toml 0.8.2",
+ "unicode-normalization",
  "windows-sys 0.61.2",
  "zip",
 ]

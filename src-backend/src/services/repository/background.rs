@@ -32,6 +32,12 @@ fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// 这个库的这种活现在有没有线程在做。
+pub(super) fn is_running(database: &Path, job: &'static str) -> bool {
+    let key = (canonical(database), job);
+    workers().running.contains_key(&key)
+}
+
 /// 占着「正在补」的位置。线程正常结束、出错、崩溃都会让出来。
 pub(super) struct Working {
     pub(super) database: PathBuf,

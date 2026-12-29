@@ -132,6 +132,7 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 - `nearbyFiles: { references[]?, extensions[]? }`：这些格式会用到旁边别的文件（模型的贴图、排版稿链接的图）。查重时宿主据此说出谁用着一份，不让全部并好把它移走。写错了整份清单不收，插件页写着原因
   - 文字格式写进 `references[]`，宿主照着读出真的引用。JSON 用 `{ "extensions": ["gltf"], "jsonPointers": ["/images/*/uri"] }`，`*` 是每一个；一行一条的用 `{ "extensions": ["mtl"], "lineWords": ["map_Kd"] }`，取以这些词开头的行后面的文件名
   - 读不出引用的（二进制）写进 `extensions[]`，宿主只看放在一起的有谁，说「可能用着它」。能读的别写在这里，会把不相干的也挡住
+  - 一条本地引用没对上去处（作者电脑上的完整路径、文件挪过地方）时，附近同名的也说「可能用着它」
 - `source`：来源插件的操作、元数据镜像、认证、媒体和条目动作
 - `parser`、`metadataDefaults`、`provider.lookup`：读取文件里的元数据、同步时补默认元数据、手动查询元数据候选
 - `provider`（带 `action`）：联网候选源，见下面一节

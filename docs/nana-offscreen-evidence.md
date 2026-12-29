@@ -14,10 +14,10 @@ yarn test:nana:offscreen
 
 ## 场景和视口
 
-`src-nana/tests/offscreen_acceptance.rs` 出 233 个场景，每个场景出 4 个视口（1200×800、960×600，浅色、深色），共 932 组证据：
+`src-nana/tests/offscreen_acceptance.rs` 出 234 个场景，每个场景出 4 个视口（1200×800、960×600，浅色、深色），共 936 组证据：
 
 - 16 页：`ShellPage` 的每一种，经 `ShellViewModel::for_page` → `acceptance::seed` 铺数据。
-- 213 个补充场景：`acceptance_gap_models()`，定义在 `src-nana/src/shell/acceptance_*.rs` 各自的 `models()`。
+- 214 个补充场景：`acceptance_gap_models()`，定义在 `src-nana/src/shell/acceptance_*.rs` 各自的 `models()`。
 - 4 个压力场景，只在这个测试里：`long-content` 根目录读回一个超长文件名，`empty-list` 根目录读回空列表，`disabled-feedback` 在设置错误页上保存设置被拒（状态区写原因），`dense-list` 任务弹层里 12 个运行中任务。都经真实消息归约。
 
 有仓库的场景都从 `src-nana/src/shell/acceptance/base_scene.rs` 的共用底子起步：照产品启动依次归约资源库列表、同步、仓库摘要、首屏目录和侧栏的读取结果，数据和 Vue 夹具 `base()` 一致。场景要别的条目、目录树、播放集、播放器或仓库时改底子的字段。
@@ -50,7 +50,7 @@ yarn test:nana:offscreen
 | `src-nana/src/shell/acceptance/continue_scenes.rs` | `continue-list`、`continue-books-empty`、`continue-empty`、`continue-loading`、`continue-failed`、`continue-menu` |
 | `src-nana/src/shell/acceptance/client_scenes.rs` | `clients`、`clients-other`、`clients-copied`、`clients-unreadable`、`clients-empty` |
 | `src-nana/src/shell/acceptance/operation_scenes.rs` | `operations-list`、`operations-left`、`operations-empty`、`operations-loading`、`operations-failed` |
-| `src-nana/src/shell/acceptance/duplicate_scenes.rs` | `duplicates-same`、`duplicates-same-choices`、`duplicates-same-managed`、`duplicates-same-empty`、`duplicates-loading`、`duplicates-failed`、`duplicates-near`、`duplicates-near-unfinished`、`duplicates-near-crowd`、`duplicates-near-managed`、`duplicates-near-empty` |
+| `src-nana/src/shell/acceptance/duplicate_scenes.rs` | `duplicates-same`、`duplicates-same-choices`、`duplicates-same-reading`、`duplicates-same-managed`、`duplicates-same-empty`、`duplicates-loading`、`duplicates-failed`、`duplicates-near`、`duplicates-near-unfinished`、`duplicates-near-crowd`、`duplicates-near-managed`、`duplicates-near-empty` |
 | `src-nana/src/shell/acceptance/gather_scenes.rs` | `gather-drop`、`gather-done`、`gather-done-grid`、`gather-watch`、`gather-watch-trouble`、`gather-folder-tags` |
 | `src-nana/src/shell/acceptance/collection_scenes.rs` | `coll-page`、`coll-put`、`coll-many`、`coll-in`、`coll-sort`、`coll-new`、`coll-folder` |
 | `src-nana/src/shell/acceptance/tag_scenes.rs` | `tags-page`、`tags-plain`、`tags-empty`、`tags-merge`、`tags-delete`、`tags-stuck`、`tags-running`、`tags-rename`、`tags-rename-old`、`tags-merge-pick`、`tags-group-pick`、`tags-color-pick`、`tags-group-edit`、`tag-old-name`、`tag-old-name-many`、`source-edit`、`source-edit-set` |
@@ -80,7 +80,7 @@ NANA_SCENES=live-files,settings NANA_SIZES=1200x800,960x600 NANA_THEMES=light,da
   cargo test -p momobako-nana --test scene_shots -- --nocapture
 ```
 
-`src-nana/tests/scene_shots.rs` 只渲染 `NANA_SCENES` 点名的场景，可选的是 16 页和 213 个补充场景，共 229 个，不含压力场景。`NANA_SIZES` 默认 `1200x800`，`NANA_THEMES` 默认 `light`。没给 `NANA_SCENES` 时不出图；名字不认识时测试失败，并列出可选的场景。
+`src-nana/tests/scene_shots.rs` 只渲染 `NANA_SCENES` 点名的场景，可选的是 16 页和 214 个补充场景，共 230 个，不含压力场景。`NANA_SIZES` 默认 `1200x800`，`NANA_THEMES` 默认 `light`。没给 `NANA_SCENES` 时不出图；名字不认识时测试失败，并列出可选的场景。
 
 - 截图前先把视图量到尺寸后发回的程序消息（文件列表宽）归约、同步，最多四轮，截到的是稳定以后的画面；四轮后还有消息就打印一行提示。
 - 有激活的对话框时同样先走完进场动效。

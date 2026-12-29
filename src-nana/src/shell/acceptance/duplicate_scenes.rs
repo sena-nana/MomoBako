@@ -18,6 +18,13 @@ const MB: i64 = 1024 * 1024;
 pub(super) const SCENES: &[Scene] = &[
     ("duplicates-same", || same_page(board(35))),
     ("duplicates-same-choices", choices_scene),
+    ("duplicates-same-reading", || {
+        // 还没看完有没有别的文件用着它们，先不给「全部并好」。
+        same_page(SameFiles {
+            reading: true,
+            ..board(35)
+        })
+    }),
     ("duplicates-same-managed", || same_page(managed())),
     ("duplicates-same-empty", || same_page(SameFiles::default())),
     ("duplicates-loading", open),
@@ -331,6 +338,7 @@ pub(in crate::shell) fn board(more: usize) -> SameFiles {
         freeable: 0,
         similar_count: Some(64),
         similar_pending: 0,
+        reading: false,
         managed_by: None,
     }
 }
@@ -416,6 +424,7 @@ pub(in crate::shell) fn near_board() -> SimilarPictures {
         ],
         pending: 0,
         total: 1284,
+        reading: false,
         managed_by: None,
     }
 }

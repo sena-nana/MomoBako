@@ -100,6 +100,11 @@ impl EnsureQueue {
 }
 
 impl FilesState {
+    /// 离开了要它们的那一页，还没轮到的不排了。
+    pub(in crate::shell) fn forget_wanted_thumbnails(&mut self) {
+        self.ensure.wanted_rows.clear();
+    }
+
     /// 不在列表里、但画在屏幕上的文件（重复的、视频页的选集）排在最前面生成。
     pub(in crate::shell) fn want_thumbnails(&mut self, rows: Vec<FileRow>) {
         self.ensure.want(rows);

@@ -252,21 +252,31 @@ fn group_up(
         .collect()
 }
 
-/// 还要问用户的一组。每张和第一张都合在一起、或者定过「不是一回事」的不用再问。
+/// 还要问用户的一组：第一张，和跟它还没定过的。都合在一起、或者定过「不是一回事」了就没有。
 ///
-/// 一组太大时画面一次只画一部分，用户也只定了那一部分：定过的排到后面，下次先看没看过的。
+/// 画出来的几张会一起处理，所以定过的不列：和第一张定过的不要，剩下的几张自己之间定过的也不同时列，
+/// 等先列的处理完再轮到。
 fn to_ask(
     group: Members,
     combined: &BTreeMap<String, String>,
     dismissed: &Dismissed,
 ) -> Option<Members> {
-    let mut members = group.into_iter();
-    let head = members.next()?;
-    let together = combined.get(&head.0);
-    let settled = |(id, content): &(String, String)| {
-        (together.is_some() && combined.get(id) == together)
-            || dismissed.settles_pair((&head.0, &head.1), (id, content))
+    let settled = |(one, one_content): &(String, String), (two, two_content): &(String, String)| {
+        let together = combined.get(one);
+        (together.is_some() && combined.get(two) == together)
+            || dismissed.settles_pair((one, one_content), (two, two_content))
     };
-    let (done, open): (Members, Members) = members.partition(settled);
-    (!open.is_empty()).then(|| [vec![head], open, done].concat())
+    // 十万张里定过的没几张，别的不用两两比。
+    let (mut asked, mut touched) = (Members::new(), Members::new());
+    for member in group {
+        let touchy = combined.contains_key(&member.0) || dismissed.touches(&member.0);
+        if touchy {
+            if touched.iter().any(|known| settled(known, &member)) {
+                continue;
+            }
+            touched.push(member.clone());
+        }
+        asked.push(member);
+    }
+    (asked.len() > 1).then_some(asked)
 }

@@ -373,7 +373,7 @@ impl DuplicatesState {
         if read && !again {
             self.unread_failures = false;
         }
-        let counted = list.files.similar_pending == 0 && !self.counting;
+        let counted = list.files.similar_pending == 0 && !self.counting && !list.files.reading;
         if self.page == Page::Same && !counted {
             self.poll_after(took_ms);
         }
@@ -408,8 +408,9 @@ impl DuplicatesState {
             Some(false) => {}
         }
         self.find_compared();
-        let pending = self.near.list.as_ref().map(|list| list.pictures.pending);
-        if self.page == Page::Near && pending.unwrap_or_default() > 0 {
+        let list = self.near.list.as_ref().map(|list| &list.pictures);
+        let unfinished = list.is_some_and(|list| list.pending > 0 || list.reading);
+        if self.page == Page::Near && unfinished {
             self.poll_after(took_ms);
         }
     }
@@ -554,9 +555,15 @@ impl DuplicatesState {
                     .members
                     .iter()
                     .all(|member| seen.contains(&member.asset_id));
-                group
-                    .members
-                    .retain(|member| !gone.contains(&member.asset_id));
+                // 处理过的只剩一张跟没处理的接着比，再点下去带不到别的。
+                let mut kept = false;
+                group.members.retain(|member| {
+                    if gone.contains(&member.asset_id) {
+                        return false;
+                    }
+                    let handled = seen.contains(&member.asset_id);
+                    !handled || !std::mem::replace(&mut kept, true)
+                });
                 !whole && group.members.len() > 1
             });
             self.near.list = Some(Arc::new(NearList::new(pictures)));

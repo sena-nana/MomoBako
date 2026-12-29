@@ -3,7 +3,9 @@
 use super::super::test_support::*;
 use super::library_tests::Shelf;
 use super::*;
+use crate::services::repository::background;
 use serde_json::json;
+use std::time::Instant;
 
 /// 照解析模型的插件那样声明：glTF、OBJ 和 MTL 读得出引用，FBX 读不了。
 pub(super) fn install_model_reader(shelf: &Shelf) {
@@ -91,7 +93,12 @@ fn a_material_library_is_read_line_by_line() {
     install_model_reader(&shelf);
     assert_eq!(
         users(&shelf),
-        pairs(&[("甲/图/木.png", "甲.mtl"), ("甲/甲.mtl", "甲.obj")])
+        pairs(&[
+            // 写着的去处没有这个文件，旁边有同名的，可能挪过地方。
+            ("乙/木.png", "甲.mtl"),
+            ("甲/图/木.png", "甲.mtl"),
+            ("甲/甲.mtl", "甲.obj"),
+        ])
     );
 }
 
@@ -149,22 +156,54 @@ fn references_are_remembered_until_the_file_changes() {
     assert_eq!(users(&shelf), []);
 }
 
-/// 笔记按名字写的图，放在并列的附件文件夹里也认得出；最外层的说明写到的也算。
+/// 最外层的说明写到的认得出，没写到的那份不算。
 #[test]
-fn notes_and_the_outermost_page_are_followed() {
+fn the_outermost_page_is_followed() {
     let shelf = Shelf::new(
-        "references-notes",
+        "references-outermost",
         &[
-            ("笔记/一.md", "![[图.png]]"),
-            ("附件/图.png", "图"),
-            ("别处/深/图.png", "图"),
             ("README.md", "![](截图/封面.png)"),
             ("截图/封面.png", "封面"),
             ("别处/封面.png", "封面"),
         ],
     );
-    assert_eq!(
-        users(&shelf),
-        pairs(&[("截图/封面.png", "README.md"), ("附件/图.png", "一.md")])
-    );
+    assert_eq!(users(&shelf), pairs(&[("截图/封面.png", "README.md")]));
+}
+
+/// 等不及读完的先按读不出算，后台接着读，下次就全了；有操作要独占这个库时不读，也不耽误它。
+#[test]
+fn reading_is_bounded_and_can_be_stopped() {
+    let pages: Vec<_> = (0..40)
+        .map(|at| (format!("甲/{at}.html"), format!("<img src='{at}.png'>")))
+        .collect();
+    let files: Vec<_> = pages
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let shelf = Shelf::new("references-wait", &files);
+    let repo = shelf
+        .state
+        .load_repository_record(&shelf.repo_id)
+        .expect("资源库");
+    let connection = shelf.open();
+    let readers: Vec<_> = pages
+        .iter()
+        .map(|(path, _)| references::Reader {
+            asset_id: shelf.id(path),
+            path: path.clone(),
+            reading: references::Reading::Page,
+        })
+        .collect();
+    let read = |wait| references::read_all(&repo, &connection, &readers, wait).expect("读");
+    let paused = background::pause(&shelf.repo_root).expect("独占");
+    let began = Instant::now();
+    let stopped = read(Duration::from_secs(60));
+    assert!(began.elapsed() < Duration::from_secs(5), "不等");
+    assert!(!stopped.complete && stopped.found.iter().all(Option::is_none));
+    drop(paused);
+    // 一点不等：开了个头就交回来。
+    assert!(read(Duration::ZERO).found.len() == 40);
+    let whole = read(Duration::from_secs(60));
+    assert!(whole.complete && whole.found.iter().all(Option::is_some));
+    assert!(read(Duration::ZERO).complete, "读过的不用等");
 }

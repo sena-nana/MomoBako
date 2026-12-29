@@ -61,6 +61,7 @@ impl RepositoryState {
             let copies = same.groups.iter().flat_map(|group| &group.copies);
             let paths: Vec<_> = copies.map(|copy| copy.picture.path.as_str()).collect();
             let sets = Sets::load(self, &repo, &connection, &kinds, &paths).map_err(db_error)?;
+            same.reading = !sets.complete;
             for (group, files) in same.groups.iter_mut().zip(freed) {
                 sets.mark(group.copies.iter_mut().map(|copy| &mut copy.picture));
                 // 会拆散别的东西的由用户逐组定，不算在全部并好里。
