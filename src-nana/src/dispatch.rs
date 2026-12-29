@@ -37,6 +37,7 @@ pub(crate) mod progress;
 pub(crate) mod read_page;
 pub(crate) mod sidebar;
 pub(crate) mod sync;
+pub(crate) mod tags;
 pub(crate) mod take;
 pub(crate) mod task_guard;
 pub(crate) mod watch;
@@ -56,6 +57,7 @@ pub(crate) fn after_reduce(
     sync::effects(app, context);
     files::effects(app, context);
     operations::effects(app, context);
+    tags::effects(app, context);
     gather::effects(app, context);
     watch::effects(app, context);
     inspect::effects(app, context);

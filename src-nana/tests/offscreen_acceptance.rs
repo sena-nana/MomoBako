@@ -24,6 +24,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "offscreen_acceptance/tag_labels.rs"]
+mod tag_labels;
+
 const NANA_REVISION: &str = "478b9c4c9323a77dd204791392749284ae81c05b";
 const EVIDENCE_SCHEMA: &str = "momobako.nana.offscreen/v1";
 
@@ -900,7 +903,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
             "网易云接口请求超时，请检查网络后重试",
             "播放",
         ],
-        _ => page_labels(page),
+        _ => tag_labels::of(scene_id).unwrap_or_else(|| page_labels(page)),
     }
 }
 

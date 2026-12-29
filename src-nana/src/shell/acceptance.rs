@@ -87,6 +87,7 @@ mod lookup_scenes;
 mod model_scenes;
 mod operation_scenes;
 pub(super) mod studio_wall_scene;
+mod tag_scenes;
 mod take_scenes;
 #[cfg(test)]
 pub(super) use model_scenes::answer_models;
@@ -161,6 +162,7 @@ fn all() -> impl Iterator<Item = Scene> {
         client_scenes::SCENES,
         operation_scenes::SCENES,
         gather_scenes::SCENES,
+        tag_scenes::SCENES,
     ]
     .into_iter()
     .flatten()

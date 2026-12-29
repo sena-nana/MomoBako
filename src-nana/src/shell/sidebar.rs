@@ -120,7 +120,7 @@ mod smart_flow;
 pub use gap::{
     FOLDER_DELETE_TITLE, FolderDeleteMode, FolderMenu, FolderMutation, GapMessage, escape_layer,
 };
-pub use popover::{BackendOption, BackendRoute, backend_options};
+pub use popover::{BackendOption, BackendRoute, EAGLE_PLUGIN_ID, backend_options};
 pub use smart::{SmartFolderDraft, SmartFolderField};
 pub use smart_flow::{
     SmartFolderChange, SmartFolderOutcome, SmartFolderResult, SmartResultSummary,
@@ -689,6 +689,17 @@ impl SidebarState {
         if let Some(repo_id) = self.bound_repo_id.clone() {
             self.query_active(&repo_id);
         }
+    }
+
+    /// 智能文件夹的条件被改名、合并标签这类事连带改了：重读一遍。
+    pub(in crate::shell) fn reload_smart_folders(&mut self, repo_id: &str) {
+        if self.bound_missing || self.bound_repo_id.as_deref() != Some(repo_id) {
+            eprintln!("Nana 智能文件夹重读与当前仓库不一致：{repo_id}");
+            return;
+        }
+        self.effects.push(SidebarEffect::LoadSmartFolders {
+            repo_id: repo_id.to_string(),
+        });
     }
 
     /// 移走或删掉可见文件夹以后另读一次目录树。

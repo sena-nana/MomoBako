@@ -118,6 +118,7 @@ pub(crate) fn prepare_motion(
     crate::drag_out::apply_result(shell);
     run_timers(shell, step.timer_ms);
     let tracking = crate::shell::observe_live_pointer(shell, &window.document);
+    crate::shell::tags::drag::settle(shell, &window.document);
     shell.stage_browses();
     // 拖出结果这类归约以外写下的失败收进状态区，状态区变了要整体同步。
     if shell.observe_failures() {

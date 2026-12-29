@@ -98,6 +98,7 @@ mod playback_progress;
 pub(crate) mod read_page;
 pub(crate) mod repo_operation;
 mod scroll_anchor;
+pub(crate) mod tags;
 pub(crate) mod tree_sync;
 mod view_requests;
 pub(crate) mod watch;
@@ -110,6 +111,7 @@ pub(crate) use commands::{Command, KeyCombo, global_keys_wanted, note_global_key
 pub use conditions::editor::EditorMessage;
 pub(crate) use files::ProtocolFolderTree;
 pub(crate) use files::local_time::clock;
+pub(crate) use files::source_edit::SourceEditMessage;
 pub use files::{
     BatchChange, BatchMessage, BatchOutcome, ContentPage, DisplayMode, EnsuredThumbnail, FileRow,
     FilesEffect, FilesMessage, HardlinkPrompt, OrganizeEffect, OrganizeMessage, RenameMessage,
@@ -295,6 +297,8 @@ pub enum ShellMessage {
     Clients(clients::ClientsMessage),
     /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
     Operation(operations::OperationMessage),
+    /// 标签页和旧名字，见 `tags.rs`。
+    Tags(tags::TagsMessage),
     /// 把东西收进资源库，见 `gather.rs`。
     Gather(gather::GatherMessage),
     /// 文件夹自己会做的事，见 `watch.rs`。
@@ -424,6 +428,10 @@ pub struct ShellViewModel {
     pub clients: clients::ClientsState,
     /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
     pub operations: operations::OperationsState,
+    /// 标签页，见 `tags.rs`。
+    pub(crate) tags: tags::TagsState,
+    /// 改到一半的来源网址，按选中的哪几项记，换资源库也留着，见 `files/source_edit.rs`。
+    pub(in crate::shell) source_edits: files::source_edit::SourceEdits,
     /// 收进来的，见 `gather.rs`。
     pub gather: gather::GatherState,
     /// 正看着的文件夹自己会做的事，见 `watch.rs`。
@@ -519,6 +527,8 @@ impl Default for ShellViewModel {
             continues: continue_list::ContinueState::default(),
             clients: clients::ClientsState::default(),
             operations: operations::OperationsState::default(),
+            tags: tags::TagsState::default(),
+            source_edits: Default::default(),
             gather: gather::GatherState::default(),
             watch: watch::WatchState::default(),
             files: files::FilesState::default(),
@@ -671,6 +681,7 @@ impl ShellViewModel {
         page_track::settle(self);
         group_list::settle(self);
         watch::settle(self);
+        tags::settle(self);
         waveform::settle(self);
         motion::settle(self);
         image_view::settle(self);

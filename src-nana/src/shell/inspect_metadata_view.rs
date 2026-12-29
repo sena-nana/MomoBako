@@ -40,6 +40,8 @@ use super::files_view::style::{self, ButtonLook};
 use super::input::InputMessage;
 use super::inspect::InspectMessage;
 use super::operations::{OperationMessage, operation_message};
+use super::tags::old_name;
+use super::tags::old_name_view::OldNameView;
 use super::{ShellMessage, ShellViewModel};
 
 mod parts;
@@ -89,6 +91,8 @@ struct TagsView {
     can_create: bool,
     /// 「添加“…”」按钮上的字。
     add_label: String,
+    /// 打的是并过的旧名字，在问怎么办。
+    old_name: Option<OldNameView>,
 }
 
 /// 「更多信息」里的只读行。空字符串的行不占位。
@@ -172,7 +176,7 @@ impl MetadataView {
             custom: custom_fields(&shown, &drawn),
             comment: inspect.draft_comment().to_string(),
             link: inspect.draft_link().to_string(),
-            tag_draft: model.files.tag_draft.clone(),
+            tag_draft: old_name::asset_draft(model),
         }
     }
 }
@@ -676,7 +680,7 @@ struct TagGroupOption {
 fn tags_view(model: &ShellViewModel) -> TagsView {
     let inspect = &model.inspect;
     let tags = inspect.draft_tags().to_vec();
-    let trimmed = model.files.tag_draft.trim().to_string();
+    let trimmed = old_name::asset_draft(model).trim().to_string();
     let keyword = trimmed.to_lowercase();
     let menu_open = inspect.tag_menu_open();
     // 候选要扫整个资源库的标签，只在菜单开着时算；菜单收着时画面上没有它们。
@@ -721,6 +725,7 @@ fn tags_view(model: &ShellViewModel) -> TagsView {
         options,
         can_create,
         add_label,
+        old_name: OldNameView::asset(model),
         tags,
     }
 }

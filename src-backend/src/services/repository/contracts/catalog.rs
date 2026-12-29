@@ -108,7 +108,7 @@ pub enum LinkChange {
     Clear,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkChangePreviewRequest {
     pub repo_id: String,

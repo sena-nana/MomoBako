@@ -22,7 +22,7 @@
 
 use crate::backend::services::repository::{
     AssetGroup, AssetSummary, EagleLibraryImportSummary, ExpectedEntry, FileBrowserEntry,
-    FileBrowserSnapshot, FileTreeNode, OperationRequest, WorkFolder,
+    FileBrowserSnapshot, FileTreeNode, LinkChangePreviewRequest, OperationRequest, WorkFolder,
 };
 
 use super::repo_operation::OperationRequests;
@@ -51,6 +51,7 @@ pub(super) mod replaced;
 mod row_list;
 mod selection;
 mod sort;
+pub(super) mod source_edit;
 mod thumbnail;
 mod virtual_prefetch;
 mod whole_folder;
@@ -61,7 +62,7 @@ use browse::{BrowsePending, ImportFollowup};
 use operation::FilesOperation;
 
 pub use batch::{BatchChange, BatchMessage, BatchOutcome};
-pub(super) use batch::{NotePlace, undone, write_fields};
+pub(super) use batch::{NotePlace, undone, write_batch, write_fields};
 #[cfg(test)]
 pub(super) use content::tests as content_tests;
 pub use content::{ContentPage, RowContent, VirtualQuery};
@@ -387,6 +388,11 @@ pub struct EagleImportReport {
 /// 归约后交给宿主的服务请求。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FilesEffect {
+    /// 改来源以前看会改成什么样。
+    PreviewSource {
+        request: LinkChangePreviewRequest,
+        ask: u64,
+    },
     Browse {
         repo_id: String,
         path: String,
@@ -566,6 +572,8 @@ pub enum FilesMessage {
     PlayEntry(String),
     /// 多选时的批量编辑。
     Batch(BatchMessage),
+    /// 改选中几项的来源网址，见 `source_edit.rs`。
+    SourceEdit(source_edit::SourceEditMessage),
     /// 批量重命名，见 `shell/files/rename_batch.rs`。
     RenameBatch(RenameMessage),
     /// 按模板整理，见 `shell/files/organize.rs`。
@@ -821,8 +829,6 @@ pub struct FilesState {
     pub(super) menu_pending: Option<String>,
     /// 列表区内容的实际宽度，瀑布流按它定列数。还没有布局回报时为 `None`。
     pub(super) list_width: Option<f32>,
-    /// 元数据编辑里「新建标签」的输入草稿。
-    pub(super) tag_draft: String,
     /// 已经读回的素材详情的素材 id。空字符串表示还没有。详情卡只在和条目的素材 id 相同
     /// 时叠下面那份元数据，不改列表行。
     detail_asset_id: String,

@@ -23,6 +23,7 @@ use nana_ui::runtime::{
 use super::super::ShellViewModel;
 use super::super::archive_page::{self, VolumeSignals, take_section, volume_list};
 use super::super::completion;
+use super::super::files::source_edit;
 use super::super::files::{FileContext, FileRow, hardlink_label, local_time};
 use super::super::inspect_library::format_original_size;
 use super::super::inspect_metadata_view::{
@@ -36,6 +37,7 @@ use super::cards::PreviewLook;
 use super::group_detail::{self, GroupDetailView};
 use super::lookup::{LookupSignals, lookup_panel};
 use super::open_line::{OpenLineSignals, open_line};
+use super::source_edit::{SourceSignals, panel as source_panel};
 use super::style;
 use super::take_card::{TakeCardSignals, export_card};
 use crate::theme_map::tiers;
@@ -53,6 +55,8 @@ use hero::HeroTarget;
 enum DetailKind {
     /// 选中了不止一项。
     Multi,
+    /// 正在改选中几项的来源，数是哪一次编辑。
+    Source(u64),
     /// 折在一张卡片里的一组。
     Group(String),
     /// 单个条目。文件（不在回收站里）才接元数据编辑，回收站多一行删除时间。
@@ -137,6 +141,7 @@ pub(super) struct DetailSignals {
     blocks: Signal<Vec<PluginBlock>>,
     library_group: Signal<GroupDetailView>,
     batch: BatchSignals,
+    source: SourceSignals,
     lookup: LookupSignals,
     open_line: OpenLineSignals,
     export: TakeCardSignals,
@@ -161,6 +166,7 @@ impl DetailSignals {
             blocks: signal(projected.blocks),
             library_group: group_detail::view_signal(model),
             batch: BatchSignals::new(model),
+            source: SourceSignals::new(model),
             lookup: LookupSignals::new(model),
             open_line: OpenLineSignals::new(model),
             export: TakeCardSignals::new(model),
@@ -185,6 +191,7 @@ impl DetailSignals {
             self.library_group.try_set_if_changed(group);
         }
         self.batch.write(model);
+        self.source.write(model);
         self.lookup.write(model);
         self.open_line.write(model);
         self.export.write(model);
@@ -291,9 +298,15 @@ impl Projection {
                 .take(hero::STACKED)
                 .map(|row| PreviewLook::of(row))
                 .collect();
-            self.key = DetailKey {
-                kind: DetailKind::Multi,
-                scroll: format!("multi-{}", chosen.len()),
+            self.key = match source_edit::current(model) {
+                Some(edit) => DetailKey {
+                    kind: DetailKind::Source(edit.id),
+                    scroll: format!("source-{}", edit.id),
+                },
+                None => DetailKey {
+                    kind: DetailKind::Multi,
+                    scroll: format!("multi-{}", chosen.len()),
+                },
             };
             return;
         }
@@ -497,6 +510,7 @@ fn scroller(key: &DetailKey, signals: DetailSignals, metadata: MetadataSignals) 
     let body = match &key.kind {
         DetailKind::Idle => return ().into_any(),
         DetailKind::Multi => multi_card(signals, metadata),
+        DetailKind::Source(id) => source_panel(signals.source, *id),
         DetailKind::Pack { key } => entry_card(signals, key, Card::Pack, metadata),
         DetailKind::Group(key) => group::group_card(
             signals.summary,

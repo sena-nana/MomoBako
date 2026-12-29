@@ -13,7 +13,7 @@ use super::{
     SidebarMessage, WindowAction, admin, archive_page, clients, commands, completion, conditions,
     continue_list, design_page, files, files_view, font_page, gather, group_list, host_events,
     image_view, input, inspect, inspect_view, launch_page, library_views, lookup, model_page,
-    motion, operations, player, plugin_ui, read_page, search_collate, sidebar, status, take,
+    motion, operations, player, plugin_ui, read_page, search_collate, sidebar, status, tags, take,
     tree_sync, watch, waveform, workspace_refresh,
 };
 
@@ -81,6 +81,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         ShellMessage::Continue(message) => continue_list::reduce(model, message),
         ShellMessage::Clients(message) => clients::reduce(model, message),
         ShellMessage::Operation(message) => operations::reduce(model, message),
+        ShellMessage::Tags(message) => tags::reduce(model, message),
         ShellMessage::Gather(message) => gather::reduce(model, message),
         ShellMessage::Watch(message) => watch::reduce(model, message),
         ShellMessage::Completion(message) => completion::reduce(model, message),

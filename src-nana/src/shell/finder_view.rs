@@ -653,7 +653,23 @@ pub(super) fn dot(color: SwatchColor, size: f32, ring: Option<bool>) -> Stack {
         color,
         size,
         ring: ring == Some(true),
+        edge: true,
     };
+    painted(painter, side)
+}
+
+/// 只有一个色的小圆点，不描边：底色总在它旁边看得见的地方用。
+pub(super) fn plain_dot(color: SwatchColor, size: f32) -> Stack {
+    let painter = DotPainter {
+        color,
+        size,
+        ring: false,
+        edge: false,
+    };
+    painted(painter, size)
+}
+
+fn painted(painter: DotPainter, side: f32) -> Stack {
     let mut style = style::fixed(Stack::row(0.0), side, side).node_style();
     style.painter = Some(painter.into());
     Stack::row(0.0).style(style)
@@ -665,6 +681,8 @@ struct DotPainter {
     color: SwatchColor,
     size: f32,
     ring: bool,
+    /// 描一圈细边。
+    edge: bool,
 }
 
 impl Painter for DotPainter {
@@ -689,12 +707,14 @@ impl Painter for DotPainter {
         };
         cx.fill_path(&circle(self.size), fill);
         // 深色主题里的黑、浅色主题里的浅色都要看得出边。
-        let line = tiers::hairline_px();
-        cx.stroke_path(
-            &circle(self.size - line),
-            StrokeStyle::new(line),
-            SemanticColorRole::BorderStrong,
-        );
+        if self.edge {
+            let line = tiers::hairline_px();
+            cx.stroke_path(
+                &circle(self.size - line),
+                StrokeStyle::new(line),
+                SemanticColorRole::BorderStrong,
+            );
+        }
         if self.ring {
             cx.stroke_path(
                 &circle(width - RING_LINE),
@@ -709,7 +729,7 @@ impl Painter for DotPainter {
             SwatchColor::Rgb([red, green, blue]) => u32::from_be_bytes([1, red, green, blue]),
             SwatchColor::Accent => 0,
         };
-        u64::from(color) << 1 | u64::from(self.ring)
+        u64::from(color) << 2 | u64::from(self.edge) << 1 | u64::from(self.ring)
     }
 }
 

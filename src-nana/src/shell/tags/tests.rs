@@ -1,0 +1,527 @@
+//! 标签页：打的字不丢也不写错对象、拖动、合并的卡片、正在跑和停下的分清楚、撤销以后重读该重读的。
+
+use nana_ui::runtime::PointerDragPhase;
+
+use super::super::acceptance_scene;
+use super::super::files::{BatchChange, BatchMessage, FilesEffect, FilesMessage};
+use super::super::sidebar::SidebarEffect;
+use super::super::view_harness::ShellHarness;
+use super::change::{ChangeMessage, Standing, change_message, standing};
+use super::old_name::{OldNameMessage, answer_new, asset_draft, old_name_message, selection_draft};
+use super::*;
+use crate::backend::services::mutsuki_runner::PROTOCOL_TAG_CHANGE;
+use crate::backend::services::repository::{TagChangeFailure, TaskProgressSnapshot};
+
+const OTHER: &str = "另一个资源库";
+
+fn plain() -> ShellViewModel {
+    let mut model = acceptance_scene("tags-plain");
+    model.tags.take_effects();
+    model
+}
+
+fn send(model: &mut ShellViewModel, message: TagsMessage) {
+    model.reduce(tags_message(message));
+}
+
+fn change(model: &mut ShellViewModel, message: ChangeMessage) {
+    model.reduce(change_message(message));
+}
+
+fn ask(model: &mut ShellViewModel, from: &str, into: Option<&str>) {
+    let (from, into) = (from.to_string(), into.map(str::to_string));
+    change(model, ChangeMessage::Ask { from, into });
+}
+
+fn typed(model: &mut ShellViewModel, field: TagField, of: &str, text: &str) {
+    send(model, TagsMessage::Edit(field, of.into()));
+    send(model, TagsMessage::SetDraft(field, of.into(), text.into()));
+}
+
+/// 换到资源库 `repo_id`：上一个的内容收掉。
+fn switch(model: &mut ShellViewModel, repo_id: &str) {
+    model.workspace.active_repo_id = Some(repo_id.into());
+    model.tags.clear();
+}
+
+fn repo(model: &ShellViewModel) -> String {
+    model.workspace.active_repo_id.clone().expect("开着资源库")
+}
+
+fn runs(model: &mut ShellViewModel) -> Vec<TagChangeRequest> {
+    let effects = model.tags.take_effects().into_iter();
+    let runs = effects.filter_map(|effect| match effect {
+        TagsEffect::Run(request) => Some(request),
+        _ => None,
+    });
+    runs.collect()
+}
+
+fn names(request: &TagChangeRequest) -> (&str, Option<&str>) {
+    (request.from[0].as_str(), request.into.as_deref())
+}
+
+/// 列表读回来，里面有一次没做完的。
+fn unfinished(model: &mut ShellViewModel, failures: Vec<TagChangeFailure>) -> UnfinishedTagChange {
+    let change = UnfinishedTagChange {
+        change_id: "change-1".into(),
+        operation_id: "op-1".into(),
+        from: vec!["角色".into()],
+        into: Some("人物".into()),
+        failures,
+    };
+    let mut list = model.tags.list.clone().unwrap_or_default();
+    list.unfinished = vec![change.clone()];
+    let generation = model.tags.generation();
+    let result = Ok(list);
+    send(model, TagsMessage::Loaded { generation, result });
+    change
+}
+
+fn done(request: &TagChangeRequest, change_id: Option<&str>) -> Changed {
+    Ok(TagChangeResponse {
+        repo_id: request.repo_id.clone(),
+        operation_id: Some("op-1".into()),
+        change_id: change_id.map(str::to_string),
+        changed: 5,
+        failures: Vec::new(),
+    })
+}
+
+fn task(id: &str) -> TaskProgressSnapshot {
+    TaskProgressSnapshot {
+        task_id: id.into(),
+        protocol_id: PROTOCOL_TAG_CHANGE.into(),
+        status: "running".into(),
+        phase: None,
+        label: None,
+        current: Some(26),
+        total: Some(29),
+        percent: None,
+        error: None,
+        updated_at: "2026-10-08T08:00:00Z".into(),
+    }
+}
+
+fn says(harness: &ShellHarness, text: &str) -> bool {
+    let mut nodes = harness.nodes().into_iter();
+    nodes.any(|node| node.label.is_some_and(|label| label.contains(text)))
+}
+
+#[test]
+fn renaming_onto_an_existing_tag_asks_to_merge_and_can_be_turned_around() {
+    let mut model = plain();
+    send(&mut model, TagsMessage::Select("角色".into()));
+    typed(&mut model, TagField::Name, "角色", " 人物 ");
+    send(
+        &mut model,
+        TagsMessage::Commit(TagField::Name, "角色".into()),
+    );
+    let card = model.tags.change.card().expect("先问");
+    assert_eq!(
+        (card.from.as_str(), card.into.as_deref()),
+        ("角色", Some("人物"))
+    );
+    assert!(runs(&mut model).is_empty(), "用户点了才动手");
+
+    change(&mut model, ChangeMessage::Swap);
+    let card = model.tags.change.card().expect("反过来接着问");
+    assert_eq!(
+        (card.from.as_str(), card.into.as_deref()),
+        ("人物", Some("角色"))
+    );
+    assert!(card.preview.is_none(), "反过来要重新算");
+    change(&mut model, ChangeMessage::Confirm);
+    let runs = runs(&mut model);
+    assert_eq!(
+        runs.iter().map(names).collect::<Vec<_>>(),
+        [("人物", Some("角色"))]
+    );
+}
+
+/// 先前那次「会改掉什么」晚到，不能写进后来的卡片。
+#[test]
+fn a_late_preview_does_not_land_on_another_card() {
+    let mut model = plain();
+    ask(&mut model, "角色", Some("人物"));
+    let late = model.tags.change.ask_id();
+    ask(&mut model, "常用", None);
+    let result = Err("晚到的".to_string());
+    change(&mut model, ChangeMessage::Previewed { ask: late, result });
+    assert!(model.tags.change.card().expect("第二张").preview.is_none());
+}
+
+#[test]
+fn renaming_to_an_old_name_asks_which_one() {
+    let mut model = acceptance_scene("tags-rename-old");
+    assert!(model.tags.old_name.waiting().is_some());
+    let mut keep = model.clone();
+    model.reduce(old_name_message(OldNameMessage::UseCurrent));
+    let card = model
+        .tags
+        .change
+        .card()
+        .expect("现在的名字已经有了，先看过再并");
+    assert_eq!(
+        (card.from.as_str(), card.into.as_deref()),
+        ("人物", Some("海边"))
+    );
+
+    keep.reduce(old_name_message(OldNameMessage::KeepTyped));
+    let asked = keep.tags.old_name.ask_id();
+    let effects = keep.tags.take_effects();
+    assert!(
+        matches!(&effects[..], [TagsEffect::KeepTyped { name, .. }] if name == "海滩"),
+        "先断开旧名字：{effects:?}"
+    );
+    let result = Ok(());
+    keep.reduce(old_name_message(OldNameMessage::Kept {
+        ask: asked,
+        result,
+    }));
+    let runs = runs(&mut keep);
+    assert_eq!(
+        runs.iter().map(names).collect::<Vec<_>>(),
+        [("人物", Some("海滩"))]
+    );
+}
+
+/// 点了别处、选了别的标签、换了资源库，打到一半的都还在，而且只属于它自己那个标签。
+#[test]
+fn half_typed_names_stay_with_their_own_tag() {
+    let mut model = plain();
+    let home = repo(&model);
+    send(&mut model, TagsMessage::Select("角色".into()));
+    typed(&mut model, TagField::Name, "角色", "登场人");
+    send(
+        &mut model,
+        TagsMessage::CloseEdit(TagField::Name, "角色".into()),
+    );
+    send(&mut model, TagsMessage::Select("常用".into()));
+    assert_eq!(draft(&model, TagField::Name, "常用"), "常用");
+    switch(&mut model, OTHER);
+    assert_eq!(
+        draft(&model, TagField::Name, "角色"),
+        "角色",
+        "别的资源库里没打过"
+    );
+    switch(&mut model, &home);
+    assert_eq!(draft(&model, TagField::Name, "角色"), "登场人");
+}
+
+/// 后一处先打开、前一处才报收起：只收自己。
+#[test]
+fn closing_one_popover_does_not_close_the_next() {
+    let mut model = plain();
+    send(
+        &mut model,
+        TagsMessage::Edit(TagField::Group, "角色".into()),
+    );
+    send(
+        &mut model,
+        TagsMessage::CloseEdit(TagField::Name, "角色".into()),
+    );
+    let editing = model.tags.editing().expect("还开着");
+    assert_eq!(editing.field, TagField::Group);
+}
+
+#[test]
+fn a_change_in_progress_is_not_shown_as_stopped() {
+    let mut model = plain();
+    ask(&mut model, "角色", Some("人物"));
+    change(&mut model, ChangeMessage::Confirm);
+    let request = runs(&mut model).remove(0);
+    model.reduce(ShellMessage::TaskProgressLoaded(vec![task("t1")]));
+    let listed = unfinished(&mut model, Vec::new());
+    assert_eq!(standing(&model, &listed), Standing::Running);
+    assert!(change::stuck(&model).is_none());
+    let progress = change::progress(&model).expect("正在改");
+    assert!(progress.ends_with("写了 26 / 29"), "{progress}");
+    ask(&mut model, "常用", Some("人物"));
+    assert!(model.tags.change.card().is_none(), "一次只改一件");
+
+    // 离开这一页再回来，仍接得上。
+    model.reduce(ShellMessage::SetWorkspacePanel(WorkspacePanel::Files));
+    model.reduce(ShellMessage::SetWorkspacePanel(WorkspacePanel::Tags));
+    assert!(change::busy(&model));
+
+    let result = done(&request, Some("change-1"));
+    change(&mut model, ChangeMessage::Finished { request, result });
+    assert_eq!(
+        standing(&model, &listed),
+        Standing::Stopped,
+        "自己刚做完的还挂在任务列表上，不算别人在跑"
+    );
+    change(&mut model, ChangeMessage::Retry("change-1".into()));
+    let runs = runs(&mut model);
+    assert_eq!(runs[0].change_id.as_deref(), Some("change-1"));
+}
+
+/// 插件在改时不给「再写一次」；它改完了重读。
+#[test]
+fn a_change_run_by_another_program_is_running_until_it_ends() {
+    let mut model = plain();
+    model.reduce(ShellMessage::TaskProgressLoaded(vec![task("plugin")]));
+    let listed = unfinished(&mut model, Vec::new());
+    assert_eq!(standing(&model, &listed), Standing::Running);
+    model.tags.take_effects();
+    model.reduce(ShellMessage::TaskProgressLoaded(Vec::new()));
+    let effects = model.tags.take_effects();
+    let read = |effect: &TagsEffect| matches!(effect, TagsEffect::List { .. });
+    assert!(effects.iter().any(read), "改完了要重读：{effects:?}");
+    assert_eq!(standing(&model, &listed), Standing::Stopped);
+}
+
+/// 跑着时换了资源库：结果不写进别的资源库，回去还知道它在跑。
+#[test]
+fn a_change_outlives_switching_libraries() {
+    let mut model = plain();
+    let home = repo(&model);
+    ask(&mut model, "角色", Some("人物"));
+    change(&mut model, ChangeMessage::Confirm);
+    let request = runs(&mut model).remove(0);
+    switch(&mut model, OTHER);
+    assert!(!change::busy(&model), "那边在改，不挡这边");
+    switch(&mut model, &home);
+    assert!(change::busy(&model));
+    switch(&mut model, OTHER);
+    let result = done(&request, None);
+    change(&mut model, ChangeMessage::Finished { request, result });
+    assert!(model.tags.done().is_none(), "不是这个资源库的事");
+    switch(&mut model, &home);
+    assert!(!change::busy(&model));
+}
+
+/// 单件详情里打好了、还没问回来就点了别的素材：写给打字时的那个。
+#[test]
+fn a_tag_typed_on_one_asset_is_written_to_that_asset() {
+    let mut model = acceptance_scene("files-selected-metadata");
+    let asset_id = model.inspect.current_asset_id().expect("选着").to_string();
+    model.reduce(ShellMessage::Files(FilesMessage::SetTagDraft(
+        "海边".into(),
+    )));
+    model.reduce(ShellMessage::Files(FilesMessage::SubmitTagDraft(
+        "海边".into(),
+    )));
+    model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(
+        "notes/page.pdf".into(),
+    )));
+    assert_ne!(model.inspect.current_asset_id(), Some(asset_id.as_str()));
+    model.files.take_effects();
+    answer_new(&mut model);
+    let effects = model.files.take_effects();
+    let batch = effects.iter().find_map(|effect| match effect {
+        FilesEffect::BatchMetadata {
+            asset_ids, change, ..
+        } => Some((asset_ids, change)),
+        _ => None,
+    });
+    let batch = batch.unwrap_or_else(|| panic!("要写给原来那个：{effects:?}"));
+    assert_eq!(*batch.0, [asset_id]);
+    assert!(matches!(batch.1, BatchChange::AddTag(tag) if tag == "海边"));
+}
+
+/// 打好以后换了选择：不写给新选的，字留着。
+#[test]
+fn a_tag_typed_for_a_selection_is_not_written_to_another() {
+    let mut model = acceptance_scene("source-edit");
+    let batch = |message| ShellMessage::Files(FilesMessage::Batch(message));
+    model.reduce(batch(BatchMessage::SetTagDraft("海边".into())));
+    model.reduce(batch(BatchMessage::SubmitTagDraft("海边".into())));
+    model.reduce(ShellMessage::Files(FilesMessage::ClearSelection));
+    model.files.take_effects();
+    answer_new(&mut model);
+    let effects = model.files.take_effects();
+    let wrote = |effect: &FilesEffect| matches!(effect, FilesEffect::BatchMetadata { .. });
+    assert!(!effects.iter().any(wrote), "{effects:?}");
+    assert_eq!(selection_draft(&model), "海边");
+}
+
+/// 问旧名字时又改了字：先前那次的答复不算数。
+#[test]
+fn typing_on_drops_the_pending_question() {
+    let mut model = acceptance_scene("files-selected-metadata");
+    model.reduce(ShellMessage::Files(FilesMessage::SetTagDraft(
+        "角色".into(),
+    )));
+    model.reduce(ShellMessage::Files(FilesMessage::SubmitTagDraft(
+        "角色".into(),
+    )));
+    let ask = model.tags.old_name.ask_id();
+    model.reduce(ShellMessage::Files(FilesMessage::SetTagDraft(
+        "角色设定".into(),
+    )));
+    let result = Ok(ResolvedTag {
+        name: "人物".into(),
+        merged_into: Some("人物".into()),
+    });
+    model.reduce(old_name_message(OldNameMessage::Resolved { ask, result }));
+    assert!(model.tags.old_name.waiting().is_none());
+    assert_eq!(asset_draft(&model), "角色设定");
+}
+
+/// 撤销会连带退回条件、文件夹和动作，动了哪些就重读哪些。
+#[test]
+fn undoing_rereads_what_the_records_say() {
+    let mut model = plain();
+    let repo_id = repo(&model);
+    model.sidebar.take_effects();
+    reread_records(&mut model, &repo_id, Some(&["smartFolder".into()]));
+    let smart = model.sidebar.take_effects();
+    let read = |effect: &SidebarEffect| matches!(effect, SidebarEffect::LoadSmartFolders { .. });
+    assert!(smart.iter().any(read), "{smart:?}");
+    assert!(model.tags.take_effects().is_empty(), "标签没动，不重读");
+    reread_records(&mut model, &repo_id, Some(&["tagGroupMember".into()]));
+    let effects = model.tags.take_effects();
+    assert!(
+        matches!(&effects[..], [TagsEffect::List { .. }, ..]),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn undoing_from_the_sentence_names_the_change() {
+    let mut model = acceptance_scene("tags-page");
+    model.files.take_effects();
+    change(&mut model, ChangeMessage::UndoDone);
+    let operation_id = super::super::operations::tests::answer(&mut model, &[], &[]);
+    assert_eq!(operation_id, "op-merge");
+    assert!(model.tags.done().is_none(), "撤完了那句话收掉");
+}
+
+/// 「去看」：别的条件都去掉，只照这个标签筛。
+#[test]
+fn looking_at_a_tag_filters_by_it() {
+    let mut model = plain();
+    send(&mut model, TagsMessage::Look("人物".into()));
+    let items = &model.inspect.criteria.items;
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_ne!(
+        model.workspace.panel,
+        WorkspacePanel::Tags,
+        "离开标签页去看结果"
+    );
+}
+
+/// 从标签片拖到另一处，返回拖着时的样子和松手以后。
+fn drag(harness: &mut ShellHarness, from: &str, to: &str) {
+    let from = harness.keyed(from).expect("有标签片");
+    let to = harness.keyed(to).expect("有放的地方");
+    let (from, to) = (harness.center(from), harness.center(to));
+    let messages = harness.drag_messages(from, to);
+    // 每个采样后面跟一帧，和产品里一样。
+    for message in messages {
+        harness.apply(message);
+        harness.frame();
+    }
+}
+
+#[test]
+fn dragging_a_tag_moves_it_or_asks_to_merge() {
+    let mut harness = ShellHarness::mount_at(plain(), 1440.0, 900.0);
+    let chip = |name: &str| {
+        format!(
+            "tags-tag-{}",
+            super::super::files_view::style::key_part(name)
+        )
+    };
+    let group = |id: &str| {
+        let part = super::super::files_view::style::key_part(id);
+        format!("tags-group-spot-{part}")
+    };
+    drag(&mut harness, &chip("角色"), &group("group-题材"));
+    let effects = harness.model.tags.take_effects();
+    let moved = effects.iter().any(|effect| {
+        matches!(effect, TagsEffect::Edit { edit: TagEdit::Save(request), .. }
+            if request.name == "角色" && request.group_id.as_deref() == Some("group-题材"))
+    });
+    assert!(moved, "拖到组名上换组：{effects:?}");
+
+    drag(&mut harness, &chip("角色"), &chip("人物"));
+    let card = harness.model.tags.change.card().expect("拖到标签上先问");
+    assert_eq!(
+        (card.from.as_str(), card.into.as_deref()),
+        ("角色", Some("人物"))
+    );
+    assert!(says(&harness, "把「角色」并进「人物」？"));
+    assert!(harness.model.tags.selected().is_none(), "拖动不算点它");
+}
+
+/// 拖动取消时什么也不改。
+#[test]
+fn a_cancelled_drag_changes_nothing() {
+    let mut harness = ShellHarness::mount_at(plain(), 1440.0, 900.0);
+    let key = super::super::files_view::style::key_part("人物");
+    let target = harness.keyed(&format!("tags-tag-{key}")).expect("有标签片");
+    let (x, y) = harness.center(target);
+    for phase in [PointerDragPhase::Moved, PointerDragPhase::Cancelled] {
+        let tag = "角色".to_string();
+        let travel = 80.0;
+        harness.apply(tags_message(TagsMessage::Drag(drag::DragSample {
+            tag,
+            phase,
+            x,
+            y,
+            travel,
+        })));
+        harness.frame();
+    }
+    assert!(harness.model.tags.change.card().is_none());
+    assert!(harness.model.tags.drag.dragged().is_none());
+}
+
+/// 选着「人物」改名：点开就能打字，点别处收起再点开字还在，回车才改。
+#[test]
+fn the_name_is_edited_in_place_and_survives_closing() {
+    let mut harness = ShellHarness::mount_at(acceptance_scene("tags-page"), 1440.0, 900.0);
+    harness.click_label("改名");
+    harness.frame();
+    let input = harness.keyed("tags-typing").expect("打开了输入框");
+    assert_eq!(harness.focused(), Some(input), "打开就能打字");
+    harness.type_text("登场人");
+    let messages = harness.take_messages();
+    harness.settle(messages);
+    assert!(harness.press_escape());
+    harness.frame();
+    assert!(harness.model.tags.editing().is_none());
+    harness.click_label("改名");
+    harness.frame();
+    let input = harness.keyed("tags-typing").expect("又打开了");
+    let kept = harness.value(input);
+    assert!(kept.contains("登场人"), "{kept}");
+    harness.model.tags.take_effects();
+    harness.press_key("Enter");
+    let effects = harness.model.tags.take_effects();
+    assert!(
+        matches!(&effects[..], [TagsEffect::Resolve { name, .. }] if *name == kept),
+        "先问是不是旧名字：{effects:?}"
+    );
+}
+
+/// 每一种样子在原地换出来，和重新装配的一样。
+#[test]
+fn every_state_syncs_like_a_fresh_mount() {
+    for name in [
+        "tags-page",
+        "tags-merge",
+        "tags-stuck",
+        "tags-running",
+        "tags-rename-old",
+    ] {
+        let mut harness = ShellHarness::mount_at(plain(), 1440.0, 900.0);
+        harness.model = acceptance_scene(name);
+        harness.sync();
+        harness.frame();
+        harness.assert_same_as_fresh_mount();
+    }
+}
+
+#[test]
+fn a_stopped_change_offers_both_ways_out() {
+    let mut harness = ShellHarness::mount_at(acceptance_scene("tags-stuck"), 1440.0, 900.0);
+    assert!(says(&harness, "3 项没写回 Eagle"));
+    assert!(says(&harness, "只读，改不了"));
+    harness.click_label("整个撤掉");
+    let mut undone = harness.model.files.take_effects().into_iter();
+    assert!(undone.any(|effect| matches!(effect, FilesEffect::ApplyOperation { .. })));
+}

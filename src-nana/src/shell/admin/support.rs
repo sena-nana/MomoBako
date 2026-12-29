@@ -216,7 +216,7 @@ pub fn task_protocol_label(protocol_id: &str) -> Option<&'static str> {
         PROTOCOL_ORGANIZE_RUN, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_PLAYLIST_DOWNLOAD,
         PROTOCOL_REPOSITORY_ACTION_RUN, PROTOCOL_REPOSITORY_ATTACH, PROTOCOL_REPOSITORY_CREATE,
         PROTOCOL_REPOSITORY_IMPORT, PROTOCOL_REPOSITORY_RELOCATE, PROTOCOL_REPOSITORY_SYNC,
-        PROTOCOL_THUMBNAIL_REQUEST,
+        PROTOCOL_TAG_CHANGE, PROTOCOL_THUMBNAIL_REQUEST,
     };
     let label = match protocol_id {
         PROTOCOL_REPOSITORY_CREATE => "创建资源库",
@@ -236,6 +236,7 @@ pub fn task_protocol_label(protocol_id: &str) -> Option<&'static str> {
         PROTOCOL_PLAYBACK_PREPARE => "准备播放",
         PROTOCOL_PLAYLIST_DOWNLOAD => "下载歌单",
         PROTOCOL_METADATA_LOOKUP => "联网查信息",
+        PROTOCOL_TAG_CHANGE => "改标签",
         _ => return None,
     };
     Some(label)

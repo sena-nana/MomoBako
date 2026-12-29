@@ -7,15 +7,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
-use crate::backend::services::repository::{OperationAction, OperationOutcome, PluginManifest};
+use crate::backend::services::repository::{
+    LinkChange, OperationAction, OperationOutcome, PluginManifest,
+};
 
 use super::super::ShellViewModel;
 use super::super::inspect::refresh_asset::selected_asset_id;
 use super::super::inspect::support::{map_rating, map_tags};
 use super::super::operations;
+use super::super::tags::old_name;
 use super::super::workspace::WorkspaceEffect;
-use super::manual_group;
 use super::{FileContext, FileRow, FilesEffect, FilesState};
+use super::{manual_group, source_edit};
 
 /// 整组只改成了一部分时，接在说明后面。
 const SPLIT_GROUP: &str = "。没有一起改的文件会分在另一组";
@@ -33,6 +36,8 @@ pub enum BatchChange {
     AdoptCandidates,
     /// 逐个素材写的字段，键是素材编号：候选写进整组。
     Fields(BTreeMap<String, BTreeMap<String, Value>>),
+    /// 来源网址怎么改，见 `source_edit.rs`。
+    Link(LinkChange),
     /// 手动组：没有编号时把选中的合成一组（没有名字就是离开），有编号时给那一整组改名或拆开。
     Group {
         id: Option<String>,
@@ -51,6 +56,8 @@ pub struct BatchOutcome {
 #[derive(Clone, Debug)]
 pub enum BatchMessage {
     SetTagDraft(String),
+    /// 打好的标签名：先看是不是旧名字，再加给选中的。
+    SubmitTagDraft(String),
     Apply(BatchChange),
     /// 把选中的合成一组、拆开或拿出来，按现在选中的算。
     ToggleGroup,
@@ -105,7 +112,6 @@ pub(in crate::shell) enum NotePlace {
 /// 批量编辑的界面状态。
 #[derive(Clone, Debug, Default)]
 pub struct BatchEdit {
-    pub(in crate::shell) tag_draft: String,
     pub(in crate::shell) group_draft: manual_group::TitleDraft,
     /// 等上一次写完再写的整组改名或拆开。
     pub(super) group_waiting: Option<BatchChange>,
@@ -246,9 +252,6 @@ impl FilesState {
             eprintln!("Nana 现在不能批量编辑");
             return;
         };
-        if matches!(change, BatchChange::AddTag(_)) {
-            self.batch.tag_draft.clear();
-        }
         self.batch.busy = true;
         self.batch.single = single;
         self.batch.place = NotePlace::Completion;
@@ -271,7 +274,6 @@ impl FilesState {
     /// 批量重命名的结果也写在这里，按 `operation_id` 撤销，取代之前那次。
     pub(super) fn note_rename(&mut self, note: String, operation_id: Option<String>) {
         self.batch = BatchEdit {
-            tag_draft: std::mem::take(&mut self.batch.tag_draft),
             group_draft: self.batch.group_draft.take(),
             note,
             undo: operation_id.map(|operation_id| BatchUndo {
@@ -423,7 +425,7 @@ impl BatchChange {
                 title: Some(title),
             } => manual_group::retitle(row, title),
             // 写进去什么由后端定，随后静默重读目录。
-            Self::ReadCandidates | Self::AdoptCandidates | Self::Group { .. } => {}
+            Self::ReadCandidates | Self::AdoptCandidates | Self::Link(_) | Self::Group { .. } => {}
         }
     }
 }
@@ -536,7 +538,6 @@ fn write_next_rating(model: &mut ShellViewModel, ctx: &FileContext) {
         let batch = &mut model.files.batch;
         let mut held = std::mem::take(batch);
         batch.ratings = std::mem::take(&mut held.ratings);
-        batch.tag_draft.clone_from(&held.tag_draft);
         batch.group_draft = held.group_draft.take();
         batch.group_waiting = held.group_waiting.take();
         batch.held = Some(Box::new(held));
@@ -561,7 +562,6 @@ fn restore_held(model: &mut ShellViewModel, written: &[String]) {
     let batch = &mut model.files.batch;
     if let Some(mut held) = batch.held.take() {
         held.ratings = std::mem::take(&mut batch.ratings);
-        held.tag_draft = std::mem::take(&mut batch.tag_draft);
         held.group_draft = batch.group_draft.take();
         held.group_waiting = batch.group_waiting.take();
         *batch = *held;
@@ -618,13 +618,33 @@ pub(in crate::shell) fn undone(
     write_next_rating(model, &ctx);
 }
 
+/// 别的领域定好了改什么（[`old_name`] 的标签名）：和面板上点的一样写。`single` 有时只写那一个素材。
+pub(in crate::shell) fn write_batch(
+    model: &mut ShellViewModel,
+    ctx: &FileContext,
+    change: BatchChange,
+    single: Option<String>,
+) {
+    model.files.apply_batch(ctx, change, single);
+}
+
 /// 批量编辑的消息。结果回来以后重读摘要（标签计数和筛选候选跟着变），检视里正是改过的素材时重读它的详情，
 /// 免得编辑器拿着旧版本号去保存。
 pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
     let ctx = FileContext::from_model(model);
     match message {
-        BatchMessage::SetTagDraft(value) => model.files.batch.tag_draft = value,
-        BatchMessage::Apply(change) => model.files.apply_batch(&ctx, change, None),
+        BatchMessage::SetTagDraft(value) => old_name::set_selection_draft(model, value),
+        BatchMessage::SubmitTagDraft(value) => {
+            let selected = model.files.selected_paths().to_vec();
+            old_name::ask(model, old_name::Place::Selection(selected), value);
+        }
+        BatchMessage::Apply(change) => {
+            // 点了候选，找它用的那几个字就用完了。
+            if matches!(change, BatchChange::AddTag(_)) {
+                old_name::set_selection_draft(model, String::new());
+            }
+            model.files.apply_batch(&ctx, change, None);
+        }
         BatchMessage::ToggleGroup => manual_group::toggle(model),
         BatchMessage::WholeFolder { path, whole } => {
             super::whole_folder::set_whole(model, &ctx, &path, whole);
@@ -661,6 +681,14 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
         },
         BatchMessage::Undo => undo(model),
         BatchMessage::Finished { repo_id, result } => {
+            // 一件也没写进去的也算没写成。
+            let error = match &result {
+                Ok(outcome) if outcome.changed.is_empty() => outcome.failures.first(),
+                Ok(_) => None,
+                Err(error) => Some(error),
+            };
+            let error = error.map(String::as_str);
+            source_edit::finished(model, &repo_id, error);
             if ctx.repo_id.as_deref() != Some(repo_id.as_str()) {
                 eprintln!("Nana 批量编辑的结果回来时已经换了资源库：{repo_id}");
                 // 说明、撤销和等着写的在换资源库时已经收掉，手上的是现在这个资源库的。
@@ -677,6 +705,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                     BatchChange::ReadCandidates
                         | BatchChange::AdoptCandidates
                         | BatchChange::Fields(_)
+                        | BatchChange::Link(_)
                         | BatchChange::Group { .. }
                 )
             );

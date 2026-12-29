@@ -202,6 +202,7 @@ impl ShellViewModel {
         super::library_views::refresh(self);
         self.reload_continue();
         self.reload_operations();
+        self.reload_tags();
     }
 
     /// 后端已经写下一次访问（预览源、在线条目的播放源、`record_entry_access`）：当场改素材，侧栏「最近使用」的

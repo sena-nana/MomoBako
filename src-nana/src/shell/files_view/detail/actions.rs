@@ -4,7 +4,7 @@
 //! 单个素材的动作叠在图上（`detail/hero.rs`）和右键菜单里，这里不重复。
 
 use nana_ui::icons_tabler::{
-    APP_WINDOW, CIRCLES_RELATION, COPY, FILES, FOLDER, FOLDER_SYMLINK, PENCIL, ROTATE, TRASH,
+    APP_WINDOW, CIRCLES_RELATION, COPY, FILES, FOLDER, FOLDER_SYMLINK, LINK, PENCIL, ROTATE, TRASH,
 };
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, signal, widget};
@@ -14,6 +14,7 @@ use nana_ui::runtime::{
 use nana_ui_core::{Icon, RadiusTier, SpacingStep};
 
 use super::super::super::commands::{Command, key_text};
+use super::super::super::files::source_edit::{self, SourceEditMessage};
 use super::super::super::files::{
     BatchMessage, FileContext, FileDialog, FilesMessage, GroupOffer, OrganizeMessage,
 };
@@ -35,6 +36,7 @@ struct ActionsView {
     /// 正在备要交出去的文件时写什么。
     preparing: String,
     transfer: Option<bool>,
+    source: Option<bool>,
     /// 合成一组、拆开或拿出来，和现在能不能点。
     group: Option<(GroupOffer, bool)>,
     rename: Option<bool>,
@@ -65,6 +67,7 @@ impl ActionsView {
             copy_key: key_text(&model.settings, Command::Copy),
             preparing: take::preparing_text(model),
             transfer: (editable && !ctx.category_virtual).then(|| files.can_transfer(&ctx)),
+            source: source_edit::offered(model, &ctx).filter(|_| takes && !packed),
             group: files
                 .group_offer(&ctx)
                 .filter(|_| many)
@@ -223,6 +226,14 @@ pub(super) fn action_list(signals: ActionSignals) -> AnyView {
             |_| "按模板整理",
             |view| view.organize,
             || FilesMessage::Organize(OrganizeMessage::Open),
+        ),
+        action(
+            view,
+            "source",
+            LINK,
+            |_| "改来源网址",
+            |view| view.source,
+            || FilesMessage::SourceEdit(SourceEditMessage::Open),
         ),
         action(
             view,

@@ -42,6 +42,7 @@ use super::{ShellMessage, WorkspacePanel};
 mod dialogs;
 pub(super) mod parts;
 mod popover;
+pub(super) mod tags_row;
 mod tree;
 
 pub use dialogs::{
@@ -296,7 +297,7 @@ fn state_margin(layout: &mut nana_ui_core::LayoutStyle) {
 
 /// 六个快捷方式，无标题。「继续」没有未完成的条目时不写 0。当前项 `--accent-soft` 底、强调色，缺失仓库时整组禁用。
 fn shortcut_group(nav: Signal<NavView>) -> AnyView {
-    let rows = SHORTCUTS
+    let mut rows = SHORTCUTS
         .into_iter()
         .enumerate()
         .map(|(index, id)| {
@@ -321,6 +322,8 @@ fn shortcut_group(nav: Signal<NavView>) -> AnyView {
             )
         })
         .collect::<Vec<_>>();
+    // 「标签」排在回收站上面。
+    rows.insert(rows.len() - 1, tags_row::tags_row(nav));
     widget(Stack::column(0.0).gap_step(SpacingStep::Xxs))
         .children(rows)
         .key("sidebar-shortcuts")

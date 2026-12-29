@@ -37,8 +37,8 @@ mod open_line;
 pub(super) mod style;
 pub(super) mod take_card;
 mod timeline;
-mod toolbar;
-mod words;
+pub(super) mod toolbar;
+pub(super) mod words;
 pub(crate) use drop_tip::{DropTip, view as drop_tip};
 pub(in crate::shell) use grid::menu_spot;
 #[cfg(test)]
@@ -52,6 +52,7 @@ pub(super) use style::PreviewPainter;
 mod columns;
 mod segments;
 mod smart_sentence;
+mod source_edit;
 mod virtual_rows;
 mod watch_sentence;
 pub(crate) use board::estimated_list_width;
