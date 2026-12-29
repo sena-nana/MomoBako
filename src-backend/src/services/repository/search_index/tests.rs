@@ -547,9 +547,9 @@ fn the_background_worker_steps_aside() {
     let folder = Path::new(&fixture.repo.summary.path);
     let database = PathBuf::from(connection.path().expect("path"));
     // 后台一直不退出，叫停等不到。
-    let working = worker::Working::claim(&database).expect("claimed");
-    assert!(worker::Working::claim(&database).is_none());
-    assert!(worker::pause_within(folder, Duration::from_millis(50)).is_err());
+    let working = background::Working::claim(&database, worker::JOB).expect("claimed");
+    assert!(background::Working::claim(&database, worker::JOB).is_none());
+    assert!(background::pause_within(folder, Duration::from_millis(50)).is_err());
     assert!(working.stop.load(std::sync::atomic::Ordering::Relaxed));
     // 崩溃了也会让出来。
     let crashed = thread::spawn(move || {
@@ -557,7 +557,7 @@ fn the_background_worker_steps_aside() {
         panic!("后台崩溃");
     });
     assert!(crashed.join().is_err());
-    let paused = pause(folder).expect("paused");
+    let paused = background::pause(folder).expect("paused");
     touch();
     worker::spawn(connection, &fixture.repo.library, &fixture.kinds);
     thread::sleep(Duration::from_millis(100));
@@ -569,7 +569,7 @@ fn the_background_worker_steps_aside() {
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(waiting(), 0);
-    drop(pause(folder).expect("finished"));
+    drop(background::pause(folder).expect("finished"));
     fs::remove_dir_all(&fixture.root).ok();
 }
 

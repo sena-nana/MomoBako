@@ -359,6 +359,25 @@ pub(crate) fn install_library_kind_plugin(
     );
 }
 
+/// 装一个只有声明的插件，`contributes` 照写进清单。
+#[cfg(test)]
+pub(crate) fn install_contributing_plugin(
+    state: &RepositoryState,
+    plugin_id: &str,
+    contributes: serde_json::Value,
+) {
+    write_test_plugin_archive_with_manifest(
+        &plugin::runtime_plugins_dir(&state.root).join(format!("{plugin_id}.momoplug")),
+        test_plugin_manifest_json(
+            plugin_id,
+            "Contributing",
+            serde_json::json!({
+                "kind": "parser", "category": "parser", "contributes": contributes
+            }),
+        ),
+    );
+}
+
 /// 装一个清单上就绪的本地根目录来源插件。测试里没有 Host 接它的调用，所以对它的后端调用都会失败。
 #[cfg(test)]
 pub(crate) fn install_unreachable_filesystem_source_plugin(

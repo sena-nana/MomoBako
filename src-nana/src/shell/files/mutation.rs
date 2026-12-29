@@ -3,7 +3,7 @@
 //!
 //! 同一时间只有一次变更
 //! （`mutating`）；空白名称和空白来源直接返回，不会把状态标成进行中。变更在任务弹层里的进度行见
-//! `shell/files/operation.rs`，硬链接确认见 `shell/files/hardlink.rs`。
+//! `shell/files/operation.rs`。
 
 use crate::backend::services::mutsuki_runner::{
     PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY, PROTOCOL_ENTRY_DELETE, PROTOCOL_ENTRY_MOVE,
@@ -169,7 +169,6 @@ impl FilesState {
                 self.eagle_open = false;
             }
             FileDialog::Closed
-            | FileDialog::Hardlink
             | FileDialog::RenameBatch
             | FileDialog::Organize
             | FileDialog::OrganizePlan
@@ -249,7 +248,6 @@ impl FilesState {
                 self.import_draft = value
             }
             FileDialog::Closed
-            | FileDialog::Hardlink
             | FileDialog::RenameBatch
             | FileDialog::Organize
             | FileDialog::OrganizePlan => {}
@@ -269,7 +267,6 @@ impl FilesState {
             FileDialog::Copy => self.submit_copy(ctx),
             FileDialog::Move => self.submit_move(ctx),
             FileDialog::ImportEagle => self.submit_eagle(ctx),
-            FileDialog::Hardlink => self.confirm_hardlink(ctx),
             FileDialog::Closed
             | FileDialog::OrganizePlan
             | FileDialog::TakeTo
@@ -682,7 +679,6 @@ impl FilesState {
         ctx: &FileContext,
         result: Result<(), String>,
         reload: bool,
-        hardlinks: bool,
     ) {
         self.mutating = false;
         // 另读与否要在丢掉移动来源和多选删除路径之前看：回收站不读；移走且来源里有可见文件夹，
@@ -736,14 +732,6 @@ impl FilesState {
                     }
                     self.settle_mutation(true);
                 }
-                if hardlinks {
-                    if let Some(repo_id) = ctx.repo_id.clone() {
-                        self.effects.push(FilesEffect::LoadHardlinks {
-                            repo_id,
-                            epoch: self.hardlink_epoch(),
-                        });
-                    }
-                }
                 if reread_tree {
                     self.arm_folder_tree_reread(ctx);
                 }
@@ -757,7 +745,7 @@ impl FilesState {
     }
 
     /// 开始一次文件变更：标进行中、清掉上一次的错误。`operation` 是这次变更在任务弹层里的进度行，
-    /// 不出进度的变更（建文件、重命名、单条删除和还原、全部还原、清空回收站、确认硬链接）传 `None`。
+    /// 不出进度的变更（建文件、重命名、单条删除和还原、全部还原、清空回收站）传 `None`。
     pub(super) fn begin(&mut self, operation: Option<FileOperation>) {
         self.mutating = true;
         self.error.clear();

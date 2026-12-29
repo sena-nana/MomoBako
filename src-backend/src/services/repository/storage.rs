@@ -148,7 +148,7 @@ impl RepositoryState {
         let opened = match open_repository_database(database_path, true) {
             Err(error) if error.is_damaged() => {
                 // 后台补索引的线程可能还开着这个文件，先让它关掉。
-                let _paused = search_index::pause(database_path)?;
+                let _paused = background::pause(database_path)?;
                 // 原文件改名留底，再建新库、从后端重新同步内容。
                 let kept = set_aside_damaged_database(database_path)?;
                 crate::app_log!(

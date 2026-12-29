@@ -1,32 +1,29 @@
-//! Mutsuki 协议和硬链接副作用。
+//! 走 Mutsuki 协议的文件变更、回收站和素材详情。
 
 use crate::MomoBakoApplication;
-use crate::backend::services::repository::{
-    FileBrowserSnapshot, HardlinkConfirmRequest, TrashMutationRequest,
-};
+use crate::backend::services::repository::{FileBrowserSnapshot, TrashMutationRequest};
 use crate::dispatch::task_guard::{TaskHost, spawn_service};
-use crate::shell::{FilesMessage, HardlinkPrompt, ProtocolFolderTree, ShellMessage};
+use crate::shell::{FilesMessage, ProtocolFolderTree, ShellMessage};
 
 use super::{files_message, snapshot_message};
 
-/// 复制、移动、导入、压缩包和 Eagle 导入、删除：在任务里跑 Mutsuki 协议，结果回 `ProtocolFinished`（`hardlinks` 为真时
-/// 成功后再读硬链接候选）。`sidebar_tree` 为真时从结果的目录快照取出文件夹树，没有树就不编。
+/// 复制、移动、导入、压缩包和 Eagle 导入、删除：在任务里跑 Mutsuki 协议，结果回 `ProtocolFinished`。
+/// `sidebar_tree` 为真时从结果的目录快照取出文件夹树，没有树就不编。
 pub(super) fn dispatch_protocol(
     app: &MomoBakoApplication,
     context: &impl TaskHost,
     repo_id: String,
     what: &str,
-    hardlinks: bool,
     sidebar_tree: bool,
     run: impl FnOnce(crate::backend::app::TaskService) -> Result<Option<FileBrowserSnapshot>, String>
     + Send
     + 'static,
 ) {
     let failed_repo = repo_id.clone();
-    let failed = move |error| protocol_message(failed_repo.clone(), Err(error), false, false);
+    let failed = move |error| protocol_message(failed_repo.clone(), Err(error), false);
     spawn_service(app.services.as_ref(), context, what, failed, |services| {
         let tasks = services.tasks.clone();
-        move || protocol_message(repo_id, run(tasks), hardlinks, sidebar_tree)
+        move || protocol_message(repo_id, run(tasks), sidebar_tree)
     });
 }
 
@@ -76,100 +73,6 @@ pub(super) fn dispatch_trash(
     );
 }
 
-/// 硬链接候选是为什么读的，结果按它交回不同的消息。
-#[derive(Clone, Copy)]
-pub(super) enum HardlinkRead {
-    /// 复制以后：弹出确认，失败写进文件列表。
-    Load,
-    /// 结构更新的静默重读：只换列表。
-    Refresh,
-    /// 启动和换仓库后的后台读取：没有别的对话框时弹出确认，失败只记日志。
-    Check,
-}
-
-/// 拉取硬链接候选，结果按 `read` 交回，带着请求时候选列表的版本 `epoch`。
-pub(super) fn dispatch_hardlinks(
-    app: &MomoBakoApplication,
-    context: &impl TaskHost,
-    repo_id: String,
-    read: HardlinkRead,
-    epoch: u64,
-) {
-    let failed = move |error| hardlinks_message(read, epoch, Err(error));
-    spawn_service(
-        app.services.as_ref(),
-        context,
-        "硬链接候选",
-        failed,
-        |services| {
-            let interaction = services.repository_interaction.clone();
-            move || {
-                let result = interaction
-                    .list_hardlink_candidates(repo_id)
-                    .map(|response| {
-                        response
-                            .candidates
-                            .into_iter()
-                            .map(|candidate| HardlinkPrompt {
-                                id: candidate.candidate_id,
-                                new_path: candidate.new_path,
-                                existing_path: candidate.existing_path,
-                                size_label: candidate.size_label,
-                            })
-                            .collect()
-                    });
-                hardlinks_message(read, epoch, result)
-            }
-        },
-    );
-}
-
-fn hardlinks_message(
-    read: HardlinkRead,
-    epoch: u64,
-    result: Result<Vec<HardlinkPrompt>, String>,
-) -> ShellMessage {
-    files_message(match read {
-        HardlinkRead::Load => FilesMessage::HardlinksLoaded { epoch, result },
-        HardlinkRead::Refresh => FilesMessage::HardlinksRefreshed { epoch, result },
-        HardlinkRead::Check => FilesMessage::HardlinksChecked { epoch, result },
-    })
-}
-
-pub(super) fn dispatch_confirm_hardlink(
-    app: &MomoBakoApplication,
-    context: &impl TaskHost,
-    repo_id: String,
-    candidate_id: String,
-) {
-    let failed_repo = repo_id.clone();
-    let failed = move |error| {
-        files_message(FilesMessage::HardlinkConfirmed {
-            repo_id: failed_repo.clone(),
-            result: Err(error),
-        })
-    };
-    spawn_service(
-        app.services.as_ref(),
-        context,
-        "确认硬链接",
-        failed,
-        |services| {
-            let interaction = services.repository_interaction.clone();
-            move || {
-                let request = HardlinkConfirmRequest {
-                    repo_id: repo_id.clone(),
-                    candidate_id: candidate_id.clone(),
-                };
-                let result = interaction
-                    .confirm_hardlink_candidate(request)
-                    .map(|_| candidate_id);
-                files_message(FilesMessage::HardlinkConfirmed { repo_id, result })
-            }
-        },
-    );
-}
-
 /// 选中文件后读素材详情。派发层自己的失败（服务没起来、任务排不进去、panic）写进文件列，不像服务交回的失败那样
 /// 把整页换成错误页。
 pub(super) fn dispatch_asset(
@@ -198,7 +101,6 @@ pub(super) fn dispatch_asset(
 fn protocol_message(
     repo_id: String,
     result: Result<Option<FileBrowserSnapshot>, String>,
-    hardlinks: bool,
     sidebar_tree: bool,
 ) -> ShellMessage {
     let folder_tree = match &result {
@@ -211,7 +113,6 @@ fn protocol_message(
         repo_id,
         result,
         reload,
-        hardlinks: hardlinks && reload,
         folder_tree,
     })
 }

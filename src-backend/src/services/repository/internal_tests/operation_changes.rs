@@ -369,7 +369,7 @@ fn a_cancelled_redo_of_an_organize_plan_can_be_undone() {
     };
     bench
         .state
-        .apply_operation(request, &After(2.into()), &mut |_| Ok(()))
+        .apply_operation(request, &Alone, &After(2.into()), &mut |_| Ok(()))
         .expect_err("取消");
     assert_ne!(bench.files(), before, "已经移了一个");
 

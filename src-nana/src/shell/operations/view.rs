@@ -398,7 +398,7 @@ fn pictures(row: Computed<Option<OperationRow>>, icon: Option<Icon>, key: &str) 
                 })
                 .unwrap_or_default()
             };
-            picture(look, index, &format!("operation-{key}-{index}-{slot}"))
+            stacked_picture(look, index, &format!("operation-{key}-{index}-{slot}"))
         },
     )
     .container(widget(Stack::row(0.0)));
@@ -408,7 +408,7 @@ fn pictures(row: Computed<Option<OperationRow>>, icon: Option<Icon>, key: &str) 
 }
 
 /// 叠着的一张：四周一圈页面底色，压在前一张上面时分得开。
-fn picture(
+pub(in crate::shell) fn stacked_picture(
     look: impl Fn() -> PreviewLook + Clone + Send + 'static,
     index: usize,
     key: &str,

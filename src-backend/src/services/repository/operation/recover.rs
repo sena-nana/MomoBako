@@ -12,7 +12,7 @@ pub(in super::super) fn recover_operations(
 ) -> Result<(), String> {
     let (repo, mut connection) = open_repository(state, repo_id)?;
     match OperationLock::try_acquire(&state.root, &repo)? {
-        Some(_lock) => recover(state, &repo, &mut connection),
+        Some(lock) => recover(state, &repo, &lock, &mut connection),
         None => Ok(()),
     }
 }
@@ -21,19 +21,23 @@ pub(in super::super) fn recover_operations(
 pub(super) fn recover(
     state: &RepositoryState,
     repo: &RepositoryRecord,
+    lock: &OperationLock,
     connection: &mut Connection,
 ) -> Result<(), String> {
-    let unfinished = find_headers(
+    let mut unfinished = find_headers(
         connection,
         "repo_id = ?1 AND state IN ('running', 'undoing') ORDER BY sequence",
         &[&repo.library],
     )
     .map_err(db_error)?;
+    // 让出写锁、还要接着做的不是断掉的。
+    let going_on = lock.lenders();
+    unfinished.retain(|header| !going_on.contains(&header.operation_id));
     if unfinished.is_empty() {
         return Ok(());
     }
     let tx = connection.transaction().map_err(db_error)?;
-    settle(&tx, &state.root, repo)?;
+    settle(&tx, &state.root, repo, &going_on)?;
     tx.commit().map_err(db_error)?;
     for mut header in unfinished {
         if header.kind == OperationKind::Organize {
@@ -138,22 +142,26 @@ pub(in super::super) fn settle_interrupted_steps(
         return Ok(());
     }
     match OperationLock::try_acquire(service_root, repo)? {
-        Some(_lock) => settle(tx, service_root, repo),
+        Some(lock) => settle(tx, service_root, repo, &lock.lenders()),
         None => Ok(()),
     }
 }
 
-/// 拿着恢复锁补记。有一项补不了只记日志，留着下次再补，不能挡住同步和别的事。
+/// 拿着恢复锁补记，`going_on` 是正要接着做的，不动。有一项补不了只记日志，留着下次再补，不能挡住同步和别的事。
 fn settle(
     tx: &Transaction<'_>,
     service_root: &Path,
     repo: &RepositoryRecord,
+    going_on: &[String],
 ) -> Result<(), String> {
     let site = Site::new(service_root, repo)?;
     if !site.is_local() {
         return Ok(());
     }
     for item in load_unsettled_items(tx, &repo.library)? {
+        if going_on.contains(&item.operation_id) {
+            continue;
+        }
         let failed = |error: String| {
             log_operation(
                 "error",

@@ -247,18 +247,17 @@ fn sync_repository_generates_unique_asset_ids_for_slug_collisions() {
 }
 
 #[test]
-fn sync_repository_stores_real_content_hash_and_candidates() {
-    let (state, root, repo_root, _thumbnail_root) = create_test_state("sync-hardlink-candidate");
+fn sync_repository_stores_real_content_hash() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("sync-content-hash");
     fs::write(repo_root.join("source.txt"), b"same bytes").expect("source file should be written");
     let repo_id = create_repository_for_path(&state, &repo_root);
     fs::write(repo_root.join("copy.txt"), b"same bytes").expect("copy file should be written");
 
-    let result = state
+    state
         .sync_repository(SyncRequest {
             repo_id: repo_id.clone(),
         })
         .expect("sync should complete");
-    assert_eq!(result.hardlink_candidates, 1);
 
     let repo = state.load_repository_record(&repo_id).unwrap();
     let connection = state
@@ -272,11 +271,6 @@ fn sync_repository_stores_real_content_hash_and_candidates() {
         )
         .expect("hash should load");
     assert!(is_content_hash(&hash));
-
-    let candidates = state
-        .list_hardlink_candidates(&repo_id)
-        .expect("candidates should load");
-    assert_eq!(candidates.candidates.len(), 1);
 
     drop(connection);
     fs::remove_dir_all(root).expect("test temp root should be removed");

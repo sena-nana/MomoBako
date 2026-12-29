@@ -18,6 +18,7 @@ pub(crate) mod clients;
 pub(crate) mod collections;
 pub(crate) mod design_page;
 pub(crate) mod download;
+pub(crate) mod duplicates;
 pub(crate) mod files;
 pub(crate) mod font_page;
 pub(crate) mod gather;
@@ -57,6 +58,7 @@ pub(crate) fn queued(app: &mut MomoBakoApplication, context: &RuntimeProgramCont
     files::effects(app, context);
     operations::effects(app, context);
     tags::effects(app, context);
+    duplicates::effects(app, context);
     gather::effects(app, context);
     watch::effects(app, context);
     collections::effects(app, context);

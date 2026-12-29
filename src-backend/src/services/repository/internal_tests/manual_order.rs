@@ -190,7 +190,7 @@ fn order_scale_drags_in_time() {
         .expect("members");
     // 搜索索引在后台收这十万件，会来抢写锁，量的不是它。
     let database = PathBuf::from(connection.path().expect("path"));
-    let _still = search_index::pause(&database).expect("pause");
+    let _still = background::pause(&database).expect("pause");
     drop(connection);
     let drag = |place: &OrderContainer, moved: usize, before: usize| {
         let started = Instant::now();

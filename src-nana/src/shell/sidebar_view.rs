@@ -27,6 +27,7 @@ use nana_ui::{ButtonKind, Icon};
 use nana_ui_core::{ControlSize, SpacingRole, SpacingStep, SquareSize, TextWeight};
 
 use super::SidebarMessage;
+use super::duplicates;
 use super::hot::HotSignals;
 use super::input::InputMessage;
 use super::player_view::key_part;
@@ -294,7 +295,7 @@ fn state_margin(layout: &mut nana_ui_core::LayoutStyle) {
     tiers::margin(layout, &Edge::Y, SpacingStep::Xxs);
 }
 
-/// 六个快捷方式，无标题。「继续」没有未完成的条目时不写 0。当前项 `--accent-soft` 底、强调色，缺失仓库时整组禁用。
+/// 六个快捷方式，无标题，「重复的」插在回收站前面。「继续」没有未完成的条目时不写 0。当前项 `--accent-soft` 底、强调色，缺失仓库时整组禁用。
 fn shortcut_group(nav: Signal<NavView>) -> AnyView {
     let mut rows = SHORTCUTS
         .into_iter()
@@ -321,8 +322,9 @@ fn shortcut_group(nav: Signal<NavView>) -> AnyView {
             )
         })
         .collect::<Vec<_>>();
-    // 「标签」排在回收站上面。
+    // 「标签」「重复的」依次排在回收站上面。
     rows.insert(rows.len() - 1, tags_row::tags_row(nav));
+    rows.insert(rows.len() - 1, duplicates::nav::row(nav));
     widget(Stack::column(0.0).gap_step(SpacingStep::Xxs))
         .children(rows)
         .key("sidebar-shortcuts")

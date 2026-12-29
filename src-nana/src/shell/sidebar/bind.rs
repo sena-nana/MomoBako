@@ -16,7 +16,7 @@ impl ShellViewModel {
     }
 
     /// 按当前活动仓库重新绑定侧栏。缺失和空仓库只清空，不发请求。换到可用的仓库时
-    /// 在后台再读仓库动作（侧栏「动作」入口要用）和硬链接候选。
+    /// 在后台再读仓库动作（侧栏「动作」入口要用）。
     pub(crate) fn bind_sidebar_repository(&mut self) {
         let missing = self.navigation_locked();
         let repo_id = self.workspace.active_repo_id.clone();
@@ -24,7 +24,6 @@ impl ShellViewModel {
             && let Some(repo_id) = repo_id
         {
             self.admin.queue_actions(Some(repo_id.clone()));
-            self.files.check_hardlinks(&repo_id);
             self.files.check_organize_plans(&repo_id);
         }
     }

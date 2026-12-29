@@ -13,8 +13,8 @@ use crate::services::repository::test_support::{
 };
 use crate::services::repository::Gather;
 use crate::services::repository::{
-    import_eagle_library, CollectionSaveRequest, EagleLibraryImportRequest, FolderInfoRequest,
-    NeverCancelled, OperationAction, OperationRequest, SyncRequest,
+    import_eagle_library, Alone, CollectionSaveRequest, EagleLibraryImportRequest,
+    FolderInfoRequest, NeverCancelled, OperationAction, OperationRequest, SyncRequest,
 };
 
 fn sample_library() -> PathBuf {
@@ -390,7 +390,7 @@ fn an_eagle_item_in_several_folders_is_one_file_in_collections() {
             action,
             operation_id: None,
         };
-        let done = state.apply_operation(request, &NeverCancelled, &mut |_| Ok(()));
+        let done = state.apply_operation(request, &Alone, &NeverCancelled, &mut |_| Ok(()));
         let done = done.expect("operation");
         assert!(done.failures.is_empty(), "{action:?}：{:?}", done.failures);
     };
@@ -413,7 +413,7 @@ fn an_eagle_item_in_several_folders_is_one_file_in_collections() {
         action: OperationAction::Undo,
         operation_id: None,
     };
-    let undone = state.apply_operation(request, &NeverCancelled, &mut |_| Ok(()));
+    let undone = state.apply_operation(request, &Alone, &NeverCancelled, &mut |_| Ok(()));
     let failures = undone.expect("undo").failures;
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert_eq!(folders(), [false, true, false]);
@@ -552,7 +552,7 @@ fn importing_again_completes_what_an_older_version_left_out() {
         action: OperationAction::Undo,
         operation_id: None,
     };
-    let undone = state.apply_operation(undo, &NeverCancelled, &mut |_| Ok(()));
+    let undone = state.apply_operation(undo, &Alone, &NeverCancelled, &mut |_| Ok(()));
     assert!(undone.expect("undo").failures.is_empty());
     for path in &docs {
         assert_eq!(field(path, "rating"), Some(("0".into(), None)));
@@ -604,7 +604,7 @@ fn facts_added_to_an_existing_asset_belong_to_the_importer() {
         operation_id: None,
     };
     state
-        .apply_operation(request, &NeverCancelled, &mut |_| Ok(()))
+        .apply_operation(request, &Alone, &NeverCancelled, &mut |_| Ok(()))
         .expect("undo");
     assert_eq!(described(&repo_root, "原来的.png"), before);
     fs::remove_dir_all(root).expect("test temp root should be removed");

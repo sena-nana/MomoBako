@@ -1,4 +1,4 @@
-//! 条目复制移动、硬链接候选与回收站流程的测试。
+//! 条目复制移动、硬链接复制与回收站流程的测试。
 
 use super::*;
 
@@ -57,10 +57,6 @@ fn copy_entries_records_linked_hardlink_member() {
         .expect("source entry should exist");
     assert_eq!(source.hardlink_state.as_deref(), Some("linked"));
     assert_eq!(source.hardlink_group_id, copied.hardlink_group_id);
-    let candidates = state
-        .list_hardlink_candidates(&repo_id)
-        .expect("candidates should load");
-    assert!(candidates.candidates.is_empty());
 
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
@@ -241,84 +237,6 @@ fn copy_entries_copy_mode_records_fallback_without_candidate() {
         synced_copy.hardlink_state.as_deref(),
         Some("copiedFallback")
     );
-    let candidates = state
-        .list_hardlink_candidates(&repo_id)
-        .expect("candidates should load");
-    assert!(candidates.candidates.is_empty());
-
-    fs::remove_dir_all(root).expect("test temp root should be removed");
-}
-
-#[test]
-fn confirm_hardlink_candidate_rejects_changed_file() {
-    let (state, root, repo_root, _thumbnail_root) = create_test_state("confirm-hardlink-changed");
-    fs::write(repo_root.join("source.txt"), b"same bytes").expect("source file should be written");
-    let repo_id = create_repository_for_path(&state, &repo_root);
-    fs::write(repo_root.join("copy.txt"), b"same bytes").expect("copy file should be written");
-    state
-        .sync_repository(SyncRequest {
-            repo_id: repo_id.clone(),
-        })
-        .expect("sync should create candidate");
-    let candidate_id = state
-        .list_hardlink_candidates(&repo_id)
-        .expect("candidates should load")
-        .candidates
-        .first()
-        .expect("candidate should exist")
-        .candidate_id
-        .clone();
-
-    fs::write(repo_root.join("copy.txt"), b"changed bytes").expect("copy file should be modified");
-    let error = state
-        .confirm_hardlink_candidate(HardlinkConfirmRequest {
-            repo_id: repo_id.clone(),
-            candidate_id,
-        })
-        .expect_err("changed candidate should fail");
-    assert!(error.contains("no longer valid"));
-    let bytes = fs::read(repo_root.join("copy.txt")).expect("copy file should still exist");
-    assert_eq!(bytes, b"changed bytes");
-    let candidates = state
-        .list_hardlink_candidates(&repo_id)
-        .expect("candidates should load after rejection");
-    assert!(candidates.candidates.is_empty());
-
-    fs::remove_dir_all(root).expect("test temp root should be removed");
-}
-
-#[test]
-fn hardlink_candidate_list_filters_stale_records() {
-    let (state, root, repo_root, _thumbnail_root) = create_test_state("hardlink-stale-candidate");
-    fs::write(repo_root.join("source.txt"), b"same bytes").expect("source file should be written");
-    let repo_id = create_repository_for_path(&state, &repo_root);
-    fs::write(repo_root.join("copy.txt"), b"same bytes").expect("copy file should be written");
-    state
-        .sync_repository(SyncRequest {
-            repo_id: repo_id.clone(),
-        })
-        .expect("sync should create candidate");
-    assert_eq!(
-        state
-            .list_hardlink_candidates(&repo_id)
-            .expect("candidate should load")
-            .candidates
-            .len(),
-        1
-    );
-
-    fs::write(repo_root.join("copy.txt"), b"different bytes")
-        .expect("copy file should be modified");
-    state
-        .sync_repository(SyncRequest {
-            repo_id: repo_id.clone(),
-        })
-        .expect("sync should mark candidate stale");
-    assert!(state
-        .list_hardlink_candidates(&repo_id)
-        .expect("stale candidates should be filtered")
-        .candidates
-        .is_empty());
 
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }

@@ -1,0 +1,226 @@
+//! 查重的请求和结果，合同见 `docs/api-design.md` 的「Duplicates API」。
+
+use super::*;
+
+/// 组里的一件素材，给出画面上要写的那几样。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicatePicture {
+    pub asset_id: String,
+    pub path: String,
+    pub filename: String,
+    pub size_bytes: i64,
+    pub extension: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail_path: Option<String>,
+    /// 列出来时的内容，合并看着像的时原样交回，好认出后来换过的。
+    pub content_key: String,
+}
+
+/// 内容一样的几份里的一份。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SameCopy {
+    #[serde(flatten)]
+    pub picture: DuplicatePicture,
+    /// 磁盘上是组里的第几个文件，从 0 数。编号一样的是同一个文件的几个名字（硬链接），少一个不省空间。
+    pub disk_file: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rating: Option<f64>,
+    /// 在哪几个合集里。
+    pub collections: Vec<CollectionName>,
+    /// 它在哪一套东西里，移走以后那一套可能缺文件。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<PartOf>,
+}
+
+/// 一套东西：当一件素材的文件夹、自动成的组，或者会用到旁边文件的那个素材。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartOf {
+    pub id: String,
+    pub name: String,
+}
+
+/// 一个合集的编号和名字。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionName {
+    pub collection_id: String,
+    pub name: String,
+}
+
+/// 内容一样的一组。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SameGroup {
+    pub key: String,
+    /// 每份的大小。
+    pub size_bytes: i64,
+    /// 要留的那份：最早收的，一样早的取路径最短的。
+    pub kept: String,
+    /// 要留的排第一。
+    pub copies: Vec<SameCopy>,
+}
+
+impl SameGroup {
+    /// 只留 `keep` 时会拆散哪一套。有的话不跟着「全部并好」一起并，由用户定。
+    pub fn torn_from(&self, keep: &str) -> Option<&PartOf> {
+        let mut gone = self
+            .copies
+            .iter()
+            .filter(|copy| copy.picture.asset_id != keep);
+        gone.find_map(|copy| copy.part_of.as_ref())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SameFiles {
+    pub groups: Vec<SameGroup>,
+    /// 全部并好、清空回收站以后省下的字节数。会拆散别的东西的几组不算在内。
+    pub freeable: i64,
+    /// 看着像的（很像的那一档）有几组，按现在看过的算。一张图都还没看过时没有。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub similar_count: Option<usize>,
+    /// 还有几张图没看过，`similar_count` 里没有它们。
+    pub similar_pending: usize,
+    /// 文件归来源自己管时，来源的名字：能看、能说都留着，不能并。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
+}
+
+/// 是哪一种重复。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DuplicateKind {
+    /// 内容一样。
+    Same,
+    /// 看着像。
+    Similar,
+}
+
+/// 要多像才算。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Closeness {
+    /// 很像。
+    Very,
+    /// 有点像。
+    Somewhat,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimilarRequest {
+    pub repo_id: String,
+    pub closeness: Closeness,
+}
+
+/// 看着像的一组，最大的排第一，其余的都和它够像。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimilarGroup {
+    pub key: String,
+    pub members: Vec<DuplicatePicture>,
+    pub facts: SimilarFacts,
+}
+
+/// 一组里读得到的异同，读不到的没有。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimilarFacts {
+    /// 宽和高都一样。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same_pixels: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same_ratio: Option<bool>,
+    pub same_format: bool,
+    /// 都有拍摄时间时，最早和最晚差几秒。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seconds_apart: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimilarPictures {
+    pub groups: Vec<SimilarGroup>,
+    /// 还没看的有几张，正在后台看。
+    pub pending: usize,
+    /// 一共有几张能比的图。
+    pub total: usize,
+    /// 文件归来源自己管时，来源的名字：能看、能说都留着，不能并。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
+}
+
+/// 「都留着」「不是一回事」。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepAllRequest {
+    pub repo_id: String,
+    pub asset_ids: Vec<String>,
+    pub kind: DuplicateKind,
+}
+
+/// 并成一份。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateMergeRequest {
+    pub repo_id: String,
+    pub groups: Vec<DuplicateMergeGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateMergeGroup {
+    /// 留下的那份。
+    pub keep: String,
+    /// 并过去、进回收站的。
+    pub drop: Vec<String>,
+    /// 看着像的才有：列出来时每张的 `contentKey`。没有时是内容一样的，要一个字节不差。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateMergeResponse {
+    pub repo_id: String,
+    /// 并好了几组。
+    pub merged: usize,
+    /// 进回收站几件。
+    pub trashed: usize,
+    /// 没并成的组，它们一样东西都没动。
+    pub failures: Vec<DuplicateMergeFailure>,
+    /// 中途停下，后面的组没有动。
+    pub cancelled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateMergeFailure {
+    pub keep: String,
+    pub error: String,
+}
+
+/// 并到哪一步了。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateMergeProgress {
+    /// `check` 是重新核对内容，`merge` 是合并。
+    pub phase: String,
+    pub label: String,
+    pub current: usize,
+    pub total: usize,
+    pub percent: f32,
+}

@@ -330,14 +330,13 @@ fn sync_discovered_entry_thumbnail(
     asset_store::set_asset_thumbnail(connection, asset_id, reported)
 }
 
+/// `asset_alias_groups.source`：挂载的来源把同一件素材列在几个文件夹里，磁盘上只有一个文件。
+pub(super) const SHARED_BY_SOURCE: &str = "source-shared-asset";
+
 fn clear_source_shared_asset_relations(
     tx: &Transaction<'_>,
     repo_id: &LibraryKey,
 ) -> Result<(), rusqlite::Error> {
-    tx.execute(
-        "DELETE FROM hardlink_candidates WHERE repo_id = ?1",
-        [repo_id],
-    )?;
     tx.execute("DELETE FROM hardlink_members WHERE repo_id = ?1", [repo_id])?;
     tx.execute("DELETE FROM hardlink_groups WHERE repo_id = ?1", [repo_id])?;
     tx.execute(
@@ -385,7 +384,7 @@ pub(super) fn rebuild_source_shared_asset_relations(
             INSERT INTO asset_alias_groups (alias_group_id, repo_id, source, created_at, updated_at)
             VALUES (?1, ?2, ?3, ?4, ?5)
             "#,
-            params![alias_group_id, repo_id, "source-shared-asset", now, now],
+            params![alias_group_id, repo_id, SHARED_BY_SOURCE, now, now],
         )?;
 
         for (index, file) in members.iter().enumerate() {
@@ -456,7 +455,6 @@ pub(super) fn upsert_discovered_asset(
     repo: &RepositoryRecord,
     file: &DiscoveredFile,
     existing_record: Option<ExistingAssetRecord>,
-    skip_hardlink_candidate: bool,
     update: FileUpdate<'_>,
     source_metadata_keys: &[String],
     now: &str,
@@ -595,16 +593,6 @@ pub(super) fn upsert_discovered_asset(
         },
         now,
     )?;
-    if !file.is_virtual && !skip_hardlink_candidate {
-        record_hardlink_candidate_for_new_asset(
-            tx,
-            &repo.library,
-            &asset_id,
-            &file.relative_path,
-            &content_hash,
-            file.size_bytes,
-        )?;
-    }
     insert_default_metadata(
         tx,
         &asset_id,

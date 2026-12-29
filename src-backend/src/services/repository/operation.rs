@@ -5,13 +5,18 @@
 //! - `contents`：放进来的文件夹里当时有什么，后来变过的怎么只收一部分；
 //! - `place`：东西现在在哪、怎么搬、搬完怎么记进资源库；
 //! - `run`：照步骤做、退回、断掉以后接着做；
+//! - `step`：一份素材有的东西接给另一份、自己进回收站，算一组；
+//! - `group`：同一组的几项要么都做、要么都不做；
+//! - `edits`：改元数据和别的行，跟着登记写在一起；
 //! - `metadata`：元数据的恢复；
+//! - `records`：素材以外的行怎么登记和恢复；
 //! - `undo`：撤销、重做；
 //! - `summary`：「最近做过的事」怎么说；
 //! - `recover`：上次断掉的怎么收拾；
 //! - `lock`：同一个资源库同时只有一个进程在动；
+//! - `turn`：做很久的事隔一会儿让出写锁；
 //! - `disk`：不覆盖的改名和磁盘上的实际情况；
-//! - `upgrade`：旧整理计划转成操作。
+//! - `upgrade`：旧整理计划转成操作，补上后来加的列。
 //!
 //! # 怎么登记一件事
 //!
@@ -41,6 +46,8 @@ use super::*;
 mod arrange;
 mod contents;
 mod disk;
+mod edits;
+mod group;
 mod handle;
 mod lock;
 mod metadata;
@@ -48,8 +55,10 @@ mod place;
 mod records;
 mod recover;
 mod run;
+mod step;
 mod store;
 mod summary;
+mod turn;
 mod undo;
 mod upgrade;
 
@@ -57,31 +66,39 @@ pub(super) use self::arrange::{arrange, is_temporary, Relocation};
 pub(super) use self::disk::{
     file_stamp, flush_folders, folded, occupied, rename_without_replacing, same_content,
 };
+pub(super) use self::group::Kept;
 pub(super) use self::handle::{journeys, Expected, Operation};
 pub(super) use self::metadata::latest_revision;
 pub(super) use self::place::Site;
 pub(super) use self::records::{RecordKind, Row, Touched, CHANGED_SINCE};
 pub(super) use self::recover::{recover_operations, settle_interrupted_steps};
-pub(super) use self::store::{find_headers, load_items, Header, Item, ItemState, Place, What};
+pub(super) use self::store::{
+    find_headers, load_items, Header, Item, ItemState, Place, Stamp, What,
+};
 pub(super) use self::summary::{list_operations, peek_operation, Named};
+#[cfg(test)]
+pub(crate) use self::turn::{rest_at_every_step, Alone};
+pub(crate) use self::turn::{Pace, WriteHold};
 pub(super) use self::undo::{apply_operation, carry_on, load_asset_availability, progress};
-pub(super) use self::upgrade::convert_organize_plans;
+pub(super) use self::upgrade::{add_group_parts, convert_organize_plans, has_group_parts};
 
 use self::contents::{
     contents_of, is_system_file, load_contents, remove_bare_folder, save_contents,
     split_changed_folders, Contents,
 };
 use self::disk::occupied_as_spelled;
+use self::group::insert_group;
 use self::handle::counted;
 use self::lock::OperationLock;
 use self::place::{write_folder_record, Whereabouts};
 pub(super) use self::run::Direction;
-use self::run::{note_added, set_durable, Runner};
+use self::run::{note_added, set_durable, Rests, Runner};
 use self::store::{
-    assets_put_in_trash, delete_operation, insert_header, insert_item, load_header,
-    load_unsettled_items, next_position, next_undone_sequence, prune, save_header, save_item,
-    visit_items, Stamp,
+    assets_put_in_trash, delete_operation, insert_header, insert_item, keep_newest, load_header,
+    load_unsettled_items, newest_sequence, next_position, next_undone_sequence, prune, save_header,
+    save_item, visit_items,
 };
+use self::turn::Lent;
 
 /// 目标位置被占时的说法，预览和执行共用。
 pub(super) const TARGET_TAKEN: &str = "目标位置已有同名文件";

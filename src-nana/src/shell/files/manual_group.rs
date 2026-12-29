@@ -132,7 +132,15 @@ fn suggested_title(rows: &[&FileRow]) -> String {
         .iter()
         .map(|row| row.display_title())
         .collect::<Vec<_>>();
-    let shared = names[1..].iter().fold(names[0].as_str(), |shared, name| {
+    shared_name(&names.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// 几个名字开头相同的部分，太短就用第一个名字。
+pub(in crate::shell) fn shared_name(names: &[&str]) -> String {
+    let Some(first) = names.first() else {
+        return String::new();
+    };
+    let shared = names[1..].iter().fold(*first, |shared, name| {
         let end = shared
             .char_indices()
             .zip(name.chars())
@@ -147,7 +155,7 @@ fn suggested_title(rows: &[&FileRow]) -> String {
     if shared.chars().count() >= 2 {
         shared.to_string()
     } else {
-        names[0].clone()
+        first.to_string()
     }
 }
 

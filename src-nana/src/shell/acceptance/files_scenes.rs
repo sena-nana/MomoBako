@@ -18,7 +18,7 @@ use crate::backend::services::repository::{
 
 use super::super::admin::AdminMessage;
 use super::super::files::{
-    DisplayMode, EntryMenu, FileDialog, FileRow, FileSort, FilesMessage, HardlinkPrompt, SortField,
+    DisplayMode, EntryMenu, FileDialog, FileRow, FileSort, FilesMessage, SortField,
 };
 use super::super::input::{HeldModifiers, InputMessage};
 use super::super::inspect::InspectMessage;
@@ -57,7 +57,6 @@ pub(super) const SCENES: &[Scene] = &[
     ("import-zip-dialog", import_zip_dialog_scene),
     ("import-eagle-dialog", import_eagle_dialog_scene),
     ("import-eagle-move-dialog", import_eagle_move_dialog_scene),
-    ("hardlink-dialog", hardlink_dialog_scene),
     ("files-list-mode", || mode_scene(DisplayMode::List)),
     ("files-list-music", music_list_scene),
     ("files-adaptive", || mode_scene(DisplayMode::Adaptive)),
@@ -374,18 +373,6 @@ fn finish_empty_import(model: &mut ShellViewModel, dialog: FileDialog, name: &st
         eprintln!("Nana {name}场景不该改目录条目");
     }
     settle(model);
-}
-
-/// 启动后读到一条硬链接候选：inbox/cover.png 与 cover.png 哈希一致。
-fn hardlink_dialog_scene() -> ShellViewModel {
-    let mut model = files_base_scene();
-    model.files.present_hardlink(HardlinkPrompt {
-        id: "link-1".into(),
-        new_path: "inbox/cover.png".into(),
-        existing_path: "cover.png".into(),
-        size_label: "2.3 MB".into(),
-    });
-    model
 }
 
 fn mode_scene(mode: DisplayMode) -> ShellViewModel {

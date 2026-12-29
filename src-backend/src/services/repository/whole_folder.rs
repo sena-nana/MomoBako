@@ -401,7 +401,7 @@ fn folder_above(path: &str, levels: u64) -> Option<&str> {
 }
 
 /// 从里到外的上级文件夹，不含资源库最外层。
-fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+pub(super) fn ancestors(path: &str) -> impl Iterator<Item = &str> {
     std::iter::successors(path.rsplit_once('/').map(|(above, _)| above), |at| {
         at.rsplit_once('/').map(|(above, _)| above)
     })
@@ -416,7 +416,7 @@ fn parent_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
-fn name_of(path: &str) -> &str {
+pub(super) fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 

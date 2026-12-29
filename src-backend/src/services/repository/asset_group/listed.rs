@@ -20,6 +20,11 @@ struct StoredSeed {
 }
 
 impl GroupSeed {
+    /// 照插件的规则自动成的组：编号和标题。用户手动合成的没有。
+    pub(in super::super) fn automatic(&self) -> Option<(&str, &str)> {
+        (!self.0.manual).then_some((self.0.key.as_str(), self.0.title.as_str()))
+    }
+
     /// 存进索引的写法。
     pub(in super::super) fn stored(&self) -> Result<String, serde_json::Error> {
         let seed = &self.0;

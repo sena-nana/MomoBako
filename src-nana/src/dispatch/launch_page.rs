@@ -173,7 +173,7 @@ fn picture(
 }
 
 /// 缩到最长边不超过 `edge`，编成 data URL。
-fn shrunk(pixels: PreviewPixels, edge: u32) -> Result<(String, (u32, u32)), String> {
+pub(super) fn shrunk(pixels: PreviewPixels, edge: u32) -> Result<(String, (u32, u32)), String> {
     let size = (pixels.width, pixels.height);
     let long = size.0.max(size.1).max(1);
     let small = if long > edge {

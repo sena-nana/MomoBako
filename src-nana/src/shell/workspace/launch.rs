@@ -136,7 +136,6 @@ impl WorkspaceState {
                         counts.updated_assets,
                         counts.deleted_assets,
                         counts.created_events,
-                        counts.hardlink_candidates,
                     ]
                     .map(|count| count.to_string());
                     self.startup.log(
@@ -149,7 +148,6 @@ impl WorkspaceState {
                             ("updatedAssets", Some(numbers[2].as_str())),
                             ("deletedAssets", Some(numbers[3].as_str())),
                             ("createdEvents", Some(numbers[4].as_str())),
-                            ("hardlinkCandidates", Some(numbers[5].as_str())),
                         ],
                     );
                     self.begin_snapshot(repo_id);

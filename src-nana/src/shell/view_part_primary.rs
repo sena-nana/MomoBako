@@ -14,6 +14,7 @@ use nana_ui::runtime::{
 };
 
 use super::commands::keys_page::KeysSignals;
+use super::duplicates::view::DuplicateSignals;
 use super::hot::HotSignals;
 use super::inspect_search_view::{SearchPanelSignals, SearchPanelView};
 use super::operations::view::OperationSignals;
@@ -48,6 +49,8 @@ pub(crate) enum RouteKey {
     Operations,
     /// 标签。
     Tags,
+    /// 重复的。
+    Duplicates,
     /// 有仓库时的搜索结果。
     Search,
     /// 还没有资源库时的搜索面板。
@@ -91,6 +94,7 @@ impl RouteKey {
                 | WorkspacePanel::Continue
                 | WorkspacePanel::Operations
                 | WorkspacePanel::Tags
+                | WorkspacePanel::Duplicates
                 | WorkspacePanel::SmartFolder
                 | WorkspacePanel::Playlist => Self::Empty,
             },
@@ -101,6 +105,7 @@ impl RouteKey {
                 WorkspacePanel::Continue => Self::Continue,
                 WorkspacePanel::Operations => Self::Operations,
                 WorkspacePanel::Tags => Self::Tags,
+                WorkspacePanel::Duplicates => Self::Duplicates,
                 WorkspacePanel::Playlist => Self::Playlists,
                 WorkspacePanel::Logs => Self::Logs,
                 WorkspacePanel::Extensions => Self::Extensions,
@@ -130,6 +135,7 @@ fn route_view(route: RouteKey, signals: RouteSignals, hot: HotSignals) -> AnyVie
         RouteKey::Continue => super::route_continue::view(signals.continues),
         RouteKey::Operations => super::operations::view::view(signals.operations),
         RouteKey::Tags => super::tags::page::view(signals.tags),
+        RouteKey::Duplicates => super::duplicates::view::view(signals.duplicates),
         RouteKey::Playlists => super::route_playlists::view(signals.playlists, hot),
     }
 }
@@ -150,6 +156,7 @@ pub(crate) struct RouteSignals {
     clients: ClientSignals,
     operations: OperationSignals,
     tags: TagsSignals,
+    duplicates: DuplicateSignals,
     playlists: PlaylistRouteSignals,
 }
 
@@ -167,6 +174,7 @@ impl RouteSignals {
             clients: ClientSignals::new(model),
             operations: OperationSignals::new(model),
             tags: TagsSignals::new(model),
+            duplicates: DuplicateSignals::new(model),
             playlists: PlaylistRouteSignals::new(model),
         }
     }
@@ -190,6 +198,7 @@ impl RouteSignals {
             RouteKey::Clients => self.clients.write(model),
             RouteKey::Operations => self.operations.write(model),
             RouteKey::Tags => self.tags.write(model),
+            RouteKey::Duplicates => self.duplicates.write(model),
             RouteKey::Playlists => self.playlists.write(model),
         }
     }

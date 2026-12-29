@@ -46,7 +46,7 @@ pub enum FailureSource {
     Directory,
     /// 侧栏文件夹树读取。
     FolderTree,
-    /// 文件夹树的「刷新」：同步仓库，再重读摘要、硬链接候选和目录树。
+    /// 文件夹树的「刷新」：同步仓库，再重读摘要和目录树。
     Sync,
     /// 合集和文件夹说明的读写。
     Collections,
@@ -60,6 +60,8 @@ pub enum FailureSource {
     Files,
     /// 撤销和重做：没有可撤的、现在不能撤，或者有几项没退回。
     Operation,
+    /// 「重复的」：没并成，或者现在不能并。
+    Duplicates,
     /// 把东西收进资源库。
     Gather,
     /// 标签的读取、改名、合并和分组。

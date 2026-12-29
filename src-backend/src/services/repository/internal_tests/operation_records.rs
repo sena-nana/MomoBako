@@ -341,6 +341,19 @@ fn schema_6_gains_the_new_tables() {
             [],
         )
         .expect("downgrade");
+    // 旧版本登记着等用户确认的硬链接，升级时清掉；已经建好的硬链接留着。
+    connection
+        .execute_batch(
+            "CREATE TABLE hardlink_candidates (candidate_id TEXT PRIMARY KEY, repo_id TEXT NOT NULL);
+             INSERT INTO hardlink_candidates VALUES ('c', 'r');",
+        )
+        .expect("old candidates");
+    let linked = |connection: &Connection| {
+        let sql = "SELECT COUNT(*) FROM hardlink_members";
+        let count = connection.query_row(sql, [], |row| row.get::<_, i64>(0));
+        count.expect("hardlinks")
+    };
+    let kept = linked(&connection);
     drop(connection);
 
     let detail = bench
@@ -357,6 +370,11 @@ fn schema_6_gains_the_new_tables() {
         )
         .expect("version");
     assert_eq!(version, REPO_SCHEMA_VERSION);
+    let candidates =
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'hardlink_candidates')";
+    let left = connection.query_row(candidates, [], |row| row.get::<_, bool>(0));
+    assert!(!left.expect("candidates"));
+    assert_eq!(linked(&connection), kept);
     for table in tables {
         let count = connection
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {

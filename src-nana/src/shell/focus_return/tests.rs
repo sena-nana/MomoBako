@@ -590,7 +590,7 @@ fn sidebar_create_dialogs_return_focus_to_their_buttons() {
 /// 自己弹出来的对话框（打开前没有焦点）：关掉以后焦点落在它所属的文件列表里的条目上。
 #[test]
 fn dialogs_without_an_opener_hand_focus_to_their_area() {
-    for name in ["hardlink-dialog", "export-dialog", "source-download-target"] {
+    for name in ["export-dialog", "source-download-target"] {
         let mut harness = ShellHarness::mount(scene(name));
         harness.finish_motion();
         assert!(harness.focused().is_some(), "{name}：焦点进了对话框");

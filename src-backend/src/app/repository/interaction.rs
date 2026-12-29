@@ -2,8 +2,7 @@
 
 use crate::services::repository::{
     EntryAccessRecordRequest, EntryAccessRecordResponse, EntryPage, EntryPageRequest, EntryQuery,
-    FilteredListSnapshot, HardlinkCandidateResponse, HardlinkConfirmRequest,
-    HardlinkConfirmResponse, PlaylistDetail, PlaylistItemRemoveRequest,
+    FilteredListSnapshot, PlaylistDetail, PlaylistItemRemoveRequest,
     PlaylistItemsByPathsAddRequest, PlaylistItemsOrderRequest, PlaylistMembershipIndex,
     PlaylistMembershipRequest, PlaylistMembershipSnapshot, PlaylistMutationRequest,
     PlaylistMutationResponse, PlaylistSummary, RecentAccessHistoryClearRequest,
@@ -172,22 +171,6 @@ impl RepositoryInteractionService {
     ) -> Result<RepositoryActionMutationResponse, String> {
         self.runtime
             .write(move |state| state.set_repository_action_enabled(request))
-    }
-
-    pub fn list_hardlink_candidates(
-        &self,
-        repo_id: String,
-    ) -> Result<HardlinkCandidateResponse, String> {
-        self.runtime
-            .read(move |state| state.list_hardlink_candidates(&repo_id))
-    }
-
-    pub fn confirm_hardlink_candidate(
-        &self,
-        request: HardlinkConfirmRequest,
-    ) -> Result<HardlinkConfirmResponse, String> {
-        self.runtime
-            .write(move |state| state.confirm_hardlink_candidate(request))
     }
 
     pub fn record_entry_access(

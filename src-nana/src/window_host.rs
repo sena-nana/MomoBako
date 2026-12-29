@@ -92,6 +92,9 @@ pub(crate) fn after_update(
 ///
 /// 到点的计时器、松手放下、框选换了选择都在准备帧里归约，排下的可能是任何一处的事；和一条消息归约完一样，
 /// 当场由 `hand_over` 全部取走（产品里是 [`crate::dispatch::queued`]），不等下一条消息来了才做。
+///
+/// 派发排在界面同步之后，这一帧画的是派发以前的样子：派发只取走排下的事、把结果当消息送回来，不能直接改界面
+/// 状态，改了这一帧画不出来，也没有谁再叫它画。
 pub(crate) fn prepare_shell(
     app: &mut MomoBakoApplication,
     window: &mut ApplicationWindow,
@@ -191,6 +194,7 @@ pub(crate) fn pass_timer_time(shell: &mut ShellViewModel, step_ms: u64) {
     shell.sidebar.tick_hover(step_ms);
     shell.sidebar.pass_requery_time(step_ms);
     shell.operation.pass_time(step_ms);
+    shell.duplicates.pass_time(step_ms);
     shell.motion.pass_time(step_ms);
     pass_image_view(shell, step_ms);
 }
@@ -210,6 +214,7 @@ pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
         clients_open(shell)
             .then(|| shell.clients.due_in())
             .flatten(),
+        crate::shell::duplicates::due_in(shell),
     ]
     .into_iter()
     .flatten()
@@ -229,6 +234,7 @@ pub(crate) fn run_timers(shell: &mut ShellViewModel, step_ms: u64) {
     if clients_open(shell) {
         shell.clients.tick(step_ms);
     }
+    crate::shell::duplicates::tick(shell, step_ms);
     if shell.operation.tick(step_ms) {
         shell.mark_surface_dirty();
         shell.follow_task_fills();

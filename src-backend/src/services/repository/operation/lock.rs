@@ -1,7 +1,7 @@
 //! 恢复锁：同一个资源库同时只有一个进程在动文件、收拾上次断掉的事。
 //!
 //! 锁在资源库数据库旁边的一个空文件上，由系统管，进程没了自动放开。同一进程里已经靠写锁排队，这里防的是
-//! 同时开了两个 MomoBako。
+//! 同时开了两个 MomoBako。做到一半让一让的事把它借给同一进程里的别人，见 `turn`。
 
 use std::fs::TryLockError;
 
@@ -14,7 +14,8 @@ const ATTEMPTS: usize = 30;
 
 /// 拿着的锁，放下就放开。
 pub(super) struct OperationLock {
-    _file: File,
+    path: PathBuf,
+    file: Arc<File>,
 }
 
 impl OperationLock {
@@ -46,8 +47,22 @@ impl OperationLock {
         service_root: &Path,
         repo: &RepositoryRecord,
     ) -> Result<Option<Self>, String> {
-        let file = try_lock(&lock_path(service_root, repo)?)?;
-        Ok(file.map(|file| Self { _file: file }))
+        let path = lock_path(service_root, repo)?;
+        let file = match turn::borrow_lock(&path) {
+            Some(file) => Some(file),
+            None => try_lock(&path)?.map(Arc::new),
+        };
+        Ok(file.map(|file| Self { path, file }))
+    }
+
+    /// `operation_id` 这件事还没做完，先把锁借给同一进程里的别人。放下交回的就收回来。
+    pub(super) fn lend(&self, operation_id: &str) -> Lent {
+        Lent::new(&self.path, operation_id, self.file.clone())
+    }
+
+    /// 是哪几件还没做完的事借出来的。
+    pub(super) fn lenders(&self) -> Vec<String> {
+        turn::lenders(&self.path)
     }
 }
 

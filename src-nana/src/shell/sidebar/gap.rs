@@ -251,9 +251,9 @@ pub enum EscapeLayer {
     RepositoryPopover,
     /// 导出对话框。关掉它不影响正在导的。
     Export,
-    /// 文件页的浮层：硬链接确认 → 文件对话框，文件操作进行中不关。右键菜单开着时
+    /// 文件页的对话框，文件操作进行中不关。右键菜单开着时
     /// Escape 由框架交给菜单，不在这里。
-    Files(super::super::files::FilesLayer),
+    Files,
     /// 正在改的一条条件，见 `conditions/editor.rs`。
     Condition,
     /// 全屏看图，回到预览页。
@@ -285,8 +285,8 @@ pub fn escape_layer(model: &super::super::ShellViewModel) -> Option<EscapeLayer>
         EscapeLayer::RepositoryPopover
     } else if model.take.export.dialog.is_some() {
         EscapeLayer::Export
-    } else if let Some(layer) = model.files.escape_layer() {
-        EscapeLayer::Files(layer)
+    } else if model.files.dialog_escapes() {
+        EscapeLayer::Files
     } else if model.conditions.editing.is_some() {
         EscapeLayer::Condition
     } else if model.image_view.is_full() {
@@ -321,7 +321,7 @@ pub fn dismiss_top(model: &mut super::super::ShellViewModel) -> bool {
         EscapeLayer::DownloadTarget => super::super::admin::source_target::cancel(model),
         EscapeLayer::RepositoryPopover => {}
         EscapeLayer::Export => super::super::take::close_export(model),
-        EscapeLayer::Files(_) => return model.files.dismiss_overlay(),
+        EscapeLayer::Files => return model.files.dismiss_overlay(),
         EscapeLayer::Condition => model.conditions.editing = None,
         EscapeLayer::ImageFull => super::super::image_view::leave_full(model),
         EscapeLayer::FontTable => super::super::font_page::close_table(model),

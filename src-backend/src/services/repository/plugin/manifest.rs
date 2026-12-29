@@ -382,6 +382,14 @@ pub(super) fn declared_text(declared: &serde_json::Value, key: &str) -> String {
         .to_string()
 }
 
+/// 清单 `contributes.nearbyFiles.extensions`：这些格式里写着旁边别的文件，移走旁边的它会缺东西。
+pub(in super::super) fn nearby_extensions_of(manifest: &PluginManifest) -> Vec<String> {
+    let declared = manifest.contributes.get("nearbyFiles");
+    declared.map_or_else(Vec::new, |declared| {
+        declared_extensions(declared, "extensions")
+    })
+}
+
 pub(super) fn declared_extensions(declared: &serde_json::Value, key: &str) -> Vec<String> {
     declared
         .get(key)

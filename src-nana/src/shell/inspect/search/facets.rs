@@ -192,6 +192,7 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
         covers.extend(crate::shell::operations::covers(model));
         covers.extend(crate::shell::files_view::place_heading::covers(model));
         covers.extend(crate::shell::tags::covers(model));
+        covers.extend(crate::shell::duplicates::covers(model));
         covers.extend(model.gather.covers());
         covers
     };

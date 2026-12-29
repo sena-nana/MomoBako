@@ -1,6 +1,7 @@
 //! Mutsuki 长任务到现有 RepositoryService 的领域调用适配。
 
 use std::{
+    cell::{Cell, RefCell},
     sync::{Mutex, MutexGuard, TryLockError},
     thread,
     time::Duration,
@@ -16,10 +17,11 @@ use crate::services::plugin_permissions::LibraryOwner;
 use crate::services::repository::{
     copy_entries, download_playlist_with_progress_cancellable, draw_until_current, free_bytes,
     import_eagle_library, CancellationCheck, CoverFrom, DownloaderPlaylistRequest,
-    EntryDeleteRequest, EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest,
-    Gather, GatherProgress, Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled,
-    OperationProgress, Permit, PluginLookupHost, RepositoryMutationResponse, RepositoryState,
-    SyncResult, TagChange, Take, TakeProgress, TakeRequest,
+    DuplicateMergeProgress, DuplicateMergeResponse, EntryDeleteRequest, EntryDeleteResponse,
+    EntryPlaybackProgressEvent, EntryPlaybackRequest, Gather, GatherProgress, Lookup,
+    LookupProgress, MetadataLookupRequest, NeverCancelled, OperationOutcome, OperationProgress,
+    Permit, PluginLookupHost, RepositoryMutationResponse, RepositoryState, SyncRequest, SyncResult,
+    TagChange, Take, TakeProgress, TakeRequest, WriteHold,
 };
 use crate::services::runtime::{sync_watched_paths, RepositoryRuntime};
 
@@ -150,17 +152,7 @@ impl<'a> RepositoryTaskExecutor<'a> {
                     self.write(|state| self.delete_entries(state, request)),
                 )
             }
-            PROTOCOL_OPERATION_APPLY => finish_operation(
-                task,
-                events,
-                self.write(|state| {
-                    state.apply_operation(
-                        decode_request(task)?,
-                        self.cancellation,
-                        &mut |progress| self.report_live(progress),
-                    )
-                }),
-            ),
+            PROTOCOL_OPERATION_APPLY => finish_operation(task, events, self.apply_operation(task)),
             PROTOCOL_ORGANIZE_RUN => finish_operation(
                 task,
                 events,
@@ -181,6 +173,9 @@ impl<'a> RepositoryTaskExecutor<'a> {
                     )
                 }),
             ),
+            PROTOCOL_DUPLICATES_MERGE => {
+                finish_operation(task, events, self.merge_duplicates(task))
+            }
             PROTOCOL_REPOSITORY_ACTION_RUN => finish_operation(
                 task,
                 events,
@@ -287,7 +282,49 @@ impl<'a> RepositoryTaskExecutor<'a> {
             work()
         };
         let state = &self.runtime.repository_state;
-        state.sync_repository_in_steps(decode_request(task)?, &locked, self.cancellation)
+        let request = decode_request::<SyncRequest>(task)?;
+        let repo_id = request.repo_id.clone();
+        let result = state.sync_repository_in_steps(request, &locked, self.cancellation)?;
+        // 查重要的图片指纹在后台慢慢算，同步的结果不等它。
+        if let Err(error) = state.look_at_pictures(&repo_id) {
+            crate::app_log!(
+                "warn",
+                "repository.duplicates",
+                "lookNotStarted",
+                "同步以后没能开始在后台看图。",
+                serde_json::json!({ "repoId": repo_id, "error": error })
+            );
+        }
+        Ok(result)
+    }
+
+    /// 撤销或重做一件事。项数多的中间隔一会儿让出写锁。
+    fn apply_operation(&self, task: &Task) -> Result<OperationOutcome, String> {
+        let turn = WriteTurn::new(&self.runtime.write_lock, self.cancellation);
+        let state = &self.runtime.repository_state;
+        let mut outcome = None;
+        turn.hold(&mut || {
+            let request = decode_request(task)?;
+            let applied =
+                state.apply_operation(request, &turn, self.cancellation, &mut |progress| {
+                    self.report_live(progress)
+                })?;
+            outcome = Some(applied);
+            Ok(())
+        })?;
+        outcome.ok_or_else(|| "撤销或重做没有结果".to_string())
+    }
+
+    /// 重复的并成一份：核对内容时不占写锁，合并时隔一会儿让一让。
+    fn merge_duplicates(&self, task: &Task) -> Result<DuplicateMergeResponse, String> {
+        let turn = WriteTurn::new(&self.runtime.write_lock, self.cancellation);
+        let report = |progress: DuplicateMergeProgress| {
+            if let Err(error) = self.report_live(progress) {
+                eprintln!("merge progress could not be encoded: {error}");
+            }
+        };
+        let state = &self.runtime.repository_state;
+        state.merge_duplicates(decode_request(task)?, &turn, self.cancellation, &report)
     }
 
     /// 走收集口的几种：取东西时不占写锁，放进库里时才占一次。
@@ -414,6 +451,49 @@ impl<'a> RepositoryTaskExecutor<'a> {
         )
         .map_err(|error| operation_error(task, error))?;
         encode_result(task, response, events)
+    }
+}
+
+/// 做很久的事怎么占写锁。头一次排队时可以取消；做起来以后再占回来要等到为止，半路丢下会停在一半。
+struct WriteTurn<'a> {
+    lock: &'a Mutex<()>,
+    cancellation: &'a dyn CancellationCheck,
+    held: RefCell<Option<MutexGuard<'a, ()>>>,
+    begun: Cell<bool>,
+}
+
+impl<'a> WriteTurn<'a> {
+    fn new(lock: &'a Mutex<()>, cancellation: &'a dyn CancellationCheck) -> Self {
+        Self {
+            lock,
+            cancellation,
+            held: RefCell::new(None),
+            begun: Cell::new(false),
+        }
+    }
+
+    fn take(&self) -> Result<(), String> {
+        let guard = match self.begun.replace(true) {
+            false => acquire_cancellable_lock(self.lock, self.cancellation),
+            true => acquire_cancellable_lock(self.lock, &NeverCancelled),
+        }?;
+        self.held.replace(Some(guard));
+        Ok(())
+    }
+}
+
+impl WriteHold for WriteTurn<'_> {
+    fn hold(&self, work: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+        self.take()?;
+        let done = work();
+        self.held.take();
+        done
+    }
+
+    fn outside(&self, work: &mut dyn FnMut()) -> Result<(), String> {
+        self.held.take();
+        work();
+        self.take()
     }
 }
 

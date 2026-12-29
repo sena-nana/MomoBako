@@ -79,7 +79,7 @@ pub(crate) enum OverlayKey {
     ContinueMenu,
     /// 导出选中的或者整个资源库。
     ExportDialog,
-    /// 文件页的对话框：重命名、新建、复制、移动、导入和硬链接确认。
+    /// 文件页的对话框：重命名、新建、复制、移动和导入。
     FileDialog,
     /// 全屏看图。
     ImageFull,
@@ -153,7 +153,7 @@ impl OverlayKey {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OverlayIdentity {
     pub key: OverlayKey,
-    /// 结构：文件对话框的种类（硬链接确认还有没有下一条）、仓库弹层的页、右键菜单的目标和落点。
+    /// 结构：文件对话框的种类、仓库弹层的页、右键菜单的目标和落点。
     /// 别的浮层结构固定，是空串。
     structure: String,
 }
@@ -162,12 +162,7 @@ impl OverlayIdentity {
     pub(crate) fn of(model: &ShellViewModel) -> Option<Self> {
         let key = OverlayKey::of(model)?;
         let structure = match key {
-            // 硬链接确认在队列空了的那一刻没有内容，有了下一条时要重新建。
-            OverlayKey::FileDialog => format!(
-                "{:?}:{}",
-                model.files.dialog,
-                model.files.current_hardlink().is_some()
-            ),
+            OverlayKey::FileDialog => format!("{:?}", model.files.dialog),
             OverlayKey::RepositoryPopover => format!("{:?}", model.sidebar.popover),
             OverlayKey::FolderMenu => model
                 .sidebar

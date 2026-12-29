@@ -8,7 +8,7 @@ pub mod task;
 
 pub use plugin::PluginService;
 pub use repository::{
-    FileBrowserService, RepositoryCollections, RepositoryInteractionService,
+    FileBrowserService, RepositoryCollections, RepositoryDuplicates, RepositoryInteractionService,
     RepositoryManagementService, RepositoryQueryService, RepositoryTags,
 };
 pub use system::SystemService;

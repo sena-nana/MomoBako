@@ -19,7 +19,6 @@ pub(super) use build::{catch_up, log_failure, revisions, Revisions};
 pub(super) use lookup::{candidates, narrow_list};
 pub(super) use order::field_order;
 pub(super) use rows::{scan_rows, Scanned};
-pub(super) use worker::pause;
 
 /// 索引写法的版本，改了取值或存法就加一，旧的会自动重建。
 const INDEX_FORMAT: u32 = 4;

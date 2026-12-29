@@ -1,141 +1,6 @@
-//! 硬链接候选、协议文件夹重读、缩略图预取、复制、目录打开、回收站与 Eagle 复制的测试。
+//! 协议文件夹重读、缩略图预取、复制、目录打开、回收站与 Eagle 复制的测试。
 
 use super::*;
-
-#[test]
-fn hardlink_skip_hides_candidate_and_confirm_failure_keeps_it() {
-    let mut state = FilesState::default();
-    let ctx = writable();
-    let first = HardlinkPrompt {
-        id: "one".into(),
-        new_path: "n".into(),
-        existing_path: "e".into(),
-        size_label: "1 KB".into(),
-    };
-    let second = HardlinkPrompt {
-        id: "two".into(),
-        new_path: "n2".into(),
-        existing_path: "e2".into(),
-        size_label: "2 KB".into(),
-    };
-    state.reduce(
-        &ctx,
-        FilesMessage::HardlinksLoaded {
-            epoch: 0,
-            result: Ok(vec![first.clone(), second.clone()]),
-        },
-    );
-    assert_eq!(state.dialog, FileDialog::Hardlink);
-    assert_eq!(
-        state.current_hardlink().map(|item| item.id.as_str()),
-        Some("one")
-    );
-    state.reduce(&ctx, FilesMessage::SkipHardlink);
-    assert_eq!(
-        state.current_hardlink().map(|item| item.id.as_str()),
-        Some("two")
-    );
-    state.mutating = true;
-    state.reduce(
-        &ctx,
-        FilesMessage::HardlinkConfirmed {
-            repo_id: "repo".into(),
-            result: Err("确认失败".into()),
-        },
-    );
-    assert_eq!(
-        state.current_hardlink().map(|item| item.id.as_str()),
-        Some("two")
-    );
-    assert_eq!(state.error, "确认失败");
-    assert!(!state.mutating);
-    state.reduce(
-        &ctx,
-        FilesMessage::HardlinkConfirmed {
-            repo_id: "repo".into(),
-            result: Ok("two".into()),
-        },
-    );
-    assert!(state.current_hardlink().is_none());
-    assert_eq!(state.dialog, FileDialog::Closed);
-    assert!(first.message().contains("确认后会将新文件加入硬链接关联"));
-}
-
-#[test]
-fn silent_hardlink_refresh_keeps_dialog_skipped_and_error() {
-    let mut state = FilesState::default();
-    let ctx = writable();
-    let kept = HardlinkPrompt {
-        id: "kept".into(),
-        new_path: "old-new".into(),
-        existing_path: "old-existing".into(),
-        size_label: "1 KB".into(),
-    };
-    let fresh = HardlinkPrompt {
-        id: "fresh".into(),
-        new_path: "new".into(),
-        existing_path: "existing".into(),
-        size_label: "2 KB".into(),
-    };
-    state.hardlinks = vec![kept.clone()];
-    state.skipped_hardlinks = vec!["kept".into()];
-    state.error = "旧错误".into();
-    state.loading = true;
-
-    state.reduce(
-        &ctx,
-        FilesMessage::HardlinksRefreshed {
-            epoch: 0,
-            result: Ok(vec![fresh.clone()]),
-        },
-    );
-    assert_eq!(state.hardlinks, vec![fresh.clone()]);
-    assert_eq!(state.dialog, FileDialog::Closed);
-    assert_eq!(state.skipped_hardlinks, vec!["kept".to_string()]);
-    assert_eq!(state.error, "旧错误");
-    assert!(state.loading);
-
-    state.dialog = FileDialog::Rename;
-    state.reduce(
-        &ctx,
-        FilesMessage::HardlinksRefreshed {
-            epoch: 0,
-            result: Err("刷新失败".into()),
-        },
-    );
-    assert_eq!(state.hardlinks, vec![fresh]);
-    assert_eq!(state.dialog, FileDialog::Rename);
-    assert_eq!(state.skipped_hardlinks, vec!["kept".to_string()]);
-    assert_eq!(state.error, "旧错误");
-    assert!(state.loading);
-
-    state.reduce(
-        &ctx,
-        FilesMessage::HardlinksLoaded {
-            epoch: 0,
-            result: Ok(vec![kept.clone()]),
-        },
-    );
-    assert_eq!(state.dialog, FileDialog::Hardlink);
-    assert_eq!(state.hardlinks, vec![kept]);
-    assert!(state.skipped_hardlinks.is_empty());
-
-    state.dialog = FileDialog::Copy;
-    state.loading = false;
-    state.refresh_hardlinks_silent("");
-    assert!(state.effects.is_empty());
-    assert_eq!(state.dialog, FileDialog::Copy);
-    assert!(!state.loading);
-    assert_eq!(state.error, "旧错误");
-    state.refresh_hardlinks_silent("repo");
-    assert!(matches!(
-        state.effects.as_slice(),
-        [FilesEffect::RefreshHardlinks { repo_id, .. }] if repo_id == "repo"
-    ));
-    assert_eq!(state.dialog, FileDialog::Copy);
-    assert!(!state.loading);
-    assert_eq!(state.error, "旧错误");
-}
 
 #[test]
 fn protocol_success_reloads_without_rewriting_rows() {
@@ -153,7 +18,6 @@ fn protocol_success_reloads_without_rewriting_rows() {
             repo_id: "repo".into(),
             result: Ok(()),
             reload: true,
-            hardlinks: true,
             folder_tree: None,
         },
     );
@@ -164,10 +28,8 @@ fn protocol_success_reloads_without_rewriting_rows() {
     assert!(state.loading);
     assert!(matches!(
         state.take_effects().as_slice(),
-        [
-            FilesEffect::Browse { path, append: false, limit, .. },
-            FilesEffect::LoadHardlinks { repo_id, .. },
-        ] if path == "photos" && *limit == super::super::browse::INITIAL_PAGE_SIZE && repo_id == "repo"
+        [FilesEffect::Browse { path, append: false, limit, .. }]
+            if path == "photos" && *limit == super::super::browse::INITIAL_PAGE_SIZE
     ));
 }
 
@@ -184,7 +46,6 @@ fn protocol_failure_keeps_rows_and_dialog() {
             repo_id: "repo".into(),
             result: Err("复制失败".into()),
             reload: false,
-            hardlinks: false,
             folder_tree: None,
         },
     );
@@ -206,7 +67,6 @@ fn protocol_reload_allows_category_and_refuses_smart_folder() {
             repo_id: "repo".into(),
             result: Ok(()),
             reload: true,
-            hardlinks: false,
             folder_tree: None,
         },
     );
@@ -223,7 +83,6 @@ fn protocol_reload_allows_category_and_refuses_smart_folder() {
             repo_id: "repo".into(),
             result: Ok(()),
             reload: true,
-            hardlinks: false,
             folder_tree: None,
         },
     );

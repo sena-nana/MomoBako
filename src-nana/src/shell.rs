@@ -88,6 +88,7 @@ pub(crate) mod collections;
 mod context_menu;
 pub(crate) mod continue_list;
 pub(crate) mod design_page;
+pub(crate) mod duplicates;
 mod focus_return;
 pub(crate) mod font_page;
 pub(crate) mod gather;
@@ -116,8 +117,8 @@ pub(crate) use files::local_time::clock;
 pub(crate) use files::source_edit::SourceEditMessage;
 pub use files::{
     BatchChange, BatchMessage, BatchOutcome, ContentPage, DisplayMode, EnsuredThumbnail, FileRow,
-    FilesEffect, FilesMessage, HardlinkPrompt, OrganizeEffect, OrganizeMessage, RenameMessage,
-    RenameOutcome, VirtualQuery, display_mode_path,
+    FilesEffect, FilesMessage, OrganizeEffect, OrganizeMessage, RenameMessage, RenameOutcome,
+    VirtualQuery, display_mode_path,
 };
 pub(crate) use inspect::NativeLoad;
 pub(crate) use inspect::awaiting_stream_frame;
@@ -301,6 +302,8 @@ pub enum ShellMessage {
     Operation(operations::OperationMessage),
     /// 标签页和旧名字，见 `tags.rs`。
     Tags(tags::TagsMessage),
+    /// 「重复的」，见 `duplicates.rs`。
+    Duplicate(duplicates::DuplicateMessage),
     /// 把东西收进资源库，见 `gather.rs`。
     Gather(gather::GatherMessage),
     /// 文件夹自己会做的事，见 `watch.rs`。
@@ -436,6 +439,8 @@ pub struct ShellViewModel {
     pub(crate) tags: tags::TagsState,
     /// 改到一半的来源网址，按选中的哪几项记，换资源库也留着，见 `files/source_edit.rs`。
     pub(in crate::shell) source_edits: files::source_edit::SourceEdits,
+    /// 「重复的」，见 `duplicates.rs`。
+    pub duplicates: duplicates::DuplicatesState,
     /// 收进来的，见 `gather.rs`。
     pub gather: gather::GatherState,
     /// 正看着的文件夹自己会做的事，见 `watch.rs`。
@@ -535,6 +540,7 @@ impl Default for ShellViewModel {
             operations: operations::OperationsState::default(),
             tags: tags::TagsState::default(),
             source_edits: Default::default(),
+            duplicates: duplicates::DuplicatesState::default(),
             gather: gather::GatherState::default(),
             watch: watch::WatchState::default(),
             collections: collections::CollectionsState::default(),

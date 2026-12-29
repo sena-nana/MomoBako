@@ -201,14 +201,6 @@ pub(super) fn cases() -> Vec<Case> {
             close_button: false,
         },
         Case {
-            name: "hardlink-dialog",
-            model: || scene("hardlink-dialog"),
-            key: OverlayKey::FileDialog,
-            closes: |message| matches!(message, ShellMessage::Files(FilesMessage::SkipHardlink)),
-            busy: Some(|model| model.files.mutating = true),
-            close_button: false,
-        },
-        Case {
             name: "export-dialog",
             model: || scene("export-dialog"),
             key: OverlayKey::ExportDialog,
@@ -557,7 +549,7 @@ fn composing_in_dialog_inputs_is_never_interrupted() {
 /// 文件页的对话框原来画在文件页里，现在只在浮层里出现一份。
 #[test]
 fn file_page_dialogs_show_once_in_the_overlay() {
-    for name in ["copy-dialog", "export-dialog", "hardlink-dialog"] {
+    for name in ["copy-dialog", "export-dialog"] {
         let harness = ShellHarness::mount(scene(name));
         let root = harness.content_roots().0.expect("对话框在浮层里");
         let world = harness.document().context().world();

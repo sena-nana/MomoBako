@@ -46,6 +46,8 @@ pub enum WorkspacePanel {
     Operations,
     /// 资源库里的标签。
     Tags,
+    /// 重复的：一样的并成一份，看着像的并排比。
+    Duplicates,
     Search,
     SmartFolder,
     Playlist,

@@ -43,6 +43,11 @@ const KINDS: &[&RecordKind] = &[
     &tags::FOLDER_TAGS,
     &tags::ACTION,
     &tags::WATCH_TAGS,
+    &duplicates::DISMISSED,
+    &duplicates::PLAYLIST_ITEM,
+    &duplicates::SHORTCUT,
+    &duplicates::PROGRESS,
+    &duplicates::COVER,
 ];
 
 /// 不在资源库的数据库里、和它提交不到一起的：像磁盘上的文件那样，先记「在做」，改了，再记「完成」。
@@ -63,6 +68,19 @@ pub(in super::super) const CHANGED_SINCE: &str = "后来又改过，没有动它
 /// 种类和编号。编号可以是空的，也可以带斜杠。
 pub(super) fn split_target(target: &str) -> (&str, &str) {
     target.split_once('/').unwrap_or((target, ""))
+}
+
+/// 从名单里去掉的这一行，说的是不是 `entry` 这个文件：编号里带着它，或者哪一列写着它。
+pub(super) fn belongs_to(item: &Item, entry: &Item) -> bool {
+    let (Some(Place::Record { value: Some(row) }), Some(Place::Record { value: None })) =
+        (&item.before, &item.after)
+    else {
+        return false;
+    };
+    let is_it =
+        |text: &str| !text.is_empty() && (text == entry.target || Some(text) == entry.home());
+    let mut values = row.values().filter_map(serde_json::Value::as_str);
+    split_target(&item.target).1.split('/').any(is_it) || values.any(is_it)
 }
 
 fn kind_named(name: &str) -> Result<&'static RecordKind, String> {
@@ -264,23 +282,36 @@ fn changes<T>(
     tx: &Transaction<'_>,
     change: impl FnOnce(&Transaction<'_>, &mut Touched<'_>) -> Result<T, String>,
 ) -> Result<(T, Vec<Item>), String> {
-    let mut touched = Touched {
-        site,
-        rows: Vec::new(),
-        known: HashSet::new(),
-    };
+    let mut touched = Touched::new(site);
     let result = change(tx, &mut touched)?;
-    let mut items = Vec::new();
-    for (kind, id, before) in touched.rows {
-        let after = (kind.read)(site, tx, &id)?;
-        let Some((before, after)) = difference(before, after) else {
-            continue;
-        };
-        let place = |value| Some(Place::Record { value });
-        let target = format!("{}/{id}", kind.name);
-        items.push(Item::new(What::Record, target, place(before), place(after)));
+    Ok((result, touched.into_items(tx)?))
+}
+
+impl<'t> Touched<'t> {
+    pub(super) fn new(site: &'t Site<'t>) -> Self {
+        Self {
+            site,
+            rows: Vec::new(),
+            known: HashSet::new(),
+        }
     }
-    Ok((result, items))
+
+    /// 改完以后，变了的每一行算一项，都是做完的。
+    pub(super) fn into_items(self, tx: &Transaction<'_>) -> Result<Vec<Item>, String> {
+        let mut items = Vec::new();
+        for (kind, id, before) in self.rows {
+            let after = (kind.read)(self.site, tx, &id)?;
+            let Some((before, after)) = difference(before, after) else {
+                continue;
+            };
+            let place = |value| Some(Place::Record { value });
+            let target = format!("{}/{id}", kind.name);
+            let mut item = Item::new(What::Record, target, place(before), place(after));
+            item.state = ItemState::Done;
+            items.push(item);
+        }
+        Ok(items)
+    }
 }
 
 impl Operation<'_> {
@@ -291,28 +322,7 @@ impl Operation<'_> {
         &mut self,
         change: impl FnOnce(&Transaction<'_>, &mut Touched<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
-        let position = self.next_position();
-        let tx = self
-            .connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(db_error)?;
-        let (result, mut items) = changes(&self.site, &tx, change)?;
-        for (index, item) in items.iter_mut().enumerate() {
-            item.operation_id = self.header.operation_id.clone();
-            item.position = (position + index) as i64;
-            item.state = ItemState::Done;
-        }
-        if !items.is_empty() && !self.recorded {
-            self.header.summary = (self.describe)(counted(items.iter()));
-            insert_header(&tx, &self.header).map_err(db_error)?;
-        }
-        for item in &items {
-            insert_item(&tx, item).map_err(db_error)?;
-        }
-        tx.commit().map_err(db_error)?;
-        self.recorded |= !items.is_empty();
-        self.items.append(&mut items);
-        Ok(result)
+        self.change_and_register(None, Vec::new(), change)
     }
 
     /// 和 [`Self::change_records`] 一样，改的里面有归来源管的，提交以前整份写回去；写不回去的都不算改成。

@@ -26,7 +26,6 @@ fn copying_shows_the_operation_until_the_directory_is_reloaded() {
             repo_id: "acceptance-repo".into(),
             result: Ok(()),
             reload: true,
-            hardlinks: false,
             folder_tree: None,
         },
     );
@@ -116,7 +115,6 @@ fn multi_deletes_hand_the_row_to_the_directory_read() {
             repo_id: "acceptance-repo".into(),
             result: Ok(()),
             reload: true,
-            hardlinks: false,
             folder_tree: None,
         },
     );
@@ -150,7 +148,6 @@ fn only_multi_delete_shows_the_operation_and_failures_clear_it() {
             repo_id: "acceptance-repo".into(),
             result: Err("删除失败".into()),
             reload: false,
-            hardlinks: false,
             folder_tree: None,
         },
     );
@@ -170,7 +167,6 @@ fn only_multi_delete_shows_the_operation_and_failures_clear_it() {
             repo_id: "acceptance-repo".into(),
             result: Err("删除失败".into()),
             reload: false,
-            hardlinks: false,
             folder_tree: None,
         },
     );
@@ -199,7 +195,6 @@ fn trash_count_follows_the_snapshot_after_delete_and_empty() {
             repo_id: "acceptance-repo".into(),
             result: Ok(()),
             reload: true,
-            hardlinks: false,
             folder_tree: None,
         },
     );
@@ -237,7 +232,6 @@ fn trash_count_follows_the_snapshot_after_delete_and_empty() {
             repo_id: "acceptance-repo".into(),
             result: Err("删除失败".into()),
             reload: false,
-            hardlinks: false,
             folder_tree: None,
         },
     );

@@ -46,7 +46,6 @@ pub struct SyncResult {
     pub unchanged_assets: i64,
     pub deleted_assets: i64,
     pub created_events: i64,
-    pub hardlink_candidates: i64,
     /// 页面上看得见的有没有变：素材、文件夹，或者来源管理的那些。
     #[serde(default)]
     pub changed: bool,
@@ -62,7 +61,7 @@ pub struct RevisionRestoreRequest {
 }
 
 /// 给一批素材加减标签、设评分，或者各写各的字段。至少要改一样。
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct MetadataBatchRequest {
     pub repo_id: String,

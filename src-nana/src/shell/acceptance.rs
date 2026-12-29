@@ -71,6 +71,7 @@ mod collection_scenes;
 mod condition_scenes;
 pub(super) mod continue_scenes;
 mod design_scenes;
+pub(super) mod duplicate_scenes;
 #[cfg(test)]
 pub(super) use design_scenes::answer_designs;
 mod ebook_scenes;
@@ -162,6 +163,7 @@ fn all() -> impl Iterator<Item = Scene> {
         continue_scenes::SCENES,
         client_scenes::SCENES,
         operation_scenes::SCENES,
+        duplicate_scenes::SCENES,
         gather_scenes::SCENES,
         collection_scenes::SCENES,
         tag_scenes::SCENES,
