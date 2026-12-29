@@ -251,16 +251,7 @@ impl ApplicationState for MomoBakoApplication {
         context: &RuntimeProgramContext<Self::Message>,
     ) {
         let step = self.host.frames.step(std::time::Instant::now());
-        if crate::shell::poll_timers(&mut self.shell, step) {
-            dispatch::inspect::effects(self, context);
-        }
-        window_host::prepare_motion(&mut self.shell, self.view.as_mut(), window, step);
-        // 空闲预取在准备帧里排下解码请求（`drive_prefetch`）：这一帧就交出去，不等下一条消息来了才解码。
-        dispatch::files::effects(self, context);
-        // 隔够了的静默重查也在准备帧里排下。
-        dispatch::sidebar::effects(self, context);
-        dispatch::motion::effects(self, context);
-        dispatch::clients::effects(self, context);
+        window_host::prepare_shell(self, window, step, |app| dispatch::queued(app, context));
         if let Some(message) = shell::load_more_if_sentinel_near(&mut self.shell, &window.document)
         {
             context.dispatch(message);
@@ -347,7 +338,7 @@ impl ApplicationState for MomoBakoApplication {
             };
         }
         self.shell.reduce(message);
-        dispatch::after_reduce(self, context);
+        dispatch::queued(self, context);
         window_host::after_update(self, context);
         let maximized = context.geometry().maximized;
         let window_commands = self.shell.input.take_platform_commands(*id, maximized);
@@ -441,7 +432,7 @@ impl ApplicationState for MomoBakoApplication {
         window_host::next_timer_in_ms(&self.shell).map(|due_in| self.host.frames.deadline(due_in))
     }
 
-    /// 计时器到点：拨钟并触发到点的计时器，把排下的检视和文件请求交出去。界面要跟着变（有过归约、标了脏
+    /// 计时器到点：拨钟并触发到点的计时器，把排下的请求交出去。界面要跟着变（有过归约、标了脏
     /// 或者动图换了帧）时画一帧，只排了预取解码时不画。
     fn wake(
         &mut self,
@@ -455,15 +446,9 @@ impl ApplicationState for MomoBakoApplication {
             timer_ms,
             motion_ms: 0,
         };
-        if crate::shell::poll_timers(&mut self.shell, step) {
-            dispatch::inspect::effects(self, context);
-        }
+        crate::shell::poll_timers(&mut self.shell, step);
         window_host::run_timers(&mut self.shell, timer_ms);
-        dispatch::files::effects(self, context);
-        // 隔够了的静默重查也在准备帧里排下。
-        dispatch::sidebar::effects(self, context);
-        dispatch::motion::effects(self, context);
-        dispatch::clients::effects(self, context);
+        dispatch::queued(self, context);
         if self.shell.revision != revision
             || self.shell.surface_dirty
             || self.shell.motion.take_redraw()

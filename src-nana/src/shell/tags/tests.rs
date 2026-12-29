@@ -11,6 +11,7 @@ use super::old_name::{OldNameMessage, answer_new, asset_draft, old_name_message,
 use super::*;
 use crate::backend::services::mutsuki_runner::PROTOCOL_TAG_CHANGE;
 use crate::backend::services::repository::{TagChangeFailure, TaskProgressSnapshot};
+use crate::dispatch::task_guard::tests::InlineHost;
 
 const OTHER: &str = "另一个资源库";
 
@@ -445,6 +446,96 @@ fn dragging_a_tag_moves_it_or_asks_to_merge() {
     );
     assert!(says(&harness, "把「角色」并进「人物」？"));
     assert!(harness.model.tags.selected().is_none(), "拖动不算点它");
+}
+
+/// 松手那一帧就交给服务，不等下一条消息：换组和「会改掉什么」都一样。
+#[test]
+fn a_drop_is_handed_over_in_the_same_frame() {
+    let part = super::super::files_view::style::key_part;
+    for (to, sent) in [
+        (format!("tags-group-spot-{}", part("group-题材")), "edited"),
+        (format!("tags-tag-{}", part("人物")), "previewed"),
+    ] {
+        let mut harness = ShellHarness::mount_at(plain(), 1440.0, 900.0);
+        let at = |harness: &ShellHarness, key: &str| {
+            harness.center(harness.keyed(key).expect("在页面上"))
+        };
+        let from = at(&harness, &format!("tags-tag-{}", part("角色")));
+        let to = at(&harness, &to);
+        let mut messages = harness.drag_messages(from, to);
+        let released = messages.pop().expect("松手");
+        for message in messages {
+            harness.apply(message);
+            harness.frame();
+        }
+        harness.apply(released);
+        let host = InlineHost::new();
+        harness.prepare(|app| crate::dispatch::tags::effects(app, &host));
+        // 服务没起来，照样当场交回：交回来了就是真的派出去过。
+        let delivered = host.delivered.borrow();
+        let answered = delivered.iter().any(|message| match message {
+            ShellMessage::Tags(TagsMessage::Edited { result, .. }) => {
+                sent == "edited" && result.is_err()
+            }
+            ShellMessage::Tags(TagsMessage::Change(ChangeMessage::Previewed {
+                result, ..
+            })) => sent == "previewed" && result.is_err(),
+            _ => false,
+        });
+        assert!(answered, "{sent}：一共 {} 条", delivered.len());
+    }
+}
+
+/// 节点现在画在窗口的哪儿，算上滚动。
+fn shown_at(harness: &ShellHarness, key: &str) -> (f32, f32) {
+    let node = harness.keyed(key).expect("在页面上");
+    let (x, y) = harness.center(node);
+    let world = harness.document().context().world();
+    world.layout_pointer_position(node, x, y).expect("看得到")
+}
+
+/// 页面往下滚过以后，放下的地方照眼前看到的算，不照滚动以前的。
+#[test]
+fn a_drop_after_scrolling_lands_on_what_is_under_the_pointer() {
+    let part = super::super::files_view::style::key_part;
+    let mut harness = ShellHarness::mount_at(plain(), 1000.0, 420.0);
+    let chip = |name: &str| format!("tags-tag-{}", part(name));
+    let (x, before) = shown_at(&harness, &chip("人物"));
+    harness.wheel(x, before, -160.0);
+    harness.frame();
+    let after = shown_at(&harness, &chip("人物")).1;
+    assert!(after < before - 40.0, "滚动了：{before} -> {after}");
+
+    // 露在眼前的每个组名都试一遍，拖过去就是它。
+    let visible = |y: f32| (150.0..400.0).contains(&y);
+    let list = harness.model.tags.list().expect("读好了").clone();
+    let mut tried = 0;
+    for group in &list.groups {
+        let spot = format!("tags-group-spot-{}", part(&group.group_id));
+        let to = shown_at(&harness, &spot);
+        let mut names = list.tags.iter().map(|tag| &tag.name);
+        let from = names.find(|name| {
+            let y = shown_at(&harness, &chip(name)).1;
+            !group.tags.contains(name) && visible(y)
+        });
+        let Some(name) = from.filter(|_| visible(to.1)) else {
+            continue;
+        };
+        let from = shown_at(&harness, &chip(name));
+        harness.model.tags.take_effects();
+        for message in harness.drag_messages(from, to) {
+            harness.apply(message);
+            harness.frame();
+        }
+        let effects = harness.model.tags.take_effects();
+        let moved = effects.iter().any(|effect| {
+            matches!(effect, TagsEffect::Edit { edit: TagEdit::Save(request), .. }
+                if request.name == *name && request.group_id.as_ref() == Some(&group.group_id))
+        });
+        assert!(moved, "「{name}」拖到「{}」：{effects:?}", group.name);
+        tried += 1;
+    }
+    assert!(tried > 0, "滚过以后还有组名露着");
 }
 
 /// 拖动取消时什么也不改。

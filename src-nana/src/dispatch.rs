@@ -1,7 +1,7 @@
 //! 领域服务派发层：把壳层的意图交给 `momobako-backend` 的应用服务，结果作为新消息回到事件循环。
 //!
 //! 壳层（`shell`）只归约状态、排出副作用，不碰服务；这里是唯一调用服务的地方。每次 `update` 在归约之后调用
-//! [`after_reduce`]，依次取走各表面排下的副作用（`take_effects`），交给对应的子模块。
+//! [`queued`]，依次取走各表面排下的副作用（`take_effects`），交给对应的子模块。
 //!
 //! 每个子模块对应壳层的一个表面，入口都叫 `effects`。任务一律经 [`task_guard::spawn_service`] 提交到 NanaUI 的
 //! 任务线程：服务没起来、任务排不进去或任务 panic 时，按失败消息送回，界面不会停在进行中。服务调用是同步的，
@@ -44,11 +44,9 @@ pub(crate) mod watch;
 pub(crate) mod waveform;
 pub(crate) mod workspace;
 
-/// 归约之后：按固定顺序取走各表面的副作用交给领域服务。工作台在前（换仓库会先停播放），文件和检查器在后。
-pub(crate) fn after_reduce(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+/// 按固定顺序取走各表面排下的副作用交给领域服务。工作台在前（换仓库会先停播放），文件和检查器在后。
+/// 归约一条消息以后、准备一帧以后、计时器到点以后都调。
+pub(crate) fn queued(app: &mut MomoBakoApplication, context: &RuntimeProgramContext<ShellMessage>) {
     workspace::effects(app, context);
     player::effects(app, context);
     admin::effects(app, context);
