@@ -4,10 +4,12 @@
 //! 都能照着登记的接着写完（`recover.rs` 照平常重做这一项，已经写过的那几件跳过）。取消或者写不下去时先记成
 //! 「在退」，再一批批写回去，退完就当没有做过；退到一半断电，下次接着退完。
 //!
+//! 撤销和重做一整批次序也分批写（[`Runner::order_in_steps`]），登记还是原来那一项，断了照样接着走完。
+//!
 //! 只有登记的那一项全写完了，`close` 里的改动（照不照手动的看）才在最后一个事务里跟上，所以没写完时谁也看不到。
 
 use super::handle::Operation;
-use super::records::{split_target, Touched};
+use super::records::{is_placement_order, split_target, Touched};
 use super::*;
 
 /// 要分批写的一项。
@@ -146,6 +148,50 @@ impl Operation<'_> {
         let tx = self.connection.transaction().map_err(db_error)?;
         (slices.write)(&self.site, &tx, index, direction)?;
         tx.commit().map_err(db_error)
+    }
+}
+
+impl Runner<'_, '_> {
+    /// 撤销、重做一整批次序：要写的多时先记「在做」，再一批批写，隔一会儿让出写锁。做完了交回真；不用分批的
+    /// 交回假，照平常走。写到一半出错时停在「在做」，下次动这个资源库时接着走完，不能当成没做成接着做后面的。
+    pub(super) fn order_in_steps(
+        &mut self,
+        index: usize,
+        direction: Direction,
+    ) -> Result<bool, String> {
+        let item = &self.items[index];
+        let waiting = match direction {
+            Direction::Forward => matches!(item.state, ItemState::Pending | ItemState::Moving),
+            Direction::Back => matches!(
+                item.state,
+                ItemState::Done | ItemState::Moving | ItemState::Undoing
+            ),
+        };
+        if !waiting || !is_placement_order(item) {
+            return Ok(false);
+        }
+        let Some(steps) = records::order_steps(self.site, self.connection, item, direction)? else {
+            return Ok(false);
+        };
+        self.connection
+            .execute_batch(WIDE_CACHE)
+            .map_err(db_error)?;
+        let (started, landed) = match direction {
+            Direction::Forward => (ItemState::Moving, ItemState::Done),
+            Direction::Back => (ItemState::Undoing, ItemState::Undone),
+        };
+        self.mark(index, started, None)?;
+        let id = split_target(&self.items[index].target).1.to_string();
+        for step in &steps {
+            self.rest_if_due()?;
+            let tx = self.connection.transaction().map_err(db_error)?;
+            collections::write_order_step(self.site, &tx, &id, step)?;
+            tx.commit().map_err(db_error)?;
+            #[cfg(test)]
+            test_support::operation_crash_point("stepped");
+        }
+        self.mark(index, landed, None)?;
+        Ok(true)
     }
 }
 

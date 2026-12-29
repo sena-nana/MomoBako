@@ -351,7 +351,7 @@ fn an_order_cut_short_is_finished_next_time() {
         }));
         assert!(cut.is_err(), "{point}");
         assert!(!state_of(&bench).1, "{point}：没写完时不照手动的看");
-        recover_operations(&bench.state, &bench.repo_id).expect("收拾");
+        recover_operations(&bench.state, &bench.repo_id, &Alone).expect("收拾");
         let expected = vec!["图/b.png", "图/a.png", "图/内/c.png"];
         assert_eq!(state_of(&bench), (expected, true), "{point}");
         assert_eq!(bench.list().len(), 1);
@@ -409,7 +409,7 @@ fn a_cancelled_order_leaves_nothing_behind() {
     set_operation_crash(Some(("sliced back", 0)));
     let last = CancelAt((cancelled - 1).into());
     assert!(catch_unwind(AssertUnwindSafe(|| run(&last))).is_err());
-    recover_operations(&bench.state, &bench.repo_id).expect("收拾");
+    recover_operations(&bench.state, &bench.repo_id, &Alone).expect("收拾");
     assert_eq!((placements(&bench), state_of(&bench).1), (0, false));
 }
 

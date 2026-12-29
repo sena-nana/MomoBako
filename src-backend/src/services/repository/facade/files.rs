@@ -260,8 +260,12 @@ impl RepositoryState {
     }
 
     /// 打开资源库时把上次断掉的事收拾好；整理计划除外，那个要问用户。
-    pub fn recover_operations(&self, repo_id: &str) -> Result<(), String> {
-        operation::recover_operations(self, repo_id)
+    pub(crate) fn recover_operations(
+        &self,
+        repo_id: &str,
+        turn: &dyn WriteHold,
+    ) -> Result<(), String> {
+        operation::recover_operations(self, repo_id, turn)
     }
 
     /// 按模板算出每个文件的新位置，不移动。

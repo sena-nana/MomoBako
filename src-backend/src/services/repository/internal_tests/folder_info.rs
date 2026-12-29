@@ -321,7 +321,7 @@ fn a_purge_cut_short_still_forgets_the_folder() {
         if !by_sync {
             bench
                 .state
-                .recover_operations(&bench.repo_id)
+                .recover_operations(&bench.repo_id, &Alone)
                 .expect("recover");
         }
         fs::create_dir_all(bench.folder.join("图")).expect("新建");

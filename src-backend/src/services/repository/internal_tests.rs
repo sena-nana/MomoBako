@@ -38,6 +38,7 @@ mod operation_places;
 mod operation_records;
 mod operation_recovery;
 mod operation_scale;
+mod order_steps;
 mod organize;
 mod permissions;
 mod plugin_ui_actions;

@@ -6,7 +6,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{sync_watched_paths, RepositoryRuntime};
-use crate::services::repository::RepositoryState;
+use crate::services::mutsuki_runner::WriteTurn;
+use crate::services::repository::{NeverCancelled, RepositoryState, WriteHold};
 
 /// 限时排队时每隔多久看一次轮到没有。
 const RETRY_EVERY: Duration = Duration::from_millis(5);
@@ -51,6 +52,26 @@ impl RepositoryRuntime {
         let result = self
             .take_turn(until)
             .and_then(|_guard| operation(&self.repository_state));
+        if let Err(error) = &result {
+            log_runtime_operation_error("writeFailed", "资源库写入操作失败。", error);
+        }
+        result
+    }
+
+    /// 占着写锁做，做得久的能隔一会儿让一让，见 [`WriteHold`]。
+    pub(crate) fn write_in_turns<T>(
+        &self,
+        operation: impl FnOnce(&RepositoryState, &dyn WriteHold) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let turn = WriteTurn::new(&self.write_lock, &NeverCancelled);
+        let (mut operation, mut done) = (Some(operation), None);
+        let result = turn.hold(&mut || {
+            if let Some(operation) = operation.take() {
+                done = Some(operation(&self.repository_state, &turn)?);
+            }
+            Ok(())
+        });
+        let result = result.and_then(|()| done.ok_or_else(|| "资源库写入没有结果".to_string()));
         if let Err(error) = &result {
             log_runtime_operation_error("writeFailed", "资源库写入操作失败。", error);
         }

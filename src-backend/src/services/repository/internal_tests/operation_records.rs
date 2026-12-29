@@ -285,7 +285,7 @@ fn interrupted_records_are_settled() {
     }));
     bench
         .state
-        .recover_operations(&bench.repo_id)
+        .recover_operations(&bench.repo_id, &Alone)
         .expect("recover");
     let made = stored(&bench);
     assert_eq!(made.len(), 3);
@@ -296,7 +296,7 @@ fn interrupted_records_are_settled() {
         assert!(crashes(&mut || drop(bench.undo())), "撤 {after}");
         bench
             .state
-            .recover_operations(&bench.repo_id)
+            .recover_operations(&bench.repo_id, &Alone)
             .expect("recover");
         assert_eq!(stored(&bench), before, "撤 {after}");
         assert!(bench.list().is_empty());
@@ -305,7 +305,7 @@ fn interrupted_records_are_settled() {
         assert!(crashes(&mut || drop(bench.redo())), "重做 {after}");
         bench
             .state
-            .recover_operations(&bench.repo_id)
+            .recover_operations(&bench.repo_id, &Alone)
             .expect("recover");
         assert_eq!(stored(&bench), made, "重做 {after}");
     }

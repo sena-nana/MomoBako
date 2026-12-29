@@ -84,7 +84,7 @@ impl<'a> Operation<'a> {
     ) -> Result<Self, String> {
         let (repo, mut connection) = open_repository(state, repo_id)?;
         let lock = OperationLock::acquire(state, &repo)?;
-        recover::recover(state, &repo, &lock, &mut connection)?;
+        recover::recover(state, &repo, &lock, &mut connection, None)?;
         let now = now_rfc3339();
         let header = Header {
             operation_id: format!("operation-{}", unique_suffix(repo_id)),
@@ -113,7 +113,7 @@ impl<'a> Operation<'a> {
     ) -> Result<Option<Self>, String> {
         let (repo, mut connection) = open_repository(state, repo_id)?;
         let lock = OperationLock::acquire(state, &repo)?;
-        recover::recover(state, &repo, &lock, &mut connection)?;
+        recover::recover(state, &repo, &lock, &mut connection, None)?;
         let found = find_headers(
             &connection,
             "repo_id = ?1 AND operation_id = ?2",
