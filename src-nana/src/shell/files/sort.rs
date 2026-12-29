@@ -3,6 +3,8 @@
 //! 排序由后端在分页以前做（`docs/api-design.md` 的 `sort`），这里不重排已经读回的行。默认顺序（名称升序）
 //! 不带 `sort`，和一直以来的请求一样。按来源顺序分页的资源库不能排，见 `FileContext::sortable`。
 
+use std::collections::BTreeSet;
+
 use crate::backend::services::repository::{FileBrowserSnapshot, SearchSort};
 
 use super::super::field_labels::field_label;
@@ -25,6 +27,8 @@ pub enum SortField {
     Rating,
     Path,
     Random,
+    /// 用户自己排的先后，只有合集和文件夹里有（`collections/order.rs`）。
+    Manual,
     /// 元数据里的一个键，由资源库类型插件声明（`shell/library_fields.rs`）。
     Metadata(String),
 }
@@ -60,6 +64,7 @@ impl SortField {
             Self::Rating => "评分",
             Self::Path => "位置",
             Self::Random => "随机",
+            Self::Manual => "我排的顺序",
             Self::Metadata(key) => field_label(key),
         }
     }
@@ -75,6 +80,7 @@ impl SortField {
             Self::Rating => "rating".into(),
             Self::Path => "path".into(),
             Self::Random => "random".into(),
+            Self::Manual => "manual".into(),
             Self::Metadata(key) => format!("{METADATA_PREFIX}{key}"),
         }
     }
@@ -83,7 +89,10 @@ impl SortField {
         match raw.strip_prefix(METADATA_PREFIX) {
             Some("") => None,
             Some(key) => Some(Self::Metadata(key.to_string())),
-            None => Self::FOUND.into_iter().find(|field| field.value() == raw),
+            None => {
+                let mut fields = Self::FOUND.into_iter().chain([Self::Manual]);
+                fields.find(|field| field.value() == raw)
+            }
         }
     }
 }
@@ -154,7 +163,7 @@ impl FileSort {
     /// 方向在句子里怎么说：「从高到低」。
     pub fn direction_text(&self) -> &'static str {
         match (&self.field, self.descending) {
-            (SortField::Random, _) => "",
+            (SortField::Random | SortField::Manual, _) => "",
             (SortField::Rating, true) => "从高到低",
             (SortField::Rating, false) => "从低到高",
             (SortField::SizeBytes, true) => "从大到小",
@@ -173,16 +182,40 @@ impl FileSort {
 }
 
 impl FilesState {
-    /// 列表实际用的排序。段落按收集时间倒序分段，不看用户选的排序；换回别的展示方式时照旧。
+    /// 正在看的目录实际用的排序，见 [`Self::order_at`]。
     pub(in crate::shell) fn order(&self) -> FileSort {
+        self.order_at(&self.current_path, self.trash)
+    }
+
+    /// 读 `path` 用的排序。段落按收集时间倒序分段，不看用户选的排序，换回别的展示方式时照旧；手动排过的文件夹
+    /// 照自己的次序，别的都用同一个。
+    pub(in crate::shell) fn order_at(&self, path: &str, trash: bool) -> FileSort {
         if self.display_mode == DisplayMode::Timeline {
             FileSort {
                 field: SortField::Metadata("addedToLibraryAt".into()),
                 descending: true,
             }
+        } else if !trash && self.manual_folders.contains(path) {
+            FileSort {
+                field: SortField::Manual,
+                descending: false,
+            }
         } else {
             self.sort.clone()
         }
+    }
+
+    /// 照手动次序看的文件夹换成这些。变了返回真。
+    pub(in crate::shell) fn set_manual_folders(&mut self, folders: BTreeSet<String>) -> bool {
+        let changed = self.manual_folders != folders;
+        self.manual_folders = folders;
+        changed
+    }
+
+    /// 只记下选了什么排序并存盘，列表先不动。
+    pub(in crate::shell) fn keep_sort(&mut self, sort: FileSort) {
+        self.sort = sort;
+        self.effects.push(FilesEffect::PersistDisplayMode);
     }
 
     /// 换展示方式并存盘。进出段落时排序跟着变，重读当前目录。
@@ -279,6 +312,7 @@ impl FilesState {
         ctx: &FileContext,
         snapshot: &FileBrowserSnapshot,
     ) -> bool {
-        ctx.sortable && !ctx.is_virtual() && snapshot.sort != self.order().request()
+        let order = self.order_at(&snapshot.current_path, ctx.trash);
+        ctx.sortable && !ctx.is_virtual() && snapshot.sort != order.request()
     }
 }

@@ -22,6 +22,7 @@ pub(super) fn begin_drag(model: &mut ShellViewModel, group_id: &str, x: f32, y: 
         last_x: x,
         last_y: y,
         paths,
+        assets: Vec::new(),
         delegated: false,
         movable: false,
         groups: Some(groups),

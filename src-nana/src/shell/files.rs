@@ -479,6 +479,7 @@ pub enum FilesEffect {
     LoadContent {
         repo_id: String,
         folder: String,
+        collection: Option<String>,
         asset_ids: Vec<String>,
     },
     /// 给一批素材加减标签或设评分。
@@ -698,6 +699,8 @@ pub struct FilesState {
     /// 缩略图大小。列表模式不用。
     pub(super) thumbnail_scale: ThumbnailScale,
     pub(super) sort: FileSort,
+    /// 照手动次序看的文件夹，见 `shell/collections/order.rs`。
+    manual_folders: std::collections::BTreeSet<String>,
     pub(super) rows: RowList,
     pub(super) virtual_rows: RowList,
     /// `virtual_rows` 是第几份查询结果。

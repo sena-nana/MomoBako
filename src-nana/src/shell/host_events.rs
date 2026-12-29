@@ -110,6 +110,7 @@ pub(super) fn refresh_structure(model: &mut ShellViewModel, repo_id: &str, reaso
     }
     model.files.refresh_hardlinks_silent(repo_id);
     model.watch.reload();
+    model.collections.reload();
     model
         .workspace
         .effects

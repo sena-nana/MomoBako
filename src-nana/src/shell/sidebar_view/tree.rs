@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use nana_ui::Icon;
 use nana_ui::icons_tabler::{
-    CARET_DOWN, CARET_RIGHT, FOLDER, FOLDER_OPEN, FOLDER_PLUS, PENCIL, PLUS, TRASH,
+    CARET_DOWN, CARET_RIGHT, COPY_PLUS, FOLDER, FOLDER_OPEN, FOLDER_PLUS, PENCIL, PLUS, STAR, TRASH,
 };
 use nana_ui::runtime::view::css;
 use nana_ui::runtime::view::node_ref;
@@ -35,6 +35,9 @@ use super::super::field_bind::StyleField;
 use super::super::input::{HostDragPhase, InputMessage};
 use super::super::pointer_gesture::{EntryKind, EntryNode, register_entry};
 
+use super::super::collections::heading::HeadingMessage;
+use super::super::collections::look::Look;
+use super::super::collections::{CollectionMessage, Place, collection_message};
 use super::super::commands::Command;
 use super::super::context_menu::{MenuAction, MenuChrome, MenuEntry, MenuView, context_menu};
 use super::super::field_bind::GlyphIcon;
@@ -42,10 +45,11 @@ use super::super::player_view::key_part;
 use super::super::sidebar::GapMessage;
 use super::super::view_part_overlay::session::Projected;
 use super::super::view_part_sidebar::project::{
-    FolderGroup, FolderRow, FolderRowStoreFields, SmartGroup, SmartRow, SmartRowStoreFields,
-    folder_key, smart_key,
+    CollectionRow, FolderGroup, FolderRow, FolderRowStoreFields, SmartGroup, SmartRow,
+    SmartRowStoreFields, folder_key, smart_key,
 };
 use super::super::{ShellMessage, ShellViewModel, SidebarMessage};
+use super::collections::collection_tree;
 use super::parts::{self, ActiveTone, bound_hint, group_header, group_title, tree_action};
 use super::{group, refresh_icon, sidebar_message};
 
@@ -66,13 +70,14 @@ type FolderItem = Item<Store<Vec<FolderRow>>, (String, u16, bool), FolderRow>;
 /// 智能文件夹树 Store 里的一行。
 type SmartItem = Item<Store<Vec<SmartRow>>, (String, u16, bool), SmartRow>;
 
-/// 文件夹分组：标题带「新建」和「刷新」，正文是树或空状态。
-/// 虚拟条目来源不显示这一组，`visible` 现读信号。
+/// 「文件夹和合集」分组：标题带新建和刷新，正文是文件夹树、合集或空状态。
+/// 虚拟条目来源没有文件夹，这时只有合集。
 pub(super) fn folder_group(
     state: Signal<FolderGroup>,
     rows: Store<Vec<FolderRow>>,
-    visible: impl Fn() -> bool + Send + 'static,
+    collections: Store<Vec<CollectionRow>>,
 ) -> AnyView {
+    let folders = move || state.with(|state| state.folders);
     let tools = vec![
         tree_action(
             PLUS,
@@ -86,6 +91,15 @@ pub(super) fn folder_group(
                 )));
             },
         )
+        .visible(folders)
+        .into_any(),
+        tree_action(
+            COPY_PLUS,
+            "新建合集",
+            "collection-create",
+            move || state.with(|state| state.collect_disabled),
+            |cx| cx.dispatch_program_all(collection_message(CollectionMessage::Create(None))),
+        )
         .into_any(),
         tree_action(
             refresh_icon(state.with_untracked(|state| state.loading)),
@@ -97,6 +111,7 @@ pub(super) fn folder_group(
         .prop::<Icon, fields::icon_button::icon>(move || {
             refresh_icon(state.with(|state| state.loading))
         })
+        .visible(folders)
         .into_any(),
     ];
     let tree = widget(
@@ -112,15 +127,24 @@ pub(super) fn folder_group(
         .key("folder-tree"),))
     .key("folder-drop");
     let hint = bound_hint(move || state.with(|state| state.hint), "folder-hint");
+    let title = move || {
+        let title = if folders() {
+            "文件夹和合集"
+        } else {
+            "合集"
+        };
+        title.to_string()
+    };
     group(
         group_header(
-            widget(group_title("文件夹")).into_any(),
+            widget(group_title(&title()))
+                .prop::<String, fields::text::value>(title)
+                .into_any(),
             tools,
             "folder-header",
         ),
-        vec![tree.into_any(), hint],
+        vec![tree.into_any(), hint, collection_tree(collections)],
     )
-    .visible(visible)
     .into_any()
 }
 
@@ -146,10 +170,15 @@ fn folder_row(item: FolderItem) -> AnyView {
             move || sidebar_message(SidebarMessage::ToggleFolder(toggle_path.clone())),
         )
     });
+    let mark = move || {
+        let row = item.try_with(|row| row.look.drawn(folder_icon(row.branch)));
+        row.unwrap_or_else(|| Look::default().drawn(FOLDER))
+    };
     let content = widget(row_line(SpacingStep::Md)).children((
         widget(row_line(SpacingStep::Sm)).children((
-            widget(parts::inherit_icon(folder_icon(row.branch), 14.0))
-                .prop::<Icon, GlyphIcon>(move || folder_icon(item.branch().get())),
+            widget(row.look.drawn(folder_icon(row.branch)).node(14.0))
+                .prop::<Icon, GlyphIcon>(move || mark().icon)
+                .prop::<NodeStyle, StyleField>(move || mark().style()),
             widget(parts::fill_text(
                 row.label.clone(),
                 13.0,
@@ -231,8 +260,8 @@ fn owned_paths(paths: &[std::path::PathBuf]) -> Vec<String> {
 }
 
 /// 树行卡片：24px、左 `Xs` 右 `Sm` 内边距（默认 4、6）；悬停 `--bg-hover`，当前 `--bg-active`。
-/// 放下目标：强调色 14% 混进当前底，一根发丝边，边是 55% 强调色。
-fn card_style(drop_target: bool) -> NodeStyle {
+/// 放下目标：强调色 14% 混进当前底，两根发丝宽的强调色边。
+pub(super) fn card_style(drop_target: bool) -> NodeStyle {
     let mut style = parts::row_style(
         Height::Px(ROW_HEIGHT),
         Some(SpacingStep::Xs),
@@ -246,14 +275,14 @@ fn card_style(drop_target: bool) -> NodeStyle {
     layout.flex_shrink = Some(1.0);
     layout.width = Some(LengthSpec::Px(0.0));
     if drop_target {
-        tiers::border(layout, 1);
+        tiers::border(layout, 2);
         let paint = SemanticPaint {
             background_mix: Some(SemanticColorMix::new(
                 SemanticColorRole::Accent,
                 SemanticColorRole::Active,
                 0.14,
             )),
-            border_mix: Some(SemanticColorMix::alpha(SemanticColorRole::Accent, 0.55)),
+            border: Some(SemanticColorRole::Accent),
             foreground: Some(SemanticColorRole::Text),
             ..SemanticPaint::default()
         };
@@ -268,12 +297,17 @@ fn card_style(drop_target: bool) -> NodeStyle {
 }
 
 /// 行内横排：占满、竖直居中，子项间距取 `gap` 档。
-fn row_line(gap: SpacingStep) -> Stack {
+pub(super) fn row_line(gap: SpacingStep) -> Stack {
     Stack::fill_row(0.0).gap_step(gap).align(AlignSpec::Center)
 }
 
 /// 一行：缩进导引线、折叠三角（没有子级时留空位）和卡片。
-fn tree_row(depth: u16, has_children: bool, toggle: Option<AnyView>, card: AnyView) -> AnyView {
+pub(super) fn tree_row(
+    depth: u16,
+    has_children: bool,
+    toggle: Option<AnyView>,
+    card: AnyView,
+) -> AnyView {
     let toggle = toggle.unwrap_or_else(|| {
         widget(
             Stack::row(0.0)
@@ -352,7 +386,7 @@ fn guide_line(x: f32) -> AnyView {
 
 /// 折叠三角：10×20，弱色，展开后朝下。
 /// 图标和无障碍名跟着 `expanded` 原地换，`labels` 是展开时和收起时的说明。
-fn caret(
+pub(super) fn caret(
     expanded: impl Fn() -> bool + Copy + Send + 'static,
     labels: (&'static str, &'static str),
     message: impl Fn() -> ShellMessage + Send + 'static,
@@ -532,6 +566,9 @@ impl FolderMenuView {
                     path: path.clone(),
                     label: label.clone(),
                 })),
+            MenuEntry::new("look", "换图标和颜色", Some(STAR)).message(MenuAction::Collections(
+                CollectionMessage::Heading(HeadingMessage::Dress(Place::Folder(path.clone()))),
+            )),
             MenuEntry::new("delete", "删除文件夹", Some(TRASH))
                 .disabled(mutating)
                 .danger()

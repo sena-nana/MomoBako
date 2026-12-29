@@ -70,6 +70,8 @@ const LINE_GAP_STEP: SpacingStep = SpacingStep::Xs;
 const TITLE_LEADING: f32 = 1.35;
 /// 网格类卡片的标题区至少两行高：14px、1.35 倍行高的两行，取整到 38。
 const TITLE_MIN_HEIGHT: f32 = 38.0;
+/// 正拖着的卡片留在原位的样子有多淡。
+const DRAGGED: f32 = 0.35;
 /// 列表卡片的最小高度（`min-height: 72px`）。
 pub(super) const LIST_MIN_HEIGHT: f32 = 72.0;
 
@@ -323,9 +325,11 @@ impl CardFace {
                 .map(|(_, text)| text.clone())
                 .unwrap_or_default(),
             // 这几种只用来排，没有自己的一列。
-            SortField::AddedAt | SortField::Rating | SortField::Path | SortField::Random => {
-                String::new()
-            }
+            SortField::AddedAt
+            | SortField::Rating
+            | SortField::Path
+            | SortField::Random
+            | SortField::Manual => String::new(),
         }
     }
 
@@ -382,14 +386,17 @@ pub(super) struct CardView {
     pub face: Arc<CardFace>,
     pub selected: bool,
     pub drop_target: bool,
+    /// 正拖着，原来的位置变淡。
+    pub dragged: bool,
 }
 
 impl CardView {
-    /// 和 `other` 画出来一样：行算出的部分是同一份，选中和放置态也一样。
+    /// 和 `other` 画出来一样：行算出的部分是同一份，选中、放置态和拖没拖着也一样。
     pub(super) fn same_as(&self, other: &CardView) -> bool {
         Arc::ptr_eq(&self.face, &other.face)
             && self.selected == other.selected
             && self.drop_target == other.drop_target
+            && self.dragged == other.dragged
     }
 }
 
@@ -584,6 +591,14 @@ fn entry_item(
     let entry = ListItem::new(current.face.name.clone())
         .selected(current.selected)
         .style(style(current.drop_target));
+    let look = move |card: Option<(bool, bool)>| {
+        let (drop_target, dragged) = card.unwrap_or_default();
+        let mut style = style(drop_target);
+        if dragged {
+            Arc::make_mut(&mut style.layout).opacity = Some(DRAGGED);
+        }
+        style
+    };
     widget(entry)
         .prop::<String, fields::list_item::label>(move || {
             item.try_with(|card| card.face.name.clone())
@@ -593,7 +608,7 @@ fn entry_item(
             item.try_with(|card| card.selected).unwrap_or(false)
         })
         .prop::<NodeStyle, StyleField>(move || {
-            style(item.try_with(|card| card.drop_target).unwrap_or(false))
+            look(item.try_with(|card| (card.drop_target, card.dragged)))
         })
         .content(content)
         .key(view_key("file-row", &cell.key))
@@ -682,6 +697,7 @@ fn placeholder(cell: &CardCell) -> CardView {
         face: Arc::new(face),
         selected: false,
         drop_target: false,
+        dragged: false,
     }
 }
 

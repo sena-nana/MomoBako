@@ -118,6 +118,9 @@ pub enum Command {
     ClearSelection,
     Rename,
     CopyTo,
+    MoveEarlier,
+    MoveLater,
+    PutInCollection,
     Restore,
     Delete,
     Search,
@@ -151,7 +154,7 @@ pub enum Command {
 }
 
 /// 整张表。先后就是快捷键页每一栏和命令面板里的先后。
-pub(crate) const TABLE: [Entry; 46] = [
+pub(crate) const TABLE: [Entry; 49] = [
     entry(
         Command::Paste,
         "gather.paste",
@@ -288,6 +291,33 @@ pub(crate) const TABLE: [Entry; 46] = [
         Scope::List,
     )
     .known_as("拷贝"),
+    entry(
+        Command::MoveEarlier,
+        "order.earlier",
+        "往前挪",
+        Section::Arrange,
+        &["Alt+Left"],
+        Scope::List,
+    )
+    .known_as("手动排序 排到前面"),
+    entry(
+        Command::MoveLater,
+        "order.later",
+        "往后挪",
+        Section::Arrange,
+        &["Alt+Right"],
+        Scope::List,
+    )
+    .known_as("手动排序 排到后面"),
+    entry(
+        Command::PutInCollection,
+        "collection.put",
+        "放进合集",
+        Section::Arrange,
+        &["Ctrl+J"],
+        Scope::List,
+    )
+    .known_as("加到合集"),
     entry(
         Command::Restore,
         "file.restore",

@@ -87,7 +87,8 @@ fn keys_page() -> ShellHarness {
     let mut model = crate::shell::acceptance_scene("files-list-mode");
     model.reduce(ShellMessage::Command(CommandMessage::OpenKeys));
     model.admin.take_effects();
-    ShellHarness::mount(model)
+    // 高到全部按键都在屏幕里，点得到。
+    ShellHarness::mount_at(model, 1440.0, 1200.0)
 }
 
 fn click_key(harness: &mut ShellHarness, command: Command) {

@@ -479,7 +479,6 @@ fn file_operation_progress_scene() -> ShellViewModel {
         y: 280.0,
         writable: true,
         trash: false,
-        smart_folder: false,
         backend_kind: "filesystem".into(),
         hover_folder: None,
         over_browser: true,
@@ -487,6 +486,7 @@ fn file_operation_progress_scene() -> ShellViewModel {
     model.reduce(ShellMessage::Input(InputMessage::EntryDragEnd {
         hover_folder: Some("assets".into()),
         over_browser: false,
+        spot: None,
         has_pointer: true,
     }));
     // 移动请求排下了，宿主不答，变更一直在进行中。

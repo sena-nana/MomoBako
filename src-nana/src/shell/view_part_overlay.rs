@@ -71,6 +71,8 @@ pub(crate) enum OverlayKey {
     RepositoryPopover,
     /// 文件夹行的右键菜单。
     FolderMenu,
+    /// 合集行的右键菜单。
+    CollectionMenu,
     /// 文件条目的右键菜单。
     EntryMenu,
     /// 「继续」里一行的右键菜单。
@@ -113,6 +115,8 @@ impl OverlayKey {
             Self::RepositoryPopover
         } else if sidebar.folder_menu.is_some() {
             Self::FolderMenu
+        } else if model.collections.menu.is_some() {
+            Self::CollectionMenu
         } else if model.files.entry_menu.is_some() {
             Self::EntryMenu
         } else if model.continues.menu.is_some() {
@@ -137,6 +141,7 @@ impl OverlayKey {
             Self::CommandPalette
                 | Self::RepositoryPopover
                 | Self::FolderMenu
+                | Self::CollectionMenu
                 | Self::EntryMenu
                 | Self::ContinueMenu
                 | Self::ImageFull
@@ -169,6 +174,12 @@ impl OverlayIdentity {
                 .folder_menu
                 .as_ref()
                 .map(|menu| format!("{}@{},{}", menu.path, menu.x, menu.y))
+                .unwrap_or_default(),
+            OverlayKey::CollectionMenu => model
+                .collections
+                .menu
+                .as_ref()
+                .map(|menu| format!("{}@{},{}", menu.collection_id, menu.x, menu.y))
                 .unwrap_or_default(),
             OverlayKey::EntryMenu => entry_menu_structure(model),
             OverlayKey::ContinueMenu => model
@@ -223,6 +234,7 @@ pub(crate) fn overlay_branch(key: OverlayKey, model: &ShellViewModel) -> Option<
         OverlayKey::SmartFolderDialog => super::sidebar_view::smart_folder_dialog(model),
         OverlayKey::RepositoryPopover => super::sidebar_view::repository_popover(model),
         OverlayKey::FolderMenu => super::sidebar_view::folder_menu(model),
+        OverlayKey::CollectionMenu => super::sidebar_view::collection_menu(model),
         OverlayKey::EntryMenu => super::files_view::entry_menu(model),
         OverlayKey::ContinueMenu => super::route_continue::menu(model),
         OverlayKey::ExportDialog => super::workspace_dialogs::export_dialog(model),

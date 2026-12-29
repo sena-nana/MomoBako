@@ -39,7 +39,7 @@ fn menu(model: &ShellViewModel) -> Vec<(String, bool, bool)> {
         .expect("右键菜单开着")
         .entries
         .into_iter()
-        .map(|entry| (entry.label, entry.disabled, entry.note))
+        .map(|entry| (entry.label, entry.disabled, entry.note.is_some()))
         .collect()
 }
 

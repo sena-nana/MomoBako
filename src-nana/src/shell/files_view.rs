@@ -26,20 +26,20 @@ use super::{ShellMessage, ShellPage, ShellViewModel};
 
 mod batch;
 pub(super) mod bind;
-mod drop_tip;
 mod grid;
 mod group_detail;
 mod groups;
 mod header;
+pub(super) mod in_collections;
 mod library_tabs;
 mod lookup;
 mod open_line;
+pub(super) mod place_heading;
 pub(super) mod style;
 pub(super) mod take_card;
 mod timeline;
 mod toolbar;
 mod words;
-pub(crate) use drop_tip::{DropTip, view as drop_tip};
 pub(in crate::shell) use grid::menu_spot;
 #[cfg(test)]
 pub(crate) use grid::reset_row_click_state;
@@ -56,8 +56,8 @@ mod virtual_rows;
 mod watch_sentence;
 pub(crate) use board::estimated_list_width;
 pub(super) use groups::{
-    GROUP_CARD, card_key as group_card_key, cover_row, next_group, slots as group_slots,
-    slots_at as group_slots_at,
+    GROUP_CARD, card_key as group_card_key, card_looks, cover_row, next_group,
+    slots as group_slots, slots_at as group_slots_at,
 };
 pub(crate) use virtual_rows::{Packing, RowSlot, row_slots};
 mod board;

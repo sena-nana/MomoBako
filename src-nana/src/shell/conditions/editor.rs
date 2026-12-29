@@ -547,6 +547,10 @@ fn ask(model: &mut ShellViewModel) {
     if matches!(editing.control(), Some(Control::Text | Control::Time)) {
         return;
     }
+    let collection_id = match &editing.place {
+        Place::Search => model.inspect.searched_collection().map(str::to_string),
+        Place::Smart(_) => None,
+    };
     let outside = match &editing.place {
         Place::Search => {
             let scope = &model.inspect.search_ui.filter.scope;
@@ -562,7 +566,7 @@ fn ask(model: &mut ShellViewModel) {
         scope: EntryScope {
             repo_id,
             condition: Condition::all(outside.into_iter().chain(editing.others())),
-            ..EntryScope::default()
+            collection_id,
         },
         field: leaf.field.clone(),
         limit: Some(VALUES),

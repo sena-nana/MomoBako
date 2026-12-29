@@ -365,6 +365,11 @@ fn refresh(model: &mut ShellViewModel, repo_id: &str, result: &Result<OperationO
             .inspect
             .queue_refresh_asset(repo_id.to_string(), asset_id);
     }
+    if result.as_ref().map_or(true, |outcome| {
+        super::collections::follows(&outcome.record_kinds)
+    }) {
+        model.collections.reload();
+    }
     let files_changed = !result.as_ref().is_ok_and(|outcome| !outcome.files_changed);
     reread(model, repo_id, files_changed);
 }

@@ -649,11 +649,12 @@ fn color_dot(name: &'static str, selected: Signal<Vec<String>>) -> AnyView {
 /// 一个色点。`ring` 有值时四周留出一圈的地方，为真时画上强调色的圈。
 pub(super) fn dot(color: SwatchColor, size: f32, ring: Option<bool>) -> Stack {
     let side = if ring.is_some() { DOT_RING } else { size };
-    let painter = DotPainter {
-        color,
-        size,
-        ring: ring == Some(true),
-    };
+    sized_dot(color, size, side, ring == Some(true))
+}
+
+/// 占 `side` 见方的色点，`ring` 为真时沿着边画一圈强调色。
+pub(super) fn sized_dot(color: SwatchColor, size: f32, side: f32, ring: bool) -> Stack {
+    let painter = DotPainter { color, size, ring };
     let mut style = style::fixed(Stack::row(0.0), side, side).node_style();
     style.painter = Some(painter.into());
     Stack::row(0.0).style(style)

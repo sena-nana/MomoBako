@@ -17,6 +17,7 @@ pub(crate) const ENTRY_DRAG_PX: f32 = 7.0;
 
 mod box_select;
 mod routed;
+mod spot;
 mod targets;
 pub(crate) use box_select::{listed_slots, listed_slots_at, row_offset};
 pub(crate) use routed::{note_routed_input, tick_external_folder_hover};
@@ -75,6 +76,7 @@ fn settle_gesture(model: &mut ShellViewModel, document: &RuntimeDocument) -> boo
     model.input.live_gesture = Some(gesture);
     let list = targets::browser(document).map(|(_, bounds)| bounds);
     super::files_selection_box::track(model, list);
+    model.input.drop_line = spot::line(model, document);
     true
 }
 
@@ -90,7 +92,8 @@ fn drag_entry(
     over_browser: bool,
 ) {
     let cancelled = gesture.finished == Some(true);
-    let hover_folder = targets::folder_at(document, x, y, path).map(|hit| hit.path);
+    let folder = targets::hit_at(document, x, y, path).and_then(targets::Hit::folder);
+    let hover_folder = folder.map(|(path, _)| path);
     if !gesture.armed && !cancelled && gesture.travel() >= ENTRY_DRAG_PX {
         gesture.armed = true;
         begin_entry_drag(model, path, x, y, over_browser, hover_folder.clone());
@@ -98,10 +101,12 @@ fn drag_entry(
     if !gesture.armed {
         return;
     }
+    let spot = spot::spot(document, x, y, over_browser).filter(|_| !cancelled);
     if gesture.finished.is_some() {
         model.reduce(ShellMessage::Input(InputMessage::EntryDragEnd {
             hover_folder: hover_folder.filter(|_| !cancelled),
             over_browser: over_browser && !cancelled,
+            spot,
             has_pointer: true,
         }));
         return;
@@ -114,6 +119,7 @@ fn drag_entry(
         bounds_height: height,
         hover_folder: hover_folder.clone(),
         over_browser,
+        spot,
     }));
     note_folder_hover(model, hover_folder);
 }
@@ -135,6 +141,7 @@ fn abandon(model: &mut ShellViewModel, gesture: &LiveGesture) {
         model.reduce(ShellMessage::Input(InputMessage::EntryDragEnd {
             hover_folder: None,
             over_browser: false,
+            spot: None,
             has_pointer: true,
         }));
     }
@@ -182,11 +189,10 @@ fn begin_entry_drag(
     let writable = repository
         .is_some_and(|item| super::files::repository_is_writable(&item.status, &item.capabilities));
     let trash = model.workspace.panel == WorkspacePanel::Trash;
-    let smart_folder = model.workspace.panel == WorkspacePanel::SmartFolder;
     let backend_kind = repository.map(drag_backend_kind).unwrap_or_default();
-    if !writable || trash || smart_folder || backend_kind != "filesystem" {
+    if !writable || trash || backend_kind != "filesystem" {
         eprintln!(
-            "Nana 这里的东西只能拖出去，不能移动：writable={writable} trash={trash} smart={smart_folder} kind={backend_kind}"
+            "Nana 这里的东西只能拖出去，不能移动：writable={writable} trash={trash} kind={backend_kind}"
         );
     }
     let selected = model.files.selected_paths().to_vec();
@@ -197,7 +203,6 @@ fn begin_entry_drag(
         y,
         writable,
         trash,
-        smart_folder,
         backend_kind,
         hover_folder,
         over_browser,

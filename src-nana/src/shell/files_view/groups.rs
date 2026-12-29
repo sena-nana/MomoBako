@@ -17,11 +17,11 @@ use nana_ui::runtime::{
 };
 use nana_ui_core::{SpacingStep, TextWeight};
 
-use super::super::files::{FileRow, FilesMessage, NavigationKey};
+use super::super::files::{FileContext, FileRow, FilesMessage, NavigationKey, fold};
 use super::super::library_views::{LibraryViewMessage, ViewBody, words};
 use super::super::pointer_gesture::{EntryKind, EntryNode, register_entry};
 use super::super::{ShellMessage, ShellViewModel};
-use super::cards::{self, PreviewLook, preview_box};
+use super::cards::{self, GroupFace, PreviewLook, preview_box};
 use super::style;
 use super::virtual_rows::RowSlot;
 use crate::backend::services::repository::{EntryGroup, FileBrowserEntry};
@@ -148,6 +148,26 @@ pub(super) fn chosen_covers(model: &ShellViewModel, most: usize) -> Vec<PreviewL
         .take(most)
         .map(|(index, _)| cover(model, index))
         .collect()
+}
+
+/// 列表里 `paths` 所在的前几张卡片画着什么。折起来的一组只算一张，封面视图里 `paths` 是选着的组。
+pub(in crate::shell) fn card_looks(
+    model: &ShellViewModel,
+    paths: &[String],
+    most: usize,
+) -> Vec<PreviewLook> {
+    if model.library_views.shows_groups() {
+        return chosen_covers(model, most);
+    }
+    let ctx = FileContext::from_model(model);
+    let cards = fold(model.files.listed_rows(&ctx), model.files.folds_groups());
+    let mut held = Vec::new();
+    for card in &cards {
+        if held.len() < most && card.members.iter().any(|row| paths.contains(&row.path)) {
+            held.push(GroupFace::cover(card));
+        }
+    }
+    held
 }
 
 /// 一组的代表文件，只为走文件行的缩略图队列。

@@ -31,6 +31,8 @@ use bindings::{Capture, capturing};
 use table::Scope;
 
 use super::archive_page::{self, ArchiveMessage};
+use super::collections::members::MembersMessage;
+use super::collections::{CollectionMessage, collection_message, order};
 use super::files::{
     DisplayMode, FileContext, FileDialog, FilesMessage, MoveStep, NavigationKey, ThumbnailScale,
 };
@@ -218,6 +220,21 @@ impl Command {
                 Some(vec![ShellMessage::Take(export)])
             }
             Self::CopyTo => dialog(picking && files.can_transfer(&ctx), FileDialog::Copy),
+            Self::MoveEarlier | Self::MoveLater => {
+                let forward = self == Self::MoveLater;
+                let there = picking && order::step(model, forward).is_some();
+                there.then(|| vec![collection_message(CollectionMessage::Nudge(forward))])
+            }
+            Self::PutInCollection => {
+                let some = picking && !model.collections.held.assets.is_empty();
+                let mut messages = Vec::new();
+                if model.files.detail_hidden {
+                    messages.extend(file(FilesMessage::ToggleDetail));
+                }
+                let open = CollectionMessage::Members(MembersMessage::OpenPicker(true));
+                messages.push(collection_message(open));
+                some.then_some(messages)
+            }
             Self::Delete => {
                 (picking && files.can_delete(&ctx)).then(|| file(FilesMessage::RequestDelete))
             }

@@ -12,7 +12,7 @@ const TITLE_CONDITIONS: usize = 3;
 /// 一枚小片说的是什么。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PillKind {
-    /// 只在这个文件夹里找。
+    /// 只在这个文件夹或合集里找。
     Folder,
     /// 最外层的第几条，次序和条件编辑里的一样。
     Item(usize),
@@ -37,7 +37,7 @@ pub(crate) fn list(model: &ShellViewModel) -> Vec<Pill> {
         color: None,
     };
     let mut found = Vec::new();
-    let folder = inspect.search_ui.filter.scope.folder_name();
+    let folder = place_name(model);
     let items = editor::items(model, &Place::Search);
     let here = !items.is_empty() && !inspect.search_ui.everywhere;
     if let Some(folder) = folder.filter(|_| here) {
@@ -59,19 +59,25 @@ pub(crate) fn list(model: &ShellViewModel) -> Vec<Pill> {
     found
 }
 
+/// 条件算在哪里：合集或文件夹的名字，整个资源库时没有。
+pub(super) fn place_name(model: &ShellViewModel) -> Option<&str> {
+    let scope = &model.inspect.search_ui.filter.scope;
+    match &scope.collection {
+        Some(id) => model.collections.get(id).map(|item| item.name.as_str()),
+        None => scope.folder_name(),
+    }
+}
+
 /// 按条件看时的标题：「角色里红色、4 星以上的图片」。条件多了写不下，只写条数。
 pub(crate) fn title(model: &ShellViewModel) -> String {
     let inspect = &model.inspect;
     let words = Words::of(model);
-    let folder = inspect
-        .search_ui
-        .filter
-        .scope
-        .folder_name()
-        .filter(|_| !inspect.search_ui.everywhere)
-        .map(|name| format!("{name}里"))
-        .unwrap_or_default();
+    let place = place_name(model).filter(|_| !inspect.search_ui.everywhere);
     let items = &inspect.criteria.items;
+    if let (Some(name), true) = (place, items.is_empty()) {
+        return name.to_string();
+    }
+    let folder = place.map(|name| format!("{name}里")).unwrap_or_default();
     let noun = sentence::noun(items);
     let named = noun.map_or_else(|| "素材".into(), |index| words.short(&items[index]));
     let named = named.replace(" 或 ", "或");

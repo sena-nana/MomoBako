@@ -172,6 +172,7 @@ fn focus_loss_hands_a_long_drag_to_the_system() {
             bounds_height: 400.0,
             hover_folder: None,
             over_browser: true,
+            spot: None,
         },
     );
     assert!(model.input.session.is_some(), "短拖动还在窗口里");
@@ -205,6 +206,7 @@ fn focus_loss_hands_a_long_drag_to_the_system() {
             bounds_height: 400.0,
             hover_folder: None,
             over_browser: true,
+            spot: None,
         },
     );
     assert!(

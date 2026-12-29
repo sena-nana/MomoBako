@@ -11,6 +11,7 @@ use crate::acceptance_document_for_model;
 use crate::shell::view_host::prepare_registered as prepare_motion;
 use nana_ui::runtime::LayoutBox;
 
+include!("collection_drop_tests.rs");
 include!("sidebar_drop_tests.rs");
 
 #[test]

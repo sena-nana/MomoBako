@@ -44,6 +44,7 @@ impl Criteria {
             repo_id: scope.repo_id.clone(),
             query: EntryQuery {
                 sort: self.sort.clone(),
+                collection_id: scope.collection.clone(),
                 ..EntryQuery::of(Condition::all(within.into_iter().chain(self.items.clone())))
             },
             ..SearchRequest::default()

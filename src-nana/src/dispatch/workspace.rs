@@ -221,7 +221,7 @@ fn dispatch_first_screen(app: &MomoBakoApplication, context: &impl TaskHost, rep
         special_location: None,
         offset: Some(0),
         limit: Some(200),
-        sort: app.shell.browse_sort(),
+        sort: app.shell.browse_sort("", false),
     };
     let failed = |error| ShellMessage::FileBrowserLoaded(Err(error));
     spawn_service(

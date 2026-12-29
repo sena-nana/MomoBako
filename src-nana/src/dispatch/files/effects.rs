@@ -77,12 +77,13 @@ pub(in crate::dispatch) fn load_content(
     interaction: &RepositoryInteractionService,
     repo_id: &str,
     folder: &str,
+    collection: Option<&str>,
     asset_ids: Vec<String>,
 ) -> Result<ContentPage, String> {
     let request = EntryPageRequest {
         repo_id: repo_id.to_string(),
         folder: folder.to_string(),
-        collection_id: None,
+        collection_id: collection.map(str::to_string),
         asset_ids,
     };
     interaction.load_entries(request).map(|page| ContentPage {
@@ -97,7 +98,7 @@ pub(super) fn dispatch_content(
     app: &MomoBakoApplication,
     context: &impl TaskHost,
     repo_id: String,
-    folder: String,
+    (folder, collection): (String, Option<String>),
     asset_ids: Vec<String>,
 ) {
     let loaded =
@@ -112,7 +113,8 @@ pub(super) fn dispatch_content(
         |services| {
             let interaction = services.repository_interaction.clone();
             move || {
-                let result = load_content(&interaction, &repo_id, &folder, asset_ids);
+                let collection = collection.as_deref();
+                let result = load_content(&interaction, &repo_id, &folder, collection, asset_ids);
                 loaded(repo_id, result)
             }
         },
@@ -282,6 +284,7 @@ pub(super) fn dispatch_browse(
         dispatch_archive(app, context, repo_id, path, offset, limit);
         return;
     }
+    let sort = app.shell.browse_sort(&path, trash);
     let request = FileBrowserRequest {
         repo_id,
         directory_path: if trash || path.is_empty() {
@@ -293,7 +296,7 @@ pub(super) fn dispatch_browse(
         special_location: if trash { Some("trash".into()) } else { None },
         offset: Some(offset),
         limit: Some(limit),
-        sort: app.shell.browse_sort(),
+        sort,
     };
     let loaded = if offset > 0 {
         ShellMessage::FilePageLoaded
@@ -327,7 +330,7 @@ fn dispatch_archive(
         repo_id: repo_id.clone(),
         path: path.clone(),
         query: Some(query.clone()),
-        sort: app.shell.browse_sort(),
+        sort: app.shell.browse_sort(&path, false),
         offset: Some(offset),
         limit: Some(limit),
     };
@@ -366,6 +369,7 @@ pub(super) fn dispatch_virtual_page(
     offset: usize,
     limit: usize,
 ) {
+    let sort = app.shell.browse_sort(&path, trash);
     let request = FileBrowserRequest {
         repo_id: repo_id.clone(),
         directory_path: if trash || path.is_empty() {
@@ -377,7 +381,7 @@ pub(super) fn dispatch_virtual_page(
         special_location: if trash { Some("trash".into()) } else { None },
         offset: Some(offset),
         limit: Some(limit),
-        sort: app.shell.browse_sort(),
+        sort,
     };
     let request_query = query_for(&app.shell, &path).to_string();
     let failed_repo = repo_id.clone();

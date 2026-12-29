@@ -15,6 +15,7 @@ use crate::shell::ShellMessage;
 pub(crate) mod admin;
 pub(crate) mod archive_page;
 pub(crate) mod clients;
+pub(crate) mod collections;
 pub(crate) mod design_page;
 pub(crate) mod download;
 pub(crate) mod files;
@@ -58,6 +59,7 @@ pub(crate) fn after_reduce(
     operations::effects(app, context);
     gather::effects(app, context);
     watch::effects(app, context);
+    collections::effects(app, context);
     inspect::effects(app, context);
     library::effects(app, context);
     library_views::effects(app, context);

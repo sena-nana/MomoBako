@@ -213,8 +213,12 @@ pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
             FilesEffect::LoadContent {
                 repo_id,
                 folder,
+                collection,
                 asset_ids,
-            } => effects::dispatch_content(app, context, repo_id, folder, asset_ids),
+            } => {
+                let place = (folder, collection);
+                effects::dispatch_content(app, context, repo_id, place, asset_ids)
+            }
             FilesEffect::LoadHardlinks { repo_id, epoch } => protocol::dispatch_hardlinks(
                 app,
                 context,
