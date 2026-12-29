@@ -431,8 +431,9 @@ fn delete_from_trash(
         if local {
             let library = &repo.library;
             let gone = TrashContents::read(&connection, library, &repo_root, Some(&trash_path))?;
+            let purge = gone.register(&connection, library)?;
             delete_trash_entry(&repo_root, &trash_path)?;
-            gone.forget(&connection, library, &repo_root)?;
+            purge.finish(&connection, library, &repo_root)?;
             continue;
         }
         let record = load_source_trash_entry(&connection, &repo.library, &trash_path)
@@ -518,8 +519,9 @@ pub(in super::super) fn mutate_trash(
             }
             "empty" => {
                 let gone = TrashContents::read(&connection, &repo.library, &repo_root, None)?;
+                let purge = gone.register(&connection, &repo.library)?;
                 empty_trash(&repo_root)?;
-                gone.forget(&connection, &repo.library, &repo_root)?;
+                purge.finish(&connection, &repo.library, &repo_root)?;
             }
             value => return Err(format!("unsupported trash action: {value}")),
         }

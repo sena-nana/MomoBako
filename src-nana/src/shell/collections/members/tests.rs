@@ -221,3 +221,39 @@ fn taking_out_of_the_shown_collection_rereads_it() {
     model.reduce(ShellMessage::Collections(CollectionMessage::CloseMenu));
     assert!(model.sidebar.requery_due_in().is_some() || !model.sidebar.take_effects().is_empty());
 }
+
+/// 选的全是文件夹、认不出素材时，列表没换就不再从头找；行读到了再认。
+#[test]
+fn unknown_rows_are_looked_for_once_per_listing() {
+    let mut model = model();
+    select(&mut model, &["文件夹"]);
+    let first = model.collections.held.rows.clone();
+    assert!(first.is_some(), "认过这一版");
+    assert_eq!(asked(&mut model), None);
+    let rows = (0..100_000).map(|index| FileRow {
+        path: index.to_string(),
+        kind: "directory".into(),
+        ..FileRow::default()
+    });
+    model.files.set_virtual_rows(rows.collect());
+    let all = (0..100_000).map(|index| index.to_string());
+    model.files.set_drag_selection(all.collect(), None, None);
+    model.reduce(collection_message(CollectionMessage::CloseMenu));
+    let started = std::time::Instant::now();
+    for _ in 0..20 {
+        settle(&mut model);
+    }
+    let took = started.elapsed();
+    eprintln!("十万个文件夹选着，归约二十次：{took:?}");
+    assert!(took < std::time::Duration::from_millis(400), "{took:?}");
+    let known = FileRow {
+        path: "0".into(),
+        kind: "image".into(),
+        asset_id: Some("id-0".into()),
+        ..FileRow::default()
+    };
+    model.files.set_virtual_rows(vec![known]);
+    model.reduce(collection_message(CollectionMessage::CloseMenu));
+    let (assets, _) = asked(&mut model).expect("行来了就问");
+    assert_eq!(assets, ["id-0"]);
+}

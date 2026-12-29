@@ -1,9 +1,12 @@
 //! 文件夹说明、图标和颜色的测试：跟着文件夹改名，用户的盖在来源的上面，撤销以后回到来源的。
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
 use super::super::folder_info::replace_source;
 use super::grouping::open;
 use super::operation::Bench;
 use super::*;
+use crate::services::repository::test_support::set_operation_crash;
 
 fn info(bench: &Bench, path: &str) -> FolderInfo {
     let mut infos = bench.state.list_folder_info(&bench.repo_id).expect("infos");
@@ -285,4 +288,76 @@ fn notes_in_a_mounted_eagle_library_follow_a_rename_in_eagle() {
         expected([("乙", "甲的"), ("新甲", "乙的"), ("新甲/空的", "空的那个")])
     );
     fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 从回收站清掉、磁盘上删完了还没记进库就断电：下次打开或者同步时接着忘掉，同名的新文件夹不带旧说明；
+/// 断在动手以前、东西还在回收站里的，说明还在。
+#[test]
+fn a_purge_cut_short_still_forgets_the_folder() {
+    let crashes = |act: &mut dyn FnMut()| {
+        set_operation_crash(Some(("purged", 0)));
+        let crashed = catch_unwind(AssertUnwindSafe(act)).is_err();
+        set_operation_crash(None);
+        assert!(crashed);
+    };
+    for (whole, by_sync) in [(true, true), (true, false), (false, true), (false, false)] {
+        let bench = Bench::new("folder-purge-cut");
+        note(&bench, "图", "原图").expect("写");
+        note(&bench, "别处", "别处的").expect("写");
+        bench.delete(&["图"], None).expect("删");
+        if !whole {
+            bench.delete(&["别处"], None).expect("删");
+        }
+        crashes(&mut || {
+            let done = match whole {
+                true => bench.trash("empty", None),
+                false => {
+                    let path = bench.in_trash("图");
+                    bench.delete(&[&path], Some("permanentDelete"))
+                }
+            };
+            done.expect("清");
+        });
+        if !by_sync {
+            bench
+                .state
+                .recover_operations(&bench.repo_id)
+                .expect("recover");
+        }
+        fs::create_dir_all(bench.folder.join("图")).expect("新建");
+        fs::write(bench.folder.join("图/新.png"), "新的").expect("新文件");
+        let request = SyncRequest {
+            repo_id: bench.repo_id.clone(),
+        };
+        bench.state.sync_repository(request).expect("sync");
+        assert_eq!(
+            info(&bench, "图"),
+            FolderInfo::default(),
+            "{whole} {by_sync}"
+        );
+        if !whole {
+            bench.trash("restoreAll", None).expect("放回");
+        }
+        assert_eq!(info(&bench, "别处").note.as_deref(), Some("别处的"));
+        let left = open(&bench.state, &bench.repo_id).query_row(
+            "SELECT COUNT(*) FROM trash_purges",
+            [],
+            |row| row.get::<_, i64>(0),
+        );
+        assert_eq!(left.expect("purges"), 0);
+    }
+}
+
+/// 开发中的同一个版本建的库没有后来加的几张表，打开时补上。
+#[test]
+fn a_library_without_the_later_tables_gets_them() {
+    let bench = Bench::new("folder-later-tables");
+    let tables = ["purged_folders", "eagle_items", "trash_purges"];
+    for table in tables {
+        open(&bench.state, &bench.repo_id)
+            .execute(&format!("DROP TABLE {table}"), [])
+            .expect("drop");
+    }
+    bench.delete(&["图"], None).expect("删");
+    bench.trash("empty", None).expect("清空");
 }

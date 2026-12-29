@@ -19,10 +19,13 @@ use nana_ui::runtime::Task;
 use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::{RepositoryCreate, RepositorySync};
 use crate::backend::services::repository::{
-    EntryQuery, RepositoryMutationRequest, SearchSort, SmartFolderMutationRequest, SyncRequest,
+    CollectionSaveRequest, EntryQuery, RepositoryMutationRequest, SearchSort,
+    SmartFolderMutationRequest, SyncRequest,
 };
 use crate::dispatch::task_guard::TaskHost;
 use crate::services::NativeServices;
+use crate::shell::collections::heading::HeadingMessage;
+use crate::shell::collections::{CollectionMessage, Place, Shelf, collection_message};
 use crate::shell::{
     BatchMessage, FileRow, FilesMessage, MainRegion, ShellMessage, SidebarMessage, WorkspaceEffect,
 };
@@ -239,6 +242,41 @@ fn search_results_follow_the_library() {
     follows_scrolling_edits_and_deletes(&mut flow);
     drops_late_answers_of_another_library(&mut flow);
     shows_the_last_contents_and_catches_up(&mut flow);
+    saves_what_is_being_typed_before_closing(&mut flow);
+}
+
+/// 正在写合集说明时关窗口：关掉以前写进资源库；写不成就先不关。
+fn saves_what_is_being_typed_before_closing(flow: &mut Flow) {
+    let collections = flow.services().collections.clone();
+    let saved = collections.save_collection(CollectionSaveRequest {
+        repo_id: "first".into(),
+        name: Some("夏日企划".into()),
+        ..CollectionSaveRequest::default()
+    });
+    let id = saved.expect("建合集").collection_id;
+    let list = || collections.list_collections("first".into()).expect("合集");
+    let shelf = Shelf {
+        collections: list(),
+        ..Shelf::default()
+    };
+    flow.app.shell.collections.show("first", shelf);
+    let write = |flow: &mut Flow, text: &str| {
+        let words = HeadingMessage::SetNote(Place::Collection(id.clone()), text.into());
+        flow.app
+            .shell
+            .reduce(collection_message(CollectionMessage::Heading(words)));
+    };
+    write(flow, "过稿都在这");
+    assert!(crate::window_host::save_before_close(&mut flow.app));
+    let note = || list()[0].note.clone();
+    assert_eq!(note().as_deref(), Some("过稿都在这"));
+
+    collections
+        .delete_collection("first".into(), id.clone())
+        .expect("别处删了");
+    write(flow, "写到没有的地方");
+    assert!(!crate::window_host::save_before_close(&mut flow.app));
+    assert!(flow.app.shell.input.pending_close, "先问一句");
 }
 
 /// 打开、滚动取内容、改评分后重查、别处删了文件。

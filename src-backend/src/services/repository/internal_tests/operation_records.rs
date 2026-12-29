@@ -329,6 +329,7 @@ fn schema_6_gains_the_new_tables() {
         "analysis",
         "purged_folders",
         "eagle_items",
+        "trash_purges",
         "operation_groups",
     ];
     let connection = open(&bench.state, &bench.repo_id);

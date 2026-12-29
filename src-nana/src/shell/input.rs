@@ -10,6 +10,7 @@ use nana_ui::InputPayload;
 use nana_ui_platform::WindowId;
 use nana_ui_platform::host::WindowCommand;
 
+use super::collections::order::DragCards;
 use super::gather::Offered;
 use crate::host_api::{ExternalOpenRequest, HostInputRequest, HostRequest};
 
@@ -334,9 +335,11 @@ struct InternalSession {
     start_y: f32,
     last_x: f32,
     last_y: f32,
-    paths: Vec<String>,
+    paths: Arc<[String]>,
     /// 开始拖时那几件素材的编号。拖着时可能翻到别的文件夹，那时列表里已经找不到它们。
-    assets: Vec<String>,
+    assets: Arc<[String]>,
+    /// 停在列表上时用的卡片清单，整个拖动只算一次。
+    cards: DragCards,
     delegated: bool,
     /// 能移到资源库里别的文件夹。不能的只能拖出去。
     movable: bool,
@@ -483,6 +486,20 @@ impl InputState {
                     .push(HostRequest::Input(HostInputRequest::MinimizeToTray));
             }
         }
+    }
+
+    /// 这就要关窗口了。
+    pub(crate) fn closing(&self) -> bool {
+        let mut commands = self.host_commands.iter();
+        commands.any(|command| matches!(command, PendingHostCommand::Close))
+    }
+
+    /// 还有字没存上，先不关，问一句。再确认一次就关。
+    pub(crate) fn hold_close(&mut self) {
+        self.host_commands
+            .retain(|command| !matches!(command, PendingHostCommand::Close));
+        self.pending_close = true;
+        self.notice = "有名字或说明没存上，关掉就丢了。确认关闭？".into();
     }
 
     /// 用户回答关闭确认。没有待确认时不关闭。
@@ -706,6 +723,10 @@ impl InputState {
 
 impl ShellViewModel {
     pub(crate) fn close_is_dirty(&self) -> bool {
-        self.dirty || self.inspect.dirty()
+        let collections = &self.collections;
+        self.dirty
+            || self.inspect.dirty()
+            || collections.heading.unsaved()
+            || collections.queue.busy()
     }
 }

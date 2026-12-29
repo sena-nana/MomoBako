@@ -75,7 +75,10 @@ fn a_known_library_shows_first_and_reloads_only_for_changes() {
     for changed in [false, true] {
         let (mut model, token) = opened();
         assert_eq!(model.workspace.main_region(), MainRegion::HasRepository);
-        assert_eq!(StatusLine::project(&model), StatusLine::Busy);
+        assert_eq!(
+            StatusLine::project(&model),
+            StatusLine::Busy(crate::shell::status::SYNCING)
+        );
         assert!(!model.files.loading);
         model.reduce(ShellMessage::Files(FilesMessage::SelectAll));
         effects(&mut model);

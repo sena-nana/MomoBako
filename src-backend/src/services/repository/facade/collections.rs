@@ -30,12 +30,26 @@ impl RepositoryState {
         collections::asset_collections(self, request)
     }
 
-    pub fn arrange(&self, request: ArrangeRequest) -> Result<(), String> {
-        collections::arrange(self, request)
+    /// 在当前线程里一口气改完，不和别人抢写锁。
+    #[cfg(test)]
+    pub(crate) fn change_order(&self, change: OrderChange) -> Result<(), String> {
+        collections::OrderTask {
+            state: self,
+            cancellation: &NeverCancelled,
+            report: &|_| {},
+            held: &|work| work(&operation::Alone),
+        }
+        .run(change)
     }
 
-    pub fn set_manual_order(&self, request: ManualOrderRequest) -> Result<(), String> {
-        collections::set_manual_order(self, request)
+    #[cfg(test)]
+    pub(crate) fn arrange(&self, request: ArrangeRequest) -> Result<(), String> {
+        self.change_order(OrderChange::Arrange(request))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_manual_order(&self, request: ManualOrderRequest) -> Result<(), String> {
+        self.change_order(OrderChange::SetManual(request))
     }
 
     pub fn list_folder_info(&self, repo_id: &str) -> Result<BTreeMap<String, FolderInfo>, String> {

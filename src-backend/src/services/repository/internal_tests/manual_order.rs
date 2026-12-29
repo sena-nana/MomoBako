@@ -4,7 +4,15 @@ use super::collections::{arrange, by, placements, recorded, save, shown};
 use super::grouping::open;
 use super::operation::Bench;
 use super::*;
+use crate::services::repository::collections::{always_slice, OrderTask};
+use crate::services::repository::operation::{
+    recover_operations, rest_at_every_step, Alone, WriteHold,
+};
+use crate::services::repository::test_support::set_operation_crash;
 use serde_json::json;
+use std::cell::Cell;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 fn folder(bench: &Bench, path: &str) -> Vec<&'static str> {
@@ -158,6 +166,57 @@ fn dragging_to_the_same_spot_stays_short() {
 
 const MANY: usize = 100_000;
 
+/// 记下占写锁最久的一次。
+#[derive(Default)]
+struct Timed {
+    since: Cell<Option<Instant>>,
+    longest: Cell<Duration>,
+}
+
+impl Timed {
+    fn let_go(&self) {
+        let held = self
+            .since
+            .take()
+            .map_or(Duration::ZERO, |since| since.elapsed());
+        self.longest.set(self.longest.get().max(held));
+    }
+
+    fn run(&self, bench: &Bench, place: &OrderContainer, moved: usize, before: usize) {
+        OrderTask {
+            state: &bench.state,
+            cancellation: &NeverCancelled,
+            report: &|_| {},
+            held: &|work| self.hold(&mut || work(self)),
+        }
+        .run(OrderChange::Arrange(ArrangeRequest {
+            repo_id: bench.repo_id.clone(),
+            container: place.clone(),
+            move_ids: vec![format!("many-{moved}")],
+            before: Some(format!("many-{before}")),
+            sort: by("name"),
+            seed: None,
+        }))
+        .expect("拖");
+    }
+}
+
+impl WriteHold for Timed {
+    fn hold(&self, work: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+        self.since.set(Some(Instant::now()));
+        let done = work();
+        self.let_go();
+        done
+    }
+
+    fn outside(&self, work: &mut dyn FnMut()) -> Result<(), String> {
+        self.let_go();
+        work();
+        self.since.set(Some(Instant::now()));
+        Ok(())
+    }
+}
+
 /// 十万件的合集、五万件的文件夹：拖一件、撤销删合集各要多久。很慢，平时不跑：
 /// `cargo test -p momobako-backend --lib order_scale -- --ignored --nocapture`。
 #[test]
@@ -209,7 +268,15 @@ fn order_scale_drags_in_time() {
         ("合集", OrderContainer::Collection(id.clone())),
         ("文件夹", OrderContainer::Folder("大".to_string())),
     ] {
-        println!("{name}头一次 {:?}", drag(&place, 9_001, 501));
+        let timed = Timed::default();
+        let started = Instant::now();
+        timed.run(&bench, &place, 9_001, 501);
+        let longest = timed.longest.get();
+        println!(
+            "{name}头一次 {:?}，占写锁最久一次 {longest:?}",
+            started.elapsed()
+        );
+        assert!(longest < Duration::from_secs(2));
         let times = (0..15).map(|turn| drag(&place, 20_001 + turn * 2, 501));
         let mut times = times.collect::<Vec<_>>();
         times.sort();
@@ -251,4 +318,165 @@ fn order_scale_drags_in_time() {
         bench.state.list_collections(&bench.repo_id).expect("list")[0].count,
         MANY
     );
+}
+
+/// 排好图里的两张，再问：图里的先后，和照不照手动的看。
+fn state_of(bench: &Bench) -> (Vec<&'static str>, bool) {
+    let folders = bench.state.list_folder_info(&bench.repo_id).expect("info");
+    let manual = folders.get("图").is_some_and(|info| info.manual_order);
+    (folder(bench, "图"), manual)
+}
+
+fn first_drag(bench: &Bench) -> OrderChange {
+    OrderChange::Arrange(ArrangeRequest {
+        repo_id: bench.repo_id.clone(),
+        container: OrderContainer::Folder("图".to_string()),
+        move_ids: vec![bench.id("图/b.png").to_string()],
+        before: Some(bench.id("图/a.png").to_string()),
+        sort: by("name"),
+        seed: None,
+    })
+}
+
+/// 分批写到一半断电：登记过的接着写完，不会停在半套上；一次撤销就回到原来。
+#[test]
+fn an_order_cut_short_is_finished_next_time() {
+    always_slice();
+    rest_at_every_step();
+    for point in ["announced", "sliced"] {
+        let bench = Bench::new(&format!("order-cut-{point}"));
+        set_operation_crash(Some((point, 0)));
+        let cut = catch_unwind(AssertUnwindSafe(|| {
+            bench.state.change_order(first_drag(&bench))
+        }));
+        assert!(cut.is_err(), "{point}");
+        assert!(!state_of(&bench).1, "{point}：没写完时不照手动的看");
+        recover_operations(&bench.state, &bench.repo_id).expect("收拾");
+        let expected = vec!["图/b.png", "图/a.png", "图/内/c.png"];
+        assert_eq!(state_of(&bench), (expected, true), "{point}");
+        assert_eq!(bench.list().len(), 1);
+        assert!(bench.undo().failures.is_empty());
+        assert_eq!((placements(&bench), state_of(&bench).1), (0, false));
+        assert!(bench.redo().failures.is_empty());
+        assert!(state_of(&bench).1);
+    }
+}
+
+/// 第几次看时取消。
+struct CancelAt(AtomicUsize);
+
+impl CancellationCheck for CancelAt {
+    fn is_cancelled(&self) -> bool {
+        let left = self.0.load(Ordering::Relaxed);
+        self.0.store(left.saturating_sub(1), Ordering::Relaxed);
+        left == 0
+    }
+}
+
+/// 取消在哪一步都回到原来的样子，也不留记录；写回去的路上又断电，下次接着退完。
+#[test]
+fn a_cancelled_order_leaves_nothing_behind() {
+    always_slice();
+    rest_at_every_step();
+    let bench = Bench::new("order-cancel");
+    let run = |cancellation: &dyn CancellationCheck| {
+        OrderTask {
+            state: &bench.state,
+            cancellation,
+            report: &|_| {},
+            held: &|work| work(&Alone),
+        }
+        .run(first_drag(&bench))
+    };
+    let mut cancelled = 0;
+    for step in 0_usize.. {
+        assert!(step < 100, "总会做完");
+        if run(&CancelAt(step.into())).is_ok() {
+            break;
+        }
+        cancelled += 1;
+        assert_eq!(
+            (placements(&bench), state_of(&bench).1),
+            (0, false),
+            "{step}"
+        );
+        assert!(bench.list().is_empty(), "第 {step} 步取消，不留记录");
+    }
+    assert!(cancelled > 5, "写以前、写到一半都试过：{cancelled}");
+    assert!(bench.undo().failures.is_empty());
+
+    // 最后一次能取消的地方是写完、还没换成手动以前。
+    set_operation_crash(Some(("sliced back", 0)));
+    let last = CancelAt((cancelled - 1).into());
+    assert!(catch_unwind(AssertUnwindSafe(|| run(&last))).is_err());
+    recover_operations(&bench.state, &bench.repo_id).expect("收拾");
+    assert_eq!((placements(&bench), state_of(&bench).1), (0, false));
+}
+
+/// 写到一半让出写锁时，别人能改别处、能放进合集；同一个地方再排要等；撤销也要等。
+#[test]
+fn others_come_in_between_but_not_to_the_same_place() {
+    struct Visitor<'a>(&'a Bench, Cell<usize>);
+    impl WriteHold for Visitor<'_> {
+        fn hold(&self, work: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+            work()
+        }
+        fn outside(&self, work: &mut dyn FnMut()) -> Result<(), String> {
+            work();
+            let (bench, visits) = (self.0, self.1.get());
+            self.1.set(visits + 1);
+            if visits > 0 {
+                return Ok(());
+            }
+            let again = bench.state.change_order(first_drag(bench));
+            assert!(again.expect_err("同一个地方").contains("还没记完"));
+            save(bench, "别人建的", None);
+            Ok(())
+        }
+    }
+    always_slice();
+    rest_at_every_step();
+    let bench = Bench::new("order-visit");
+    let visitor = Visitor(&bench, Default::default());
+    OrderTask {
+        state: &bench.state,
+        cancellation: &NeverCancelled,
+        report: &|_| {},
+        held: &|work| work(&visitor),
+    }
+    .run(first_drag(&bench))
+    .expect("排好");
+    assert!(visitor.1.get() > 0, "中间让过");
+    assert!(state_of(&bench).1);
+    assert_eq!(folder(&bench, "图")[0], "图/b.png");
+    let lists = bench.state.list_collections(&bench.repo_id).expect("list");
+    assert_eq!(lists.len(), 1);
+    assert!(bench.undo().failures.is_empty(), "先撤排次序");
+    assert!(!state_of(&bench).1);
+}
+
+/// 算好以后、占上写锁以前别人又放进来一件：照新的重算，不漏掉它。
+#[test]
+fn an_order_planned_too_early_is_planned_again() {
+    let bench = Bench::new("order-stale");
+    let connection = open(&bench.state, &bench.repo_id);
+    let library = library_of(&bench.state, &bench.repo_id);
+    let kinds = AssetKinds::load(&bench.state);
+    search_index::catch_up(&connection, &library, &kinds).expect("索引");
+    let held = Cell::new(0);
+    OrderTask {
+        state: &bench.state,
+        cancellation: &NeverCancelled,
+        report: &|_| {},
+        held: &|work| {
+            if held.replace(held.get() + 1) == 0 {
+                bench.relocate(&["别处/d.png"], "图").expect("新来的");
+            }
+            work(&Alone)
+        },
+    }
+    .run(first_drag(&bench))
+    .expect("排好");
+    assert!(held.get() > 1, "头一次的不算");
+    assert_eq!(placements(&bench), 3, "新来的也有次序");
 }

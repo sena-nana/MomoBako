@@ -51,6 +51,15 @@ impl SidebarState {
         self.query_active(&repo_id);
     }
 
+    /// 正看着的结果改成按这个请求看，编号不变，不查。以后重查用它。
+    pub(in crate::shell) fn adopt(&mut self, request: SearchRequest) {
+        if self.filter_view().is_some()
+            && let Some(view) = &mut self.filter
+        {
+            view.request = request;
+        }
+    }
+
     /// 查正在看的智能文件夹或条件。随机排时重新洗一遍。
     pub(super) fn query_active(&mut self, repo_id: &str) {
         self.query_with(repo_id, None);

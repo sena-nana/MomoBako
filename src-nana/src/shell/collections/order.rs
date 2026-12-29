@@ -4,23 +4,29 @@
 //! 按条件看的结果写进条件的排序里（[`align`]）。选别的排序就是不照手动的看，排过的先后后端留着，选回来还在。
 //!
 //! 拖动、按键挪动都落到 [`arrange`]：说挪哪几件、放到哪一件前面、现在屏幕上是什么次序，补齐别的全由后端做。
+//! 屏幕上当场就挪好、当成照手动的看，接着拖时后一次按前一次的样子说。后端照先后一次一次地记（`queue.rs`），
+//! 记好以前读回来的次序还不全，眼前的列表先不重读（[`hold`]），都记好了再读一次。
 //!
 //! [`FilesState`]: super::super::files::FilesState
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use crate::backend::services::repository::{
-    ArrangeRequest, ManualOrderRequest, OrderContainer, SearchSort,
+    ArrangeRequest, ManualOrderRequest, OrderChange, OrderContainer, SearchSort,
 };
 
 use super::super::ShellViewModel;
 use super::super::files::{DisplayMode, FileContext, FileRow, FileSort, Folded, SortField, fold};
 use super::super::inspect::search::finder;
 use super::super::workspace::WorkspacePanel;
-use super::{CollectionEffect, Done, Place, writable_repo};
+use super::{Place, queue, writable_repo};
+
+mod cards;
+
+pub(crate) use cards::DragCards;
 
 /// 条件算在哪个能排次序的地方：合集，或者限在的那个文件夹。在整个资源库里找时没有。
-fn searched_place(model: &ShellViewModel) -> Option<Place> {
+pub(crate) fn searched_place(model: &ShellViewModel) -> Option<Place> {
     let inspect = &model.inspect;
     if let Some(id) = inspect.searched_collection() {
         return Some(Place::Collection(id.to_string()));
@@ -60,7 +66,20 @@ impl super::CollectionsState {
         }
     }
 
-    fn set_manual(&mut self, place: &Place, on: bool) {
+    /// 读回来的清单还不知道没记好的那几次，照它们再标一遍。
+    pub(super) fn keep_pending_order(&mut self) {
+        let repo_id = self.repo_id.clone();
+        let jobs = self.queue.jobs();
+        let here = jobs.filter(|job| Some(&job.repo_id) == repo_id.as_ref());
+        let marks = here
+            .map(|job| (job.place.clone(), job.on))
+            .collect::<Vec<_>>();
+        for (place, on) in marks {
+            self.set_manual(&place, on);
+        }
+    }
+
+    pub(super) fn set_manual(&mut self, place: &Place, on: bool) {
         match place {
             Place::Collection(id) => {
                 let mut list = self.shelf.collections.iter_mut();
@@ -111,14 +130,18 @@ pub(crate) fn plain(model: &ShellViewModel, sort: &mut Vec<SearchSort>) {
     }
 }
 
-/// 归约结束：清单变过的告诉文件列表，条件的排序对不上就换，正看着结果的重查。
-pub(super) fn settle(model: &mut ShellViewModel) {
+/// 照手动看的文件夹告诉文件列表。变了返回真。
+fn tell_folders(model: &mut ShellViewModel) -> bool {
     let folders = model.collections.shelf.folders.iter();
     let manual = folders
         .filter(|(_, info)| info.manual_order)
-        .map(|(path, _)| path.clone())
-        .collect::<BTreeSet<_>>();
-    if model.files.set_manual_folders(manual) {
+        .map(|(path, _)| path);
+    model.files.set_manual_folders(manual)
+}
+
+/// 归约结束：清单变过的告诉文件列表，条件的排序对不上就换，正看着结果的重查。
+pub(super) fn settle(model: &mut ShellViewModel) {
+    if tell_folders(model) {
         let ctx = FileContext::from_model(model);
         model.files.restore_order(&ctx);
     }
@@ -170,33 +193,59 @@ pub(crate) fn choose(model: &mut ShellViewModel, sort: &FileSort) -> bool {
     };
     let shown = shown_sort(model);
     if !wants {
-        // 先记下挑了什么，后端记好了再照它重读。
         if model.workspace.panel == WorkspacePanel::SmartFolder {
             model.collections.plain_sort = vec![sort.query()];
         } else {
             model.files.keep_sort(sort.clone());
         }
     }
-    let request = ManualOrderRequest {
+    let change = OrderChange::SetManual(ManualOrderRequest {
         repo_id,
         container: container_of(&place),
         on: wants,
         sort: vec![shown.query()],
         seed: seed(model),
-    };
-    let done = Done::Ordered { place, on: wants };
-    let effects = &mut model.collections.effects;
-    effects.push(CollectionEffect::SetOrder(request, done));
+    });
+    queue::push(model, place.clone(), change, manual);
+    model.collections.set_manual(&place, wants);
+    if wants {
+        hold(model);
+    } else {
+        // 别的次序用不着后端记好，当场照它读。
+        refresh(model, &place);
+    }
     true
 }
 
-/// 后端记好了：先改手上的标记，正看着那里就重读，看见的就是新次序。
-pub(super) fn ordered(model: &mut ShellViewModel, place: &Place, on: bool) {
-    let was = model.collections.manual(place);
-    model.collections.set_manual(place, on);
-    if was == on && container(model).as_ref() == Some(place) {
-        relist(model);
+/// 眼前的列表换成照手动的看，次序记好以前先不重读。
+fn hold(model: &mut ShellViewModel) {
+    follow_sort(model);
+    if FileContext::from_model(model).is_virtual() {
+        model.sidebar.hold_order();
+    } else {
+        model.files.hold_order();
     }
+}
+
+/// 排序跟上清单，正看着的请求也换成它，不发查询。
+fn follow_sort(model: &mut ShellViewModel) {
+    tell_folders(model);
+    if align(model) {
+        let active = model.workspace.active_repo_id.as_deref();
+        let request = model.inspect.search_request(active);
+        model.sidebar.adopt(request);
+    }
+}
+
+/// 这个地方的次序定下来了（记好了、退回了，或者改按别的排）：正看着它就重读。
+pub(super) fn refresh(model: &mut ShellViewModel, place: &Place) {
+    if container(model).as_ref() != Some(place) {
+        return;
+    }
+    follow_sort(model);
+    model.sidebar.release_order();
+    model.files.release_order();
+    relist(model);
 }
 
 /// 重读眼前的列表：名单或次序变了。
@@ -229,9 +278,9 @@ fn cards<'a>(model: &'a ShellViewModel, place: &Place) -> Vec<Folded<'a>> {
     cards
 }
 
-fn holds(card: &Folded<'_>, paths: &[String]) -> bool {
+fn holds(card: &Folded<'_>, paths: &HashSet<&str>) -> bool {
     let mut members = card.members.iter();
-    members.any(|row| paths.contains(&row.path))
+    members.any(|row| paths.contains(row.path.as_str()))
 }
 
 /// 列表全读出来了，最后一张后面就是真的最后。
@@ -256,44 +305,6 @@ pub(crate) enum Slot {
     Last { after: String },
 }
 
-/// 拖着 `paths` 停在 `target` 那张卡片上，会排到哪。`after` 是停在它的后半边：只有最后一张分前后，别的都是
-/// 排到它前面。停在自己上、停在不能排的上面时没有。`target` 空着是停在所有卡片的下面。
-pub(crate) fn slot(
-    model: &ShellViewModel,
-    paths: &[String],
-    target: Option<&str>,
-    after: bool,
-) -> Option<Slot> {
-    let place = container(model)?;
-    let cards = cards(model, &place);
-    if !cards.iter().any(|card| holds(card, paths)) {
-        return None;
-    }
-    let last = |card: &Folded<'_>| {
-        cards
-            .last()
-            .is_some_and(|last| last.lead.path == card.lead.path)
-    };
-    let Some(target) = target else {
-        return last_slot(model, &cards)
-            .filter(|_| cards.last().is_some_and(|card| !holds(card, paths)));
-    };
-    let target = [target.to_string()];
-    let card = cards.iter().find(|card| holds(card, &target))?;
-    if holds(card, paths) {
-        return None;
-    }
-    if after && last(card) {
-        if let Some(slot) = last_slot(model, &cards) {
-            return Some(slot);
-        }
-    }
-    Some(Slot::Before {
-        path: card.lead.path.clone(),
-        title: card.lead.display_title(),
-    })
-}
-
 /// 指针旁边那句话。正按别的次序看着时，说清松手以后换成自己排的。
 pub(crate) fn words(model: &ShellViewModel, slot: &Slot) -> String {
     let whither = match slot {
@@ -315,9 +326,10 @@ pub(crate) fn arrange(model: &mut ShellViewModel, paths: &[String], slot: &Slot)
         return;
     };
     let cards = cards(model, &place);
+    let paths = paths.iter().map(String::as_str).collect::<HashSet<_>>();
     let moved = cards
         .iter()
-        .filter(|card| holds(card, paths))
+        .filter(|card| holds(card, &paths))
         .flat_map(|card| &card.members)
         .filter(|row| ordered_here(&place, row))
         .filter_map(|row| row.asset_id.clone())
@@ -343,25 +355,31 @@ pub(crate) fn arrange(model: &mut ShellViewModel, paths: &[String], slot: &Slot)
     let Some(repo_id) = writable_repo(model, "排次序") else {
         return;
     };
-    let request = ArrangeRequest {
+    let change = OrderChange::Arrange(ArrangeRequest {
         repo_id,
         container: container_of(&place),
-        move_ids: moved,
-        before,
+        move_ids: moved.clone(),
+        before: before.clone(),
         sort,
         seed: seed(model),
-    };
-    let done = Done::Ordered { place, on: true };
-    let effects = &mut model.collections.effects;
-    effects.push(CollectionEffect::Arrange(request, done));
+    });
+    let was = model.collections.manual(&place);
+    queue::push(model, place.clone(), change, was);
+    // 屏幕上当场挪好。
+    let ctx = FileContext::from_model(model);
+    let ours = |row: &FileRow| ordered_here(&place, row);
+    model.files.rearrange(&ctx, &moved, before.as_deref(), ours);
+    model.collections.set_manual(&place, true);
+    hold(model);
 }
 
 /// 选中的往前或往后挪一张会排到哪。已经在头上、在尾上时没有。
 pub(crate) fn step(model: &ShellViewModel, forward: bool) -> Option<Slot> {
     let place = container(model)?;
-    let paths = model.files.selected_paths();
+    let paths = model.files.selected_paths().iter();
+    let paths = paths.map(String::as_str).collect::<HashSet<_>>();
     let cards = cards(model, &place);
-    let chosen = |card: &Folded<'_>| holds(card, paths);
+    let chosen = |card: &Folded<'_>| holds(card, &paths);
     let first = cards.iter().position(chosen)?;
     let before = |index: usize| {
         let card: &Folded<'_> = &cards[index];

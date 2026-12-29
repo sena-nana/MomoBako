@@ -55,6 +55,7 @@ mod place;
 mod records;
 mod recover;
 mod run;
+mod slices;
 mod step;
 mod store;
 mod summary;
@@ -72,6 +73,7 @@ pub(super) use self::metadata::latest_revision;
 pub(super) use self::place::Site;
 pub(super) use self::records::{RecordKind, Row, Touched, CHANGED_SINCE};
 pub(super) use self::recover::{recover_operations, settle_interrupted_steps};
+pub(super) use self::slices::Slices;
 pub(super) use self::store::{
     find_headers, load_items, Header, Item, ItemState, Place, Stamp, What,
 };
@@ -91,8 +93,9 @@ use self::group::insert_group;
 use self::handle::counted;
 use self::lock::OperationLock;
 use self::place::{write_folder_record, Whereabouts};
+pub(super) use self::run::set_durable;
 pub(super) use self::run::Direction;
-use self::run::{note_added, set_durable, Rests, Runner};
+use self::run::{note_added, Rests, Runner};
 use self::store::{
     assets_put_in_trash, delete_operation, insert_header, insert_item, keep_newest, load_header,
     load_unsettled_items, newest_sequence, next_position, next_undone_sequence, prune, save_header,

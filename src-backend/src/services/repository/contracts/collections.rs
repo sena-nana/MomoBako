@@ -118,6 +118,14 @@ pub struct ManualOrderRequest {
     pub seed: Option<u64>,
 }
 
+/// 改一个地方的次序：挪几件，或者换照不照手动排的看。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(tag = "change", rename_all = "camelCase")]
+pub enum OrderChange {
+    Arrange(ArrangeRequest),
+    SetManual(ManualOrderRequest),
+}
+
 /// 文件夹的说明、图标和颜色，用户写的已经盖在来源给的上面。
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

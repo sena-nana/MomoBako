@@ -4,24 +4,26 @@
 //! 自己改过或撤销过就整份重读，结果带着请求的号，过期的不用。改动先照着写进手上的清单，读回来再以后端的为准。
 //!
 //! 按功能分开：图标和颜色的键（`look.rs`）、嵌套（`tree.rs`）、标题上直接改的名字说明和图标（`heading.rs`）、
-//! 打开着哪一个（`view.rs`）、手动次序（`order.rs`）、
+//! 没存好的字（`drafts.rs`）、打开着哪一个（`view.rs`）、手动次序（`order.rs`）和它一次一次交给后端的先后（`queue.rs`）、
 //! 往里放和往外拿（`members.rs`）。
 //! 视图在 `sidebar_view/collections.rs` 和 `files_view/place_heading.rs`。
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::backend::services::repository::{
-    ArrangeRequest, AssetCollectionsRequest, Collection, CollectionMembersRequest,
-    CollectionSaveRequest, FolderInfo, FolderInfoRequest, ManualOrderRequest, SearchSort,
+    AssetCollectionsRequest, Collection, CollectionMembersRequest, CollectionSaveRequest,
+    FolderInfo, FolderInfoRequest, OrderChange, SearchSort,
 };
 
 use super::status::FailureSource;
 use super::{ShellMessage, ShellViewModel, StartupStatus};
 
+mod drafts;
 pub(crate) mod heading;
 pub(crate) mod look;
 pub(crate) mod members;
 pub(crate) mod order;
+mod queue;
 pub(crate) mod tree;
 mod view;
 
@@ -56,12 +58,10 @@ pub struct Shelf {
 /// 改完以后接着做什么。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Done {
-    /// 改了名字、说明或图标。没存上时字放回去。
-    Dressed(Place, heading::Words),
+    /// 改了名字、说明或图标。没存上时字留在原处。
+    Dressed(Place, drafts::Words),
     /// 放进、拿出过素材，或者删了合集。
     Changed,
-    /// 排过次序，或者换了照不照手动的看。
-    Ordered { place: Place, on: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -94,6 +94,11 @@ pub enum CollectionMessage {
         done: Done,
         result: Result<(), String>,
     },
+    /// 次序记好了，或者没记成。
+    Ordered {
+        task_id: String,
+        result: Result<(), String>,
+    },
 }
 
 /// 交给后端的一次读写。
@@ -110,8 +115,11 @@ pub(crate) enum CollectionEffect {
     Save(CollectionSaveRequest, Done),
     SetFolder(FolderInfoRequest, Done),
     SetMembers(CollectionMembersRequest),
-    SetOrder(ManualOrderRequest, Done),
-    Arrange(ArrangeRequest, Done),
+    /// 改一次次序，用这个编号的后台任务做。
+    Order {
+        task_id: String,
+        change: OrderChange,
+    },
     Delete {
         repo_id: String,
         collection_id: String,
@@ -136,6 +144,7 @@ pub struct CollectionsState {
     pub(crate) picker: Picker,
     /// 换成手动次序以前，条件是按什么排的。
     plain_sort: Vec<SearchSort>,
+    pub(crate) queue: queue::Queue,
     effects: Vec<CollectionEffect>,
 }
 
@@ -215,7 +224,7 @@ impl CollectionsState {
     }
 }
 
-/// 归约结束：换了资源库就清掉重读，没存的字先按原来的地方存；摘要重读过，数目可能变了，也重读。
+/// 归约结束：换了资源库就清掉重读，没存的字先按原来的地方存，没存上的和没记好的次序留着；摘要重读过，数目可能变了，也重读。
 pub(super) fn settle(model: &mut ShellViewModel) {
     heading::settle(model);
     let ready = model.workspace.startup.status == StartupStatus::Ready;
@@ -229,6 +238,8 @@ pub(super) fn settle(model: &mut ShellViewModel) {
             seq: state.seq,
             revision,
             effects: std::mem::take(&mut state.effects),
+            queue: std::mem::take(&mut state.queue),
+            heading: state.heading.drafts_only(),
             ..CollectionsState::default()
         };
         state.reload();
@@ -296,6 +307,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: CollectionMessage) {
             done,
             result,
         } => saved(model, &repo_id, done, result),
+        CollectionMessage::Ordered { task_id, result } => queue::recorded(model, &task_id, result),
     }
 }
 
@@ -319,6 +331,7 @@ fn loaded(model: &mut ShellViewModel, repo_id: &str, seq: u64, result: Result<Sh
         Ok(shelf) => {
             state.shelf = shelf;
             state.loaded = true;
+            state.keep_pending_order();
             view::leave_missing(model);
         }
         Err(error) => {
@@ -395,26 +408,26 @@ pub(super) fn follows(record_kinds: &[String]) -> bool {
 
 /// 存好了，或者没能存。不管成没成都重读一遍，手上先写进去的以后端为准。
 fn saved(model: &mut ShellViewModel, repo_id: &str, done: Done, result: Result<(), String>) {
-    let here = model.collections.repo_id.as_deref() == Some(repo_id);
-    if let Err(error) = result {
+    let error = result.err();
+    if let Some(error) = &error {
         eprintln!("Nana 合集或文件夹说明没改成：{error}");
-        let message = format!("没能改好：{error}");
-        model.status.fail(FailureSource::Collections, message);
-        if let (true, Done::Dressed(place, words)) = (here, done) {
-            heading::put_back(model, repo_id, place, words);
-        }
-        model.collections.reload();
-        return;
     }
-    if !here {
+    let said = match &done {
+        Done::Dressed(place, words) => {
+            heading::dressed(model, repo_id, (place, words), error.as_deref())
+        }
+        Done::Changed => error.as_ref().map(|error| format!("没能改好：{error}")),
+    };
+    if let Some(message) = said {
+        model.status.fail(FailureSource::Collections, message);
+    }
+    if model.collections.repo_id.as_deref() != Some(repo_id) {
         eprintln!("Nana 合集改好时已经换了资源库：{repo_id}");
         return;
     }
-    match &done {
-        Done::Ordered { place, on } => order::ordered(model, place, *on),
-        // 正看着的那个的名单可能变了。
-        Done::Changed if shown(model).is_some() => order::relist(model),
-        Done::Changed | Done::Dressed(..) => {}
+    // 正看着的那个的名单可能变了。
+    if error.is_none() && done == Done::Changed && shown(model).is_some() {
+        order::relist(model);
     }
     model.collections.reload();
 }

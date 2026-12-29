@@ -69,8 +69,8 @@ pub(in super::super) struct Operation<'a> {
     placed: HashMap<usize, Contents>,
     /// 有一组退回来了，做完以后要同步一次。
     pub(super) put_back: bool,
-    lock: OperationLock,
-    closed: bool,
+    pub(super) lock: OperationLock,
+    pub(super) closed: bool,
 }
 
 impl<'a> Operation<'a> {

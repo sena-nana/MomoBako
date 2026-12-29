@@ -92,6 +92,7 @@ impl FilesState {
             && ctx.trash == self.trash
             && ctx.repo_id.is_some()
             && self.has_more
+            && !self.order_held
             && !self.loading
             && !self.loading_more
             && !self.mutating
@@ -217,6 +218,10 @@ impl FilesState {
             eprintln!("Nana 虚拟视图不按目录静默刷新");
             return false;
         }
+        if self.order_held {
+            // 次序记好以后总要重读一次。
+            return false;
+        }
         let Some(repo_id) = ctx.repo_id.clone() else {
             eprintln!("Nana 静默刷新没有活动仓库");
             return false;
@@ -340,6 +345,7 @@ impl FilesState {
             silent: keep_visible,
             select_after: None,
         });
+        self.order_held = false;
         self.loading = !keep_visible;
         self.loading_more = false;
         self.virtual_rows.clear();

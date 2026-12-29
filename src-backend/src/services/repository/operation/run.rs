@@ -802,7 +802,7 @@ pub(super) fn note_added(
 }
 
 /// 之后的写入要不要等磁盘确认。登记一件新事时要等，平时不等：断电丢掉的几条状态靠磁盘上的实际情况补。
-pub(super) fn set_durable(connection: &Connection, durable: bool) -> Result<(), String> {
+pub(in super::super) fn set_durable(connection: &Connection, durable: bool) -> Result<(), String> {
     let level = if durable { "FULL" } else { "NORMAL" };
     connection
         .pragma_update(None, "synchronous", level)

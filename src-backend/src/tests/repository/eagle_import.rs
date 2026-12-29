@@ -680,3 +680,79 @@ fn an_asset_already_in_the_library_keeps_its_first_eagle_folder() {
     assert_eq!(first, none);
     assert_eq!(run("imported", None), (none.clone(), none, mood));
 }
+
+/// 更早的版本没留下 Eagle 里的编号，只知道是从 Eagle 来的：时间对不上的是另一个资源库的，照样补上第一个文件夹；
+/// 收进 Eagle 的时间对得上的是这个资源库的；只剩创建时间、又一样的分不清，不补，但是在结果里说。
+#[test]
+fn an_asset_from_an_older_version_is_told_apart_by_its_times() {
+    const IMPORTED: i64 = 1_782_000_000_000;
+    // `times` 改两个资源库里那些图的时间：先导 `first`，搬走，抹掉编号，再导 `second`。
+    let run = |case: &str, first: &[(&str, i64)], second: &[(&str, i64)]| {
+        let (state, root, repo_root, _thumbnail_root) =
+            create_test_state(&format!("eagle-older-{case}"));
+        let library = |name: &str, times: &[(&str, i64)]| {
+            let to = root.join(name);
+            copy_folder(&sample_library(), &to);
+            for info in walk(&to.join("images")) {
+                if info.ends_with("metadata.json") {
+                    edit_json(&info, |value| {
+                        for (key, time) in times {
+                            value[*key] = serde_json::json!(time);
+                        }
+                    });
+                }
+            }
+            to
+        };
+        let (first, second) = (library("一.library", first), library("二.library", second));
+        let repo_id = create_local_repository_record_for_external_tests(&state, &repo_root);
+        let import = |library: &std::path::Path| {
+            let request = EagleLibraryImportRequest {
+                repo_id: repo_id.clone(),
+                parent_path: None,
+                library_path: library.to_string_lossy().to_string(),
+                mode: "copy".to_string(),
+            };
+            import_eagle_library(&gather_on(&state), request).expect("import")
+        };
+        import(&first);
+        let now = paths(&repo_root, "png");
+        let now = now.iter().find(|path| path.ends_with("未标题-1.png"));
+        let now = repo_root.join(now.expect("picture"));
+        fs::rename(now, repo_root.join("搬走的.png")).expect("move");
+        let request = SyncRequest {
+            repo_id: repo_id.clone(),
+        };
+        state.sync_repository(request).expect("sync");
+        rusqlite::Connection::open(repo_root.join(".momo/metadata.db"))
+            .and_then(|connection| connection.execute("DELETE FROM eagle_items", []))
+            .expect("older");
+        let warnings = import(&second).warnings.into_iter();
+        let warnings = warnings.filter(|one| one.warning_type == "uncertainSource");
+        let reasons = warnings.map(|one| one.reason.unwrap_or_default());
+        let reasons = reasons.collect::<Vec<_>>();
+        let all = state.list_collections(&repo_id).expect("collections");
+        let filed = all
+            .iter()
+            .any(|one| one.name == "Moodboard" && one.count > 0);
+        fs::remove_dir_all(root).expect("test temp root should be removed");
+        (filed, reasons)
+    };
+    let (here, there) = (
+        [("importedAt", IMPORTED)],
+        [("importedAt", IMPORTED + 60_000)],
+    );
+    assert_eq!(run("same", &here, &here), (false, Vec::new()));
+    assert_eq!(run("other", &here, &there), (true, Vec::new()));
+    let created = [("btime", IMPORTED)];
+    assert_eq!(run("created", &[], &created), (true, Vec::new()));
+    let (filed, reasons) = run("unsure", &[], &[]);
+    assert!(!filed);
+    let [reason] = &reasons[..] else {
+        panic!("应当说一次：{reasons:?}");
+    };
+    assert!(
+        reason.contains("搬走的.png") && reason.contains("Moodboard"),
+        "{reason}"
+    );
+}

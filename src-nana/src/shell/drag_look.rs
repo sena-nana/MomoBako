@@ -66,6 +66,8 @@ pub(crate) fn folder_name(folder: &str) -> &str {
 pub(in crate::shell) struct DragPile {
     pub looks: Arc<[PreviewLook]>,
     pub at: (f32, f32),
+    /// 找过了。列表里一张也没有时不再每动一下找一遍。
+    pub made: bool,
 }
 
 impl DragPile {
@@ -75,6 +77,7 @@ impl DragPile {
         Self {
             looks: looks.into(),
             at,
+            made: true,
         }
     }
 }

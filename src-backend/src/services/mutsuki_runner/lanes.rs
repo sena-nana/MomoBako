@@ -1,6 +1,6 @@
 //! 任务排的几条队和各自固定的 worker。
 //!
-//! 有人等着看的（开播、缩略图）走交互通道，慢慢来的走后台通道。交到外面的（`momobako.entry.take`）也有人等着，
+//! 有人等着看的（开播、缩略图、排次序）走交互通道，慢慢来的走后台通道。交到外面的（`momobako.entry.take`）也有人等着，
 //! 但可能要下载，不能把开播和缩略图堵在后面，另有三条：只找文件在哪、什么也不写的一条；要写暂存的一共最多同时备
 //! 两份，正拖着、等着打开的一条，复制的一条，慢的复制挡不住后面的拖出和打开。
 
@@ -13,8 +13,8 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
 use super::protocols::{
-    PROTOCOL_ENTRY_TAKE, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_REPOSITORY_ACTION_RUN,
-    PROTOCOL_THUMBNAIL_REQUEST,
+    PROTOCOL_ENTRY_TAKE, PROTOCOL_ORDER_CHANGE, PROTOCOL_PLAYBACK_PREPARE,
+    PROTOCOL_REPOSITORY_ACTION_RUN, PROTOCOL_THUMBNAIL_REQUEST,
 };
 use super::task_runtime::{gateway_error, MomoTaskRuntime, RuntimeState, TaskRequest};
 use crate::services::repository::is_archive_path;
@@ -45,6 +45,7 @@ impl Lane {
         match protocol_id {
             PROTOCOL_REPOSITORY_ACTION_RUN
             | PROTOCOL_PLAYBACK_PREPARE
+            | PROTOCOL_ORDER_CHANGE
             | PROTOCOL_THUMBNAIL_REQUEST => Self::Interactive,
             PROTOCOL_ENTRY_TAKE
                 if payload.pointer("/target/kind").and_then(Value::as_str) == Some("staging") =>

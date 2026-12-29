@@ -3,6 +3,7 @@
 //! 整理计划停在半路要问用户继续还是退回，这里只补记移到一半的那一步。其余的按状态走完：做到一半的做完，
 //! 退到一半的退完。收进来的断在一半时，写成了的留下，没写成的划掉。
 
+use super::super::collections::settle_purges;
 use super::*;
 
 /// 打开资源库时收拾上次断掉的。别的进程正在动这个库时由它负责，这里不等。
@@ -24,6 +25,9 @@ pub(super) fn recover(
     lock: &OperationLock,
     connection: &mut Connection,
 ) -> Result<(), String> {
+    if let Err(error) = settle_purges(connection, repo) {
+        purge_unsettled(repo, &error);
+    }
     let mut unfinished = find_headers(
         connection,
         "repo_id = ?1 AND state IN ('running', 'undoing') ORDER BY sequence",
@@ -127,6 +131,17 @@ fn interruption_note(items: &[Item], added: bool) -> Option<String> {
     folder.then(|| "收到一半断过，里面可能不全".to_string())
 }
 
+/// 清回收站断掉的没能收拾，留着下次再试，不能挡住别的事。
+fn purge_unsettled(repo: &RepositoryRecord, error: &str) {
+    log_operation(
+        "error",
+        "purgeUnsettled",
+        "上次清回收站断在半路，这次还没能收拾好。",
+        &repo.summary.repo_id,
+        serde_json::json!({ "error": error }),
+    );
+}
+
 /// 同步索引以前先把上次断掉的那一步补记上。
 ///
 /// 移了没记的文件，同步会当成「旧的删了、来了个新的」，标签、播放集就跟不过来了。这里只改库，不动资源库里的
@@ -136,9 +151,13 @@ pub(in super::super) fn settle_interrupted_steps(
     service_root: &Path,
     repo: &RepositoryRecord,
 ) -> Result<(), String> {
-    if !repository_supports_local_root_access(repo)
-        || load_unsettled_items(tx, &repo.library)?.is_empty()
-    {
+    if !repository_supports_local_root_access(repo) {
+        return Ok(());
+    }
+    if let Err(error) = settle_purges(tx, repo) {
+        purge_unsettled(repo, &error);
+    }
+    if load_unsettled_items(tx, &repo.library)?.is_empty() {
         return Ok(());
     }
     match OperationLock::try_acquire(service_root, repo)? {

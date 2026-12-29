@@ -506,7 +506,7 @@ fn sync_progress_ranks_after_failures_and_busy() {
     });
     assert_eq!(
         StatusLine::project(&model),
-        StatusLine::Busy,
+        StatusLine::Busy(crate::shell::status::SYNCING),
         "读素材详情的忙碌行排在同步进度前面"
     );
     reveal(&mut model, Err("拒绝访问。".into()));

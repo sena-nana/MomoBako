@@ -267,10 +267,16 @@ fn progress_line(status: Signal<StatusLine>) -> AnyView {
     .into_any()
 }
 
-/// 忙碌行：NanaUI 的转圈（`spinner`）带「正在同步仓库状态」，撑满侧栏宽。
+/// 忙碌行：NanaUI 的转圈（`spinner`）带正在做什么，撑满侧栏宽。
 /// 转圈自己也跟着藏起来：藏起来的转圈停掉动画，不为看不见的一圈让宿主一直醒着。
 fn busy_line(status: Signal<StatusLine>) -> AnyView {
-    let busy = move || status.with(|status| *status == StatusLine::Busy);
+    let busy = move || status.with(|status| matches!(status, StatusLine::Busy(_)));
+    let doing = move || {
+        status.with(|status| match status {
+            StatusLine::Busy(doing) => std::sync::Arc::<str>::from(*doing),
+            _ => "".into(),
+        })
+    };
     widget(
         Stack::row(0.0)
             .align(AlignSpec::Center)
@@ -283,7 +289,7 @@ fn busy_line(status: Signal<StatusLine>) -> AnyView {
     )
     .visible(busy)
     .children((spinner()
-        .label("正在同步仓库状态")
+        .label(doing)
         .visible(busy)
         .key("sidebar-status-spinner"),))
     .key("sidebar-status-busy")

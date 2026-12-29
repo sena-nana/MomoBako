@@ -204,7 +204,7 @@
 
 清只作用在归约开始时已经记下的失败上：同一次归约里新记的失败按序号留着。
 
-**忙碌。** Vue `isBusy`：启动以后在读资源库列表（`workspace.list_loading`）、读仓库摘要（`workspace.snapshot_loading`）、打开以后在后台同步（`workspace.quiet_sync`）或读素材详情（`inspect.detail_loading`）。显示「正在同步仓库状态」，前面是 NanaUI 的转圈（`spinner`），自己转，减少动态效果时停住。启动中由启动页显示进度。
+**忙碌。** Vue `isBusy`：启动以后在读资源库列表（`workspace.list_loading`）、读仓库摘要（`workspace.snapshot_loading`）、打开以后在后台同步（`workspace.quiet_sync`）或读素材详情（`inspect.detail_loading`）。显示「正在同步仓库状态」，前面是 NanaUI 的转圈（`spinner`），自己转，减少动态效果时停住。排的次序过了 0.3 秒还没记好时，同一行写「正在记下次序」，排在它前面（`collections/queue.rs`）。启动中由启动页显示进度。
 
 **同步进度。** 第三档是仓库同步的进度。文件夹分组的「刷新」照 Vue `refreshFileBrowserTree` 同步整个仓库（`tree_sync.rs`，请求在 `dispatch/sync.rs`，同步走启动时同一条 `PROTOCOL_REPOSITORY_SYNC`）：
 - 进度记在 `tree_sync.progress`（`SyncProgress`，照 Vue `RepositorySyncProgress` 记阶段、文案、第几步、一共几步和百分比，初值是空闲 0/3），依次是「扫描文件夹结构」1/3 → 「写入索引结果」2/3 → 「刷新文件夹树」3/3 → 「刷新完成」。2/3 和 3/3 在同一次归约里连写（照 Vue），状态区实际看到的是 1/3 和 3/3：转圈、文案、右边弱色的百分比，占满一行。失败和忙碌优先。

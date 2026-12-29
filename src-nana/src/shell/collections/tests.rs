@@ -221,6 +221,100 @@ fn failed_words_come_back() {
     assert!(model.collections.heading.pending());
 }
 
+/// 交出去的那次保存没成。
+fn fail_save(model: &mut ShellViewModel) {
+    let effects = model.collections.take_effects().into_iter();
+    let mut saves = effects.filter_map(|effect| match effect {
+        CollectionEffect::Save(request, done) => Some((request.repo_id, done)),
+        _ => None,
+    });
+    let (repo_id, done) = saves.next().expect("应当存一次");
+    assert!(saves.next().is_none(), "只存一次");
+    let result = Err("磁盘满了".to_string());
+    let failed = CollectionMessage::Saved {
+        repo_id,
+        done,
+        result,
+    };
+    send(model, failed);
+}
+
+/// 离开以后才知道没存上：说清是哪个合集的说明，字留在那里，不反复重试；回去还在，再离开输入框才又存。
+#[test]
+fn words_that_failed_after_leaving_wait_where_they_were() {
+    let mut model = model();
+    open(&mut model, "a");
+    let note = HeadingMessage::SetNote(collection("a"), "留白多".into());
+    typed(&mut model, note);
+    open(&mut model, "c");
+    fail_save(&mut model);
+    let failure = model.status.failure().expect("说一声");
+    assert_eq!(
+        failure.message,
+        "「甲」的说明没存上，字还留在那里：磁盘满了"
+    );
+    loaded_as(&mut model, shelf());
+    send(&mut model, CollectionMessage::CloseMenu);
+    assert_eq!(saves(&mut model), [], "不自己重试");
+    assert!(model.close_is_dirty(), "这时关窗口要问");
+    // 去别的资源库转一圈也还在。
+    let old = model.workspace.active_repo_id.replace("别的".into());
+    send(&mut model, CollectionMessage::CloseMenu);
+    assert!(model.collections.heading.pending());
+    model.workspace.active_repo_id = old.clone();
+    send(&mut model, CollectionMessage::CloseMenu);
+    model.collections.show(&old.expect("有资源库"), shelf());
+    model.collections.take_effects();
+
+    open(&mut model, "a");
+    assert_eq!(model.collections.note_text(&collection("a")), "留白多");
+    typed(&mut model, HeadingMessage::Commit(collection("a")));
+    let expected = ("a".into(), None, Some("留白多".into()));
+    assert_eq!(saves(&mut model), [expected], "清单和后端说不准，照样存");
+}
+
+/// 正在写的时候关窗口：还没离开输入框的、在路上还没回来的都交出来当场写；上次没存上的不再试。
+#[test]
+fn closing_takes_every_unsaved_word() {
+    let mut model = model();
+    open(&mut model, "a");
+    let name = HeadingMessage::SetName(collection("a"), "海报".into());
+    typed(&mut model, name);
+    open(&mut model, "b");
+    assert_eq!(saves(&mut model).len(), 1, "在路上");
+    let note = HeadingMessage::SetNote(collection("b"), "写到一半".into());
+    typed(&mut model, note);
+    let words = |effects: Vec<CollectionEffect>| {
+        let words = effects.into_iter().map(|effect| match effect {
+            CollectionEffect::Save(request, done) => {
+                (request.repo_id, request.name, request.note, done)
+            }
+            other => panic!("不是保存：{other:?}"),
+        });
+        words.collect::<Vec<_>>()
+    };
+    let now = words(model.collections.words_to_save());
+    let texts = now
+        .iter()
+        .map(|(_, name, note, _)| (name.as_deref(), note.as_deref()));
+    let texts = texts.collect::<Vec<_>>();
+    assert_eq!(texts, [(Some("海报"), None), (None, Some("写到一半"))]);
+    for (repo_id, _, _, done) in now {
+        let result = Err("磁盘满了".to_string());
+        let failed = CollectionMessage::Saved {
+            repo_id,
+            done,
+            result,
+        };
+        send(&mut model, failed);
+    }
+    assert!(model.close_is_dirty(), "没写成就问");
+    assert!(
+        words(model.collections.words_to_save()).is_empty(),
+        "再关就关掉"
+    );
+}
+
 /// 建好以后打开它，请视图聚焦名字；名字不和旁边的重。
 #[test]
 fn a_new_collection_opens_for_naming() {

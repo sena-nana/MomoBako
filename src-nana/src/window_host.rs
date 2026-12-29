@@ -61,7 +61,7 @@ pub(crate) fn install_tray(
 
 /// 托盘菜单选中的动作：显示窗口或退出。
 pub(crate) fn on_tray(
-    shell: &mut ShellViewModel,
+    app: &mut MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
     action: crate::tray::TrayAction,
 ) {
@@ -69,9 +69,14 @@ pub(crate) fn on_tray(
     match action {
         crate::tray::TrayAction::Show => {
             crate::tray::show(&window);
-            shell.motion.set_hidden(false);
+            app.shell.motion.set_hidden(false);
         }
-        crate::tray::TrayAction::Quit => crate::tray::quit(&window),
+        crate::tray::TrayAction::Quit if save_before_close(app) => crate::tray::quit(&window),
+        // 要问用户，窗口收着看不见。
+        crate::tray::TrayAction::Quit => {
+            crate::tray::show(&window);
+            app.shell.motion.set_hidden(false);
+        }
     }
 }
 
@@ -195,12 +200,13 @@ pub(crate) fn pass_timer_time(shell: &mut ShellViewModel, step_ms: u64) {
     shell.sidebar.pass_requery_time(step_ms);
     shell.operation.pass_time(step_ms);
     shell.duplicates.pass_time(step_ms);
+    shell.collections.queue.pass_time(step_ms);
     shell.motion.pass_time(step_ms);
     pass_image_view(shell, step_ms);
 }
 
 /// 最早到期的计时器离现在还有多少毫秒，没有在等的计时器时为 `None`：搜索和元数据保存的延时、缩略图和
-/// 下一页的空闲预取、仓库操作行的爬升和收起、拖放停在文件夹上的展开、查询结果的静默重查、动图的下一帧、连不了新程序时名单的
+/// 下一页的空闲预取、仓库操作行的爬升和收起、拖放停在文件夹上的展开、查询结果的静默重查、动图的下一帧、次序记得久了说一声、连不了新程序时名单的
 /// 重读。宿主据此要 NanaUI 到点叫醒。
 pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
     [
@@ -215,6 +221,7 @@ pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
             .then(|| shell.clients.due_in())
             .flatten(),
         crate::shell::duplicates::due_in(shell),
+        shell.collections.queue.due_in(),
     ]
     .into_iter()
     .flatten()
@@ -235,6 +242,9 @@ pub(crate) fn run_timers(shell: &mut ShellViewModel, step_ms: u64) {
         shell.clients.tick(step_ms);
     }
     crate::shell::duplicates::tick(shell, step_ms);
+    if shell.collections.queue.tick(step_ms) {
+        shell.mark_surface_dirty();
+    }
     if shell.operation.tick(step_ms) {
         shell.mark_surface_dirty();
         shell.follow_task_fills();
@@ -449,6 +459,16 @@ pub(crate) fn on_window_event(
     }
 }
 
+/// 关掉以前把标题上没存的字写完。有没写成的就先不关，问过再说：交回假。
+pub(crate) fn save_before_close(app: &mut MomoBakoApplication) -> bool {
+    let saved = crate::dispatch::collections::save_words(app);
+    if !saved {
+        app.shell.input.hold_close();
+        app.shell.mark_surface_dirty();
+    }
+    saved
+}
+
 /// 系统关闭请求按关闭设置回答。确认和托盘只重绘，不立刻关闭。
 pub(crate) fn answer_close(
     app: &mut MomoBakoApplication,
@@ -460,6 +480,9 @@ pub(crate) fn answer_close(
         app.shell.close_is_dirty(),
     );
     match decision {
+        crate::shell::input::CloseDecision::CloseNow if !save_before_close(app) => {
+            RuntimeProgramUpdate::redraw(id)
+        }
         crate::shell::input::CloseDecision::CloseNow => RuntimeProgramUpdate {
             window_commands: vec![
                 host_api::WindowCommand::Close

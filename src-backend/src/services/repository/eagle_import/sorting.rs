@@ -16,12 +16,13 @@ fn collection_id(library: &LibraryKey, eagle_folder_id: &str) -> String {
     format!("collection-{}", safe_prefix(&digest, 32))
 }
 
-/// 写文件夹说明和合集，交回这次用到了几个合集。
+/// 写文件夹说明和合集，交回这次用到了几个合集。认不清来历的那几件记进 `warnings`。
 pub(super) fn write_folders(
     operation: &mut Operation<'_>,
     plan: &ConversionPlan,
     placed: &[Placed],
     duplicates: &[GatherDuplicate],
+    warnings: &mut Vec<EagleLibraryImportWarning>,
 ) -> Result<usize, String> {
     let connection: &Connection = operation.connection();
     let placed = placed
@@ -33,19 +34,25 @@ pub(super) fn write_folders(
         .iter()
         .map(|(index, id)| (*index, *id, 1))
         .collect::<Vec<_>>();
-    let ours = plan
-        .assets
-        .iter()
-        .map(|asset| asset.eagle_asset_id.as_str());
-    let ours = ours.collect::<HashSet<_>>();
+    let ours = Ours::of(plan);
     for one in duplicates {
         if let Some(asset_id) = &one.asset_id {
             let first = plan.assets[one.index].memberships.first();
-            let settled = first.is_none_or(|first| {
-                first.folder_id.is_empty()
-                    || first.target_relative_dir == parent_relative_path(&one.path)
+            let astray = first.filter(|first| {
+                !first.folder_id.is_empty()
+                    && first.target_relative_dir != parent_relative_path(&one.path)
             });
-            let settled = settled || came_from(connection, asset_id, &ours).map_err(db_error)?;
+            let settled = match astray {
+                None => true,
+                Some(first) => match ours.origin(connection, asset_id).map_err(db_error)? {
+                    Origin::Ours => true,
+                    Origin::Elsewhere => false,
+                    Origin::Unsure => {
+                        warnings.push(unsure(&plan.assets[one.index], &one.path, first));
+                        true
+                    }
+                },
+            };
             landed.push((one.index, asset_id, usize::from(settled)));
         }
     }
@@ -117,26 +124,96 @@ pub(super) fn write_folders(
     })
 }
 
-/// 库里这一件是不是以前从这个 Eagle 资源库收进来的（`ours` 是它的全部素材编号）。是的话，它现在不在原来的
-/// 文件夹里是用户自己搬走的，不替他补。没有留下编号的老素材认来源标记。
-fn came_from(
-    connection: &Connection,
-    asset_id: &str,
-    ours: &HashSet<&str>,
-) -> Result<bool, rusqlite::Error> {
-    let item = connection
-        .prepare_cached("SELECT eagle_item_id FROM eagle_items WHERE asset_id = ?1")?
-        .query_row([asset_id], |row| row.get::<_, String>(0))
-        .optional()?;
-    match item {
-        Some(item) => Ok(ours.contains(item.as_str())),
-        None => connection
-            .prepare_cached(
-                "SELECT 1 FROM metadata
-                 WHERE asset_id = ?1 AND key = 'collectedBy' AND value_json = '\"eagle\"'",
-            )?
-            .exists([asset_id]),
+/// 库里已经有的一件，是从哪来的。
+enum Origin {
+    /// 以前从这个 Eagle 资源库收进来的。它现在不在原来的文件夹里是用户自己搬走的，不替他补。
+    Ours,
+    /// 别处来的：另一个 Eagle 资源库，或者本来就在库里。
+    Elsewhere,
+    /// 只知道是从 Eagle 来的，分不清是不是这一个。
+    Unsure,
+}
+
+/// 这个 Eagle 资源库里全部素材的编号和时间，用来认出库里哪几件是从它来的。
+struct Ours<'p> {
+    ids: HashSet<&'p str>,
+    /// 收进 Eagle 的时间、文件的创建时间，都照导入时写下的样子。
+    imported: HashSet<&'p str>,
+    created: HashSet<&'p str>,
+}
+
+impl<'p> Ours<'p> {
+    fn of(plan: &'p ConversionPlan) -> Self {
+        let times = |key: &str| {
+            let assets = plan.assets.iter();
+            let times = assets.filter_map(|asset| asset.preserved_metadata.get(key)?.as_str());
+            times.collect()
+        };
+        let ids = plan.assets.iter();
+        Self {
+            ids: ids.map(|asset| asset.eagle_asset_id.as_str()).collect(),
+            imported: times("addedToLibraryAt"),
+            created: times("fileCreatedAt"),
+        }
     }
+
+    /// 先看留下的编号。更早的版本没留编号，只写了来源标记和那边的两个时间：对不上的不是这个资源库的；
+    /// 收进 Eagle 的时间对得上就是；只有创建时间对得上的，另一个资源库里的同一个文件也是这样，分不清。
+    fn origin(&self, connection: &Connection, asset_id: &str) -> Result<Origin, rusqlite::Error> {
+        let item = connection
+            .prepare_cached("SELECT eagle_item_id FROM eagle_items WHERE asset_id = ?1")?
+            .query_row([asset_id], |row| row.get::<_, String>(0))
+            .optional()?;
+        if let Some(item) = item {
+            return Ok(match self.ids.contains(item.as_str()) {
+                true => Origin::Ours,
+                false => Origin::Elsewhere,
+            });
+        }
+        let known = connection
+            .prepare_cached(
+                "SELECT key, value_json FROM metadata WHERE asset_id = ?1
+                 AND key IN ('collectedBy', 'addedToLibraryAt', 'fileCreatedAt')",
+            )?
+            .query_map([asset_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<HashMap<_, _>, _>>()?;
+        let text = |key: &str| serde_json::from_str::<String>(known.get(key)?).ok();
+        if text("collectedBy").as_deref() != Some("eagle") {
+            return Ok(Origin::Elsewhere);
+        }
+        let among = |times: &HashSet<&str>, key: &str| {
+            text(key).is_some_and(|time| times.contains(time.as_str()))
+        };
+        Ok(if !self.imported.is_empty() {
+            match among(&self.imported, "addedToLibraryAt") {
+                true => Origin::Ours,
+                false => Origin::Elsewhere,
+            }
+        } else if self.created.is_empty() || among(&self.created, "fileCreatedAt") {
+            Origin::Unsure
+        } else {
+            Origin::Elsewhere
+        })
+    }
+}
+
+/// 分不清来历的那一件，在导入结果里说清楚没替它做什么。
+fn unsure(asset: &AssetPlan, path: &str, first: &AssetMembership) -> EagleLibraryImportWarning {
+    let folder = last_level(&first.target_relative_dir);
+    warning("uncertainSource")
+        .with_asset_id(&asset.eagle_asset_id)
+        .with_folder_id(&first.folder_id)
+        .with_reason(&format!(
+            "库里的「{path}」是以前从 Eagle 收进来的，分不清是不是这个资源库的，没有替它放进合集「{folder}」"
+        ))
+        .into()
+}
+
+/// 一条文件夹路径的最后一级。
+fn last_level(folder: &str) -> &str {
+    folder.rsplit('/').next().unwrap_or(folder)
 }
 
 /// 它自己或者里面哪一层要做成合集。

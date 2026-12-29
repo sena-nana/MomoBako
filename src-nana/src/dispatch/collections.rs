@@ -1,8 +1,10 @@
 //! 读写合集和文件夹的说明、图标、颜色。
 
-use super::task_guard::{TaskHost, spawn_service};
+use super::task_guard::{NO_SERVICES, TaskHost, spawn_service};
 use crate::MomoBakoApplication;
 use crate::backend::app::RepositoryCollections;
+use crate::backend::services::mutsuki_runner::OrderChanged;
+use crate::backend::services::repository::OrderChange;
 use crate::shell::ShellMessage;
 use crate::shell::collections::members::MembersMessage;
 use crate::shell::collections::{
@@ -12,8 +14,46 @@ use crate::shell::collections::{
 /// 取走排下的读写，逐个派发。
 pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.collections.take_effects() {
-        dispatch(app, context, effect);
+        match effect {
+            CollectionEffect::Order { task_id, change } => order(app, context, task_id, change),
+            effect => dispatch(app, context, effect),
+        }
     }
+}
+
+/// 次序由后台任务记，在任务弹层里能取消；提交了就走，不占着界面线程等。
+fn order(app: &MomoBakoApplication, context: &impl TaskHost, task_id: String, change: OrderChange) {
+    let send_back = context.from_threads();
+    let id = task_id.clone();
+    let done = move |result| {
+        let task_id = id.clone();
+        send_back(collection_message(CollectionMessage::Ordered {
+            task_id,
+            result,
+        }));
+    };
+    let services = app.services.as_ref().ok_or_else(|| NO_SERVICES.to_string());
+    match services.and_then(|services| services.tasks.reserve(task_id)) {
+        Ok(task) => task.submit::<OrderChanged>(change, move |result| done(result.map(drop))),
+        Err(error) => {
+            eprintln!("Nana 次序交不出去：{error}");
+            done(Err(error));
+        }
+    }
+}
+
+/// 要关窗口了：没存好的名字和说明当场写完，不走任务线程，关掉以后它们不一定还在。都写成了返回真。
+pub(crate) fn save_words(app: &mut MomoBakoApplication) -> bool {
+    let effects = app.shell.collections.words_to_save();
+    let mut saved = true;
+    for effect in effects {
+        let services = app.services.as_ref().ok_or_else(|| NO_SERVICES.to_string());
+        let service = services.map(|services| services.collections.clone());
+        let message = answer(effect, service);
+        saved &= !matches!(&message, CollectionMessage::Saved { result: Err(_), .. });
+        app.shell.reduce(collection_message(message));
+    }
+    saved
 }
 
 fn dispatch(app: &MomoBakoApplication, context: &impl TaskHost, effect: CollectionEffect) {
@@ -89,16 +129,10 @@ fn answer(
                 service.and_then(|service| service.set_collection_members(request).map(drop));
             saved(repo_id, Done::Changed, result)
         }
-        CollectionEffect::SetOrder(request, done) => {
-            let repo_id = request.repo_id.clone();
-            let result = service.and_then(|service| service.set_manual_order(request));
-            saved(repo_id, done, result)
-        }
-        CollectionEffect::Arrange(request, done) => {
-            let repo_id = request.repo_id.clone();
-            let result = service.and_then(|service| service.arrange(request));
-            saved(repo_id, done, result)
-        }
+        CollectionEffect::Order { task_id, .. } => CollectionMessage::Ordered {
+            task_id,
+            result: Err("次序要由后台任务记".into()),
+        },
         CollectionEffect::Delete {
             repo_id,
             collection_id,

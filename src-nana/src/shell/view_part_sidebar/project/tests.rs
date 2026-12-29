@@ -2,9 +2,9 @@
 //! 按键对照写 Store 列表的回归在 `shell/row_sync/tests.rs`。
 
 use super::{FolderRow, FooterView, SidebarView};
-use crate::backend::services::repository::FileTreeNode;
+use crate::backend::services::repository::{Condition, FileTreeNode};
 use crate::shell::sidebar::SidebarTree;
-use crate::shell::{ShellMessage, ShellViewModel, SidebarMessage, ThumbnailFrame};
+use crate::shell::{ShellMessage, ShellViewModel, SidebarMessage, ThumbnailFrame, WorkspacePanel};
 
 fn scene(name: &str) -> ShellViewModel {
     crate::shell::acceptance_scene(name)
@@ -100,7 +100,39 @@ fn projection_reads_the_sidebar_state() {
     assert!(!missing.folders.tree);
 }
 
-/// 进设置页只改底部入口；展开目录只改文件夹树；换目录只改树行和新建文件夹的父目录；
+/// 侧栏上亮着的每一行：「全部」和文件夹。
+fn lit(model: &ShellViewModel) -> Vec<String> {
+    let view = SidebarView::project(model);
+    let rows = view.folder_rows.into_iter().filter(|row| row.active);
+    let all = view.nav.shortcuts[0].1.then(|| "全部".to_string());
+    all.into_iter().chain(rows.map(|row| row.path)).collect()
+}
+
+/// 任何时候只亮正看着的那一行：在文件夹里、在里面按条件找、换到整个资源库里找、离开文件页。
+#[test]
+fn only_the_folder_in_view_is_lit() {
+    use crate::shell::conditions::fields;
+    let mut model = scene("live-files-plain");
+    model.reduce(sidebar(SidebarMessage::ToggleFolder("assets".into())));
+    assert_eq!(lit(&model), ["全部"]);
+    model.reduce(sidebar(SidebarMessage::OpenFolder("assets".into())));
+    assert_eq!(lit(&model), ["assets"], "点了还没读回来也算");
+    let find = |model: &mut ShellViewModel, folder: &str| {
+        model.inspect.search_ui.filter.scope.path = folder.into();
+        let rated = Condition::field(fields::RATING, "gte", 4.0);
+        model.inspect.criteria.items = vec![rated];
+        crate::shell::inspect::search::finder::rerun(model);
+        assert!(model.sidebar.filter_view().is_some());
+    };
+    find(&mut model, "assets/covers");
+    assert_eq!(lit(&model), ["assets/covers"], "限在哪个文件夹里找就亮哪个");
+    find(&mut model, "");
+    assert_eq!(lit(&model), ["全部"], "在整个资源库里找");
+    model.workspace.panel = WorkspacePanel::Trash;
+    assert_eq!(lit(&model), Vec::<String>::new(), "后面停着的目录不算");
+}
+
+/// 进设置页只改底部入口；展开目录只改文件夹树；换目录只改树行、新建文件夹的父目录和「全部」；
 /// 目录树读回新的计数只改计数。
 #[test]
 fn each_message_changes_only_its_part() {
@@ -149,16 +181,20 @@ fn each_message_changes_only_its_part() {
         "父目录在当前这一支上"
     );
     assert!(after.folder_rows[1].active, "covers 是当前目录");
+    assert!(!after.nav.shortcuts[0].1, "进了文件夹，「全部」就不亮了");
     let mut folders = after.folders.clone();
     folders.parent = reference.folders.parent.clone();
+    let mut nav = after.nav.clone();
+    nav.shortcuts[0].1 = true;
     assert_eq!(
         SidebarView {
+            nav,
             folders,
             folder_rows: reference.folder_rows.clone(),
             ..after
         },
         reference,
-        "换目录只该改树行和父目录"
+        "换目录只该改树行、父目录和「全部」亮不亮"
     );
 
     let mut counted = expanded.clone();

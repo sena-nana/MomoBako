@@ -285,6 +285,11 @@ impl ShellViewModel {
     }
 }
 
+/// 读资源库列表、读仓库摘要、后台同步或读素材详情时。
+pub(crate) const SYNCING: &str = "正在同步仓库状态";
+/// 排的次序等了一会儿还没记好（`collections/queue.rs`）。
+pub(crate) const ORDERING: &str = "正在记下次序";
+
 /// 状态区显示什么。顺序：失败（或提醒）> 忙碌 > 同步进度。同步进度来自文件夹树的「刷新」（`tree_sync.rs`），
 /// 启动时的同步进度在启动页上。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,8 +299,8 @@ pub(crate) enum StatusLine {
     Failure(String),
     /// 警告色的提醒条：最近一次要提醒的结果，例如来源下载一项也没有下载到。
     Warning(String),
-    /// 「正在同步仓库状态」：读资源库列表、读仓库摘要、后台同步或读素材详情时。
-    Busy,
+    /// 正在做的事：[`SYNCING`] 或 [`ORDERING`]。
+    Busy(&'static str),
     /// 同步进度：这一步的文案和百分比（扫描、写入、刷新三档）。
     Progress {
         label: String,
@@ -316,8 +321,11 @@ impl StatusLine {
                 Self::Failure(message)
             };
         }
+        if model.collections.queue.slow() {
+            return Self::Busy(ORDERING);
+        }
         if busy(model) {
-            return Self::Busy;
+            return Self::Busy(SYNCING);
         }
         match model.tree_sync.progress.shown() {
             Some((label, percent)) => Self::Progress {

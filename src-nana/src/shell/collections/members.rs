@@ -10,7 +10,7 @@ use crate::backend::services::repository::{
 };
 
 use super::super::ShellViewModel;
-use super::super::files::FileContext;
+use super::super::files::{FileContext, ListedVersion};
 use super::super::status::FailureSource;
 use super::{CollectionEffect, tree, writable_repo};
 
@@ -20,6 +20,8 @@ pub(crate) struct Held {
     /// 照哪几个文件问的。
     paths: Vec<String>,
     pub(crate) assets: Vec<String>,
+    /// 照第几版列表认的。
+    rows: Option<ListedVersion>,
     /// 每个合集里有其中几件，没有的不在里面。
     counts: BTreeMap<String, usize>,
     /// 最近一次问的号，和问的时候清单读过几次。
@@ -105,25 +107,30 @@ pub(crate) fn assets_of(model: &ShellViewModel, paths: &[String]) -> Vec<String>
 }
 
 /// 选中换了、或者清单重读过，再问一次。回收站里的不问。
+///
+/// 每条消息归约完都来这里，所以先比再抄；选中的里认不出素材（选的全是文件夹，或者先选中、行后读到）时，
+/// 列表换了一版才再认一遍。
 pub(super) fn settle(model: &mut ShellViewModel) {
-    let trash = FileContext::from_model(model).trash;
+    let ctx = FileContext::from_model(model);
     let paths = match &model.files.primary {
-        _ if trash => Vec::new(),
-        Some(primary) if model.files.selected_paths().is_empty() => vec![primary.clone()],
-        _ => model.files.selected_paths().to_vec(),
+        _ if ctx.trash => &[],
+        Some(primary) if model.files.selected_paths().is_empty() => std::slice::from_ref(primary),
+        _ => model.files.selected_paths(),
     };
     let held = &model.collections.held;
     let same = held.paths == paths;
-    // 先选中、行后读到的，等行来了再认。
-    let settled = same && (paths.is_empty() || !held.assets.is_empty());
+    let version = model.files.listed_version(&ctx);
+    let known = !held.assets.is_empty() || held.rows.as_ref() == Some(&version);
+    let settled = same && (paths.is_empty() || known);
     if settled && held.listed == model.collections.seq {
         return;
     }
     let assets = if settled {
         held.assets.clone()
     } else {
-        assets_of(model, &paths)
+        assets_of(model, paths)
     };
+    let paths = paths.to_vec();
     let state = &mut model.collections;
     let held = &mut state.held;
     if !same {
@@ -135,6 +142,7 @@ pub(super) fn settle(model: &mut ShellViewModel) {
     }
     held.paths = paths;
     held.assets = assets;
+    held.rows = Some(version);
     held.listed = state.seq;
     if held.assets.is_empty() {
         return;

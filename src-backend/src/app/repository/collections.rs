@@ -3,9 +3,8 @@
 use std::collections::BTreeMap;
 
 use crate::services::repository::{
-    ArrangeRequest, AssetCollection, AssetCollectionsRequest, Collection, CollectionMembersRequest,
+    AssetCollection, AssetCollectionsRequest, Collection, CollectionMembersRequest,
     CollectionMembersResponse, CollectionSaveRequest, FolderInfo, FolderInfoRequest,
-    ManualOrderRequest,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -48,15 +47,6 @@ impl RepositoryCollections {
     ) -> Result<Vec<AssetCollection>, String> {
         self.runtime
             .read(move |state| state.asset_collections(request))
-    }
-
-    pub fn arrange(&self, request: ArrangeRequest) -> Result<(), String> {
-        self.runtime.write(move |state| state.arrange(request))
-    }
-
-    pub fn set_manual_order(&self, request: ManualOrderRequest) -> Result<(), String> {
-        self.runtime
-            .write(move |state| state.set_manual_order(request))
     }
 
     /// 有说明、图标、颜色或者按手动排的文件夹，路径 → 内容，资源库最外层的路径是空的。
