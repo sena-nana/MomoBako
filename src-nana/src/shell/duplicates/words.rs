@@ -8,7 +8,7 @@ use super::drawn::drawn;
 use super::state::{SameList, Together, disk_files};
 use crate::backend::services::repository::{
     Closeness, DuplicateKind, DuplicatePicture, PartLink, PartOf, SameCopy, SameGroup,
-    SimilarFacts, SimilarGroup, SimilarPictures,
+    SimilarFacts, SimilarGroup, SimilarPictures, UnseenFiles,
 };
 
 /// 不带扩展名的文件名。
@@ -113,6 +113,24 @@ pub(super) fn near_title(list: Option<&SimilarPictures>) -> String {
 /// 引用还没读完，现在全部并好可能拆散别的。
 pub(super) const READING: &str = "还在看有没有别的文件用着它们，看完就能全部并好。";
 
+/// 能读引用却没看全的那几个，不知道它们用着谁。写在「全部并好」的位置。
+pub(super) fn unseen(files: &UnseenFiles) -> String {
+    let which = match files.count {
+        1 => format!("「{}」", files.name),
+        many => format!("「{}」等 {} 个文件", files.name, count(many)),
+    };
+    format!("{which}打不开或者太大，不知道用没用着它们，要逐组定。")
+}
+
+/// 引用还没读完、有没看全的时，并排比的那一句前面先说清楚。都看过了是空的。
+pub(super) fn doubt(pictures: &SimilarPictures) -> String {
+    match &pictures.unseen {
+        _ if pictures.reading => READING_PICTURES.into(),
+        Some(files) => unseen(files).replace("，要逐组定", ""),
+        None => String::new(),
+    }
+}
+
 /// 同上，写在一样的一组里，和 [`torn`] 同一个地方。
 const READING_COPIES: &str = "还没看完有没有别的文件用着多的";
 /// 同上，写在正在比的一组前面。
@@ -151,7 +169,7 @@ pub(super) fn compared(
     group: &SimilarGroup,
     closeness: Closeness,
     managed: Option<&str>,
-    reading: bool,
+    doubt: &str,
 ) -> [String; 3] {
     let areas = group.members.iter().map(pixels).collect::<Option<Vec<_>>>();
     let first_is_largest = areas.is_some_and(|areas| match areas.as_slice() {
@@ -187,8 +205,7 @@ pub(super) fn compared(
             (_, false) => format!("画出来的其余 {} 张", count(shown - 1)),
         };
         let fate = format!("留一张，{others}进回收站，标签和来历并过来，能撤；");
-        let unread = if reading { READING_PICTURES } else { "" };
-        return [format!("{about}{unread}"), fate, "或者".into()];
+        return [format!("{about}{doubt}"), fate, "或者".into()];
     };
     [about, look_only(name), "可以".into()]
 }

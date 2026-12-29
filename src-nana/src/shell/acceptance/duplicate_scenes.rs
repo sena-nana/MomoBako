@@ -332,6 +332,7 @@ pub(in crate::shell) fn board(more: usize) -> SameFiles {
         similar_count: Some(64),
         similar_pending: 0,
         reading: false,
+        unseen: None,
         managed_by: None,
     }
 }
@@ -418,6 +419,7 @@ pub(in crate::shell) fn near_board() -> SimilarPictures {
         pending: 0,
         total: 1284,
         reading: false,
+        unseen: None,
         managed_by: None,
     }
 }

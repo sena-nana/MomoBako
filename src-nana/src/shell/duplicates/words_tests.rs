@@ -121,7 +121,7 @@ fn how_sure_a_set_is_follows_how_it_was_known() {
 /// 一次画不完的写清一共几张、先比几张、剩几张，进回收站的只有画出来的。
 #[test]
 fn a_large_group_says_how_many_are_left() {
-    let words = compared(&crowd(40).groups[0], Closeness::Very, None, false);
+    let words = compared(&crowd(40).groups[0], Closeness::Very, None, "");
     assert!(
         words[0].ends_with("一共 40 张，先比画出来的 24 张，剩下 16 张留在组里接着比。"),
         "{}",
@@ -191,7 +191,7 @@ fn only_facts_that_were_read_are_told() {
         ]
     );
     let poster = &list.groups[0];
-    let words = compared(poster, Closeness::Very, None, false);
+    let words = compared(poster, Closeness::Very, None, "");
     assert_eq!(
         words,
         [
@@ -217,7 +217,7 @@ fn only_facts_that_were_read_are_told() {
     };
     assert_eq!(near_fact(&unknown), "");
     assert_eq!(
-        compared(&unknown, Closeness::Somewhat, None, false)[0].find("大"),
+        compared(&unknown, Closeness::Somewhat, None, "")[0].find("大"),
         None
     );
 }
@@ -228,7 +228,7 @@ fn an_unread_size_is_not_zero() {
     let mut poster = near_board().groups[0].clone();
     (poster.members[1].width, poster.members[1].height) = (None, None);
     poster.facts.same_pixels = None;
-    let words = compared(&poster, Closeness::Very, None, false);
+    let words = compared(&poster, Closeness::Very, None, "");
     assert_eq!(words[0], "看着一样。");
     let facts = picture_facts(&poster, &poster.members[0]);
     assert!(!facts[0].strong);

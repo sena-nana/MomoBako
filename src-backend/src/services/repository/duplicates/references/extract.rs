@@ -220,14 +220,22 @@ fn attributes<'a>(text: &'a str, picked: &mut Picked) -> &'a str {
 
 fn attribute(name: &str, value: &str, picked: &mut Picked) {
     let value = entities(value);
+    // 给页面自己用的，和画图软件记着的「自己叫什么」「导出到哪」，都不是用着别的文件。
+    const OWN: [&str; 4] = [
+        "class",
+        "id",
+        "sodipodi:docname",
+        "inkscape:export-filename",
+    ];
+    let own = OWN.iter().any(|own| name.eq_ignore_ascii_case(own));
+    if own && name.contains(':') {
+        return;
+    }
     // 样式和脚本写在属性里的（`style=`、`onclick=`、一段 JSON）。
     if value.contains('(') {
         styles(&value, picked);
     }
-    if ["class", "id"]
-        .iter()
-        .any(|plain| name.eq_ignore_ascii_case(plain))
-    {
+    if own {
         return;
     }
     if value.contains(['"', '\'', '`']) {
@@ -330,6 +338,20 @@ fn strings(text: &str, picked: &mut Picked) {
             at += 1;
         }
     }
+}
+
+/// 不管什么写法，两个引号之间的都算：断开的一段、写坏了的文件分不清哪个引号是开头。
+pub(super) fn quoted(text: &str) -> Vec<Reference> {
+    let mut picked = Picked::default();
+    for part in text.split(['"', '\'', '`']) {
+        if part.len() > LONGEST || !part.contains('.') {
+            continue;
+        }
+        let plain = part.contains('\\').then(|| format!("\"{part}\""));
+        let plain = plain.and_then(|part| serde_json::from_str::<String>(&part).ok());
+        picked.urls(&[part, plain.as_deref().unwrap_or_default()]);
+    }
+    picked.done()
 }
 
 /// Markdown：`](…)`、`[名字]: …`、`[[…]]`，和夹在里面的网页标签。

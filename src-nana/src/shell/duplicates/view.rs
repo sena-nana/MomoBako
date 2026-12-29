@@ -317,13 +317,20 @@ fn same_words(signals: DuplicateSignals) -> AnyView {
         let list = signals.same.with(Clone::clone);
         list.is_some_and(|list| list.0.files.reading)
     };
+    let unseen = move || {
+        let list = signals.same.with(Clone::clone)?;
+        list.0.files.unseen.clone()
+    };
     let mergeable = move || {
         let any = together.with(|together| together.groups > 0);
         (here() && !managed() && !reading() && any).then(|| !signals.busy())
     };
     let apart = move || match here() && !managed() {
         true if reading() => words::READING.into(),
-        true => together.with(words::apart_groups),
+        true => match unseen() {
+            Some(files) => words::unseen(&files),
+            None => together.with(words::apart_groups),
+        },
         false => String::new(),
     };
     let link = move || {
@@ -412,7 +419,8 @@ fn near_words(signals: DuplicateSignals) -> AnyView {
             let words = list.as_ref().and_then(|list| {
                 let group = list.0.group(&current)?;
                 let managed = list.0.pictures.managed_by.as_deref();
-                let mut words = words::compared(group, closeness, managed, list.0.pictures.reading);
+                let mut words =
+                    words::compared(group, closeness, managed, &words::doubt(&list.0.pictures));
                 Some(std::mem::take(&mut words[part]))
             });
             words.unwrap_or_default()

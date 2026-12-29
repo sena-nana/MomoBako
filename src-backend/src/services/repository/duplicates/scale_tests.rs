@@ -214,4 +214,38 @@ fn listing_does_not_wait_for_the_similar_ones() {
         part_of::Sets::load(&shelf.state, &repo, &connection, &kinds, &paths).expect("在哪一套里");
         println!("其中看在哪一套里、被谁用着 {:?}", began.elapsed());
     }
+    // 两页来回切，记得下和记不下时各切几回。
+    let turns = |label: &str| {
+        let bytes = || references::kept_bytes(&shelf.repo_id);
+        let mut rounds = 0;
+        for turn in 0..4 {
+            loop {
+                rounds += 1;
+                let began = Instant::now();
+                let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+                let first = began.elapsed();
+                let began = Instant::now();
+                let request = SimilarRequest {
+                    repo_id: shelf.repo_id.clone(),
+                    closeness: Closeness::Very,
+                };
+                let near = shelf.state.list_similar(request).expect("看着像的");
+                println!(
+                    "{label}第 {turn} 回：一样的 {first:?}（还在读：{}），看着像的 {:?}（还在读：{}），占 {} 字节",
+                    same.reading,
+                    began.elapsed(),
+                    near.reading,
+                    bytes()
+                );
+                if !same.reading && !near.reading {
+                    break;
+                }
+                assert!(rounds < 50, "一直读不完");
+            }
+        }
+    };
+    turns("记得下");
+    references::forget(&shelf.repo_id);
+    references::limit(&shelf.repo_id, 1 << 20);
+    turns("记不下");
 }

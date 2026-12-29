@@ -10,6 +10,7 @@ use super::super::{FilesEffect, acceptance_scene};
 use super::*;
 use crate::backend::services::repository::{
     DuplicateMergeFailure, OperationAction, OperationOutcome, OperationRequest, PartLink, PartOf,
+    UnseenFiles,
 };
 
 /// 列表读取交出去了几次：一样的、看着像的。
@@ -552,6 +553,38 @@ fn an_unfinished_reading_is_told_in_the_group() {
         let harness = ShellHarness::mount_at(near_page(near), 1440.0, 900.0);
         assert_eq!(told(&harness), usize::from(reading));
     }
+}
+
+/// 有打不开的文件时照实说是哪个，不能全部并好；不是还在看，不一直问。单并一组照样能用。
+#[test]
+fn a_file_that_cannot_be_seen_is_named() {
+    let unseen = |count| {
+        Some(UnseenFiles {
+            count,
+            name: "说明.html".into(),
+        })
+    };
+    let mut files = board(0);
+    files.unseen = unseen(1);
+    let mut model = same_page(files.clone());
+    assert_eq!(due_in(&model), None, "不用再问");
+    model.files.take_effects();
+    send(&mut model, DuplicateMessage::MergeAll);
+    assert!(merge(&mut model).is_none());
+    send(&mut model, DuplicateMessage::MergeOne("face".into()));
+    assert!(merge(&mut model).is_some());
+    let told = |harness: &ShellHarness, words: &str| {
+        let nodes = harness.nodes().into_iter().map(|node| format!("{node:?}"));
+        nodes.filter(|node| node.contains(words)).count()
+    };
+    let harness = ShellHarness::mount_at(same_page(files), 1440.0, 900.0);
+    assert!(!visible(&harness, "duplicate-merge-all"));
+    assert_eq!(told(&harness, "「说明.html」打不开或者太大"), 1);
+    assert_eq!(told(&harness, "成套东西"), 0, "一处只说一样");
+    let mut near = near_board();
+    near.unseen = unseen(3);
+    let harness = ShellHarness::mount_at(near_page(near), 1440.0, 900.0);
+    assert_eq!(told(&harness, "「说明.html」等 3 个文件打不开或者太大"), 1);
 }
 
 /// 换资源库时停掉上一个库的读引用，清掉记着的。

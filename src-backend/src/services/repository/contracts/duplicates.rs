@@ -96,6 +96,15 @@ impl SameGroup {
     }
 }
 
+/// 能读引用的格式里打不开、大得看不完的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnseenFiles {
+    pub count: usize,
+    /// 其中一个的文件名。
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SameFiles {
@@ -109,6 +118,9 @@ pub struct SameFiles {
     pub similar_pending: usize,
     /// 引用还没读完，有的 `part_of` 还说不出来，过一会儿再问。
     pub reading: bool,
+    /// 能读引用却没看全的文件。有的话不知道它们用没用着列出来的，不能全部并好。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<UnseenFiles>,
     /// 文件归来源自己管时，来源的名字：能看、能说都留着，不能并。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed_by: Option<String>,
@@ -175,6 +187,9 @@ pub struct SimilarPictures {
     pub total: usize,
     /// 引用还没读完，有的 `part_of` 还说不出来，过一会儿再问。
     pub reading: bool,
+    /// 能读引用却没看全的文件。有的话不知道它们用没用着列出来的，不能全部并好。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<UnseenFiles>,
     /// 文件归来源自己管时，来源的名字：能看、能说都留着，不能并。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed_by: Option<String>,

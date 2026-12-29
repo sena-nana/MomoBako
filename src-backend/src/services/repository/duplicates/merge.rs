@@ -117,6 +117,15 @@ impl RepositoryState {
                 "还没看完有没有别的文件用着它们，没有动。过一会儿再试，或者逐组并".to_string(),
             );
         }
+        if let Some(UnseenFiles { count, name }) = &sets.unseen {
+            let files = match count {
+                1 => format!("「{name}」"),
+                count => format!("「{name}」等 {count} 个文件"),
+            };
+            return Err(format!(
+                "{files}打不开或者太大，不知道用没用着要移走的，要逐组定。一组都没有动"
+            ));
+        }
         for group in &request.groups {
             let ids = members(group);
             let copies = ids.iter().filter_map(|id| described.remove(id));

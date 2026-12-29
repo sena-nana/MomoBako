@@ -1,6 +1,7 @@
 //! 一条本地引用没对上去处时，不能当成没有引用：对得上文件名的说「可能用着」，进不了「全部并好」。
 
 use super::library_tests::Shelf;
+use super::merge_tests::group;
 use super::reference_tests::install_model_reader;
 use super::*;
 
@@ -325,4 +326,129 @@ fn pictures_linked_from_a_drawing_are_used() {
             ("甲/img/b.png", "图.svg", Uses),
         ],
     );
+}
+
+/// 名字记不下时先舍名字，指着重复件的引用一条都不丢：后读到的网页照样说得出用着谁，成批合并照样拦得住。
+#[test]
+fn a_full_memory_still_knows_what_is_used() {
+    let pages: Vec<_> = (0..900)
+        .map(|page| {
+            let links = (0..300).map(|at| format!("<a href='下/{page}-{at}.html'>x</a>"));
+            (format!("站/{page:03}.html"), links.collect::<String>())
+        })
+        .collect();
+    let mut files: Vec<_> = pages
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    files.extend([
+        (
+            "站/z/index.html",
+            "<img src='../assets/images/deep/icons/x.png'>",
+        ),
+        ("站/assets/images/deep/icons/x.png", "图"),
+        ("别处/x.png", "图"),
+        ("别处/一.txt", "字"),
+        ("别处/二.txt", "字"),
+    ]);
+    let shelf = Shelf::new("coverage-full", &files);
+    references::limit(&shelf.repo_id, 1 << 20);
+    for (path, at) in [
+        ("别处/x.png", "2026-01-01T00:00:00Z"),
+        ("站/assets/images/deep/icons/x.png", "2026-02-01T00:00:00Z"),
+    ] {
+        shelf.describe(path, "addedToLibraryAt", serde_json::json!(at));
+    }
+    while shelf
+        .state
+        .list_same(&shelf.repo_id)
+        .expect("一样的")
+        .reading
+    {}
+    assert_links(
+        &shelf,
+        &[("站/assets/images/deep/icons/x.png", "index.html", Uses)],
+    );
+    let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+    assert_eq!(same.freeable, "字".len() as i64);
+    let request = DuplicateMergeRequest {
+        repo_id: shelf.repo_id.clone(),
+        groups: vec![
+            group(&shelf, "别处/x.png", &["站/assets/images/deep/icons/x.png"]),
+            group(&shelf, "别处/一.txt", &["别处/二.txt"]),
+        ],
+        even_if_needed: false,
+    };
+    let merging = shelf
+        .state
+        .merge_duplicates(request, &Alone, &NeverCancelled, &|_| {});
+    let refused = merging.expect_err("会缺图");
+    assert!(refused.contains("index.html"), "{refused}");
+    assert!(references::kept_bytes(&shelf.repo_id) < 1 << 20);
+}
+
+/// 画图软件记着的「导出到哪」「自己叫什么」不是引用，和 `class` 一样不看。
+#[test]
+fn notes_a_drawing_keeps_about_itself_are_not_references() {
+    let drawing = "<svg sodipodi:docname='图.svg' inkscape:export-filename='/home/me/图.png'>\
+        <g inkscape:export-filename=\"图.png\"/></svg>";
+    let shelf = Shelf::new(
+        "coverage-svg-names",
+        &[
+            ("甲/图.svg", drawing),
+            ("甲/图.png", "图"),
+            ("乙/图.png", "图"),
+        ],
+    );
+    assert_links(&shelf, &[]);
+}
+
+/// 能读的格式有一个打不开、大得看不完，就不知道它用没用着谁：照实说，不全部并，也不是一直在看。
+#[test]
+fn a_file_that_cannot_be_seen_stops_merging_everything() {
+    let shelf = Shelf::new(
+        "coverage-unseen",
+        &[
+            ("站/很/深/的/a.html", "<img src='/图/1.png'>"),
+            ("图/1.png", "一"),
+            ("别处/1.png", "一"),
+            ("图/2.png", "二"),
+            ("别处/2.png", "二"),
+        ],
+    );
+    let huge = fs::File::options()
+        .write(true)
+        .open(shelf.repo_root.join("站/很/深/的/a.html"))
+        .expect("打开");
+    huge.set_len(4 << 30).expect("撑大");
+    drop(huge);
+    let list = || shelf.state.list_same(&shelf.repo_id).expect("一样的");
+    while list().reading {}
+    let same = serde_json::to_value(list()).expect("列表");
+    assert_eq!(
+        same["unseen"],
+        serde_json::json!({ "count": 1, "name": "a.html" })
+    );
+    assert_eq!(same["freeable"], 0);
+    let groups = ["1", "2"].map(|name| {
+        group(
+            &shelf,
+            &format!("图/{name}.png"),
+            &[&format!("别处/{name}.png")],
+        )
+    });
+    let ask = |groups| {
+        let request = DuplicateMergeRequest {
+            repo_id: shelf.repo_id.clone(),
+            groups,
+            even_if_needed: false,
+        };
+        shelf
+            .state
+            .merge_duplicates(request, &Alone, &NeverCancelled, &|_| {})
+            .map(|response| response.merged)
+    };
+    let refused = ask(groups.to_vec()).expect_err("没看全");
+    assert!(refused.contains("a.html"), "{refused}");
+    assert_eq!(ask(groups[..1].to_vec()), Ok(1), "看着一组定的照做");
 }

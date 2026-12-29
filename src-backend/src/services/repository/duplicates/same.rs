@@ -67,10 +67,11 @@ impl RepositoryState {
             let paths: Vec<_> = copies.map(|copy| copy.picture.path.as_str()).collect();
             let sets = Sets::load(self, &repo, &connection, &kinds, &paths).map_err(db_error)?;
             same.reading = !sets.complete;
+            same.unseen = sets.unseen.clone();
             for (group, files) in same.groups.iter_mut().zip(freed) {
                 sets.mark(group.copies.iter_mut().map(|copy| &mut copy.picture));
-                // 会拆散别的东西的由用户逐组定，不算在全部并好里。
-                if group.torn_from(&group.kept).is_none() {
+                // 会拆散别的东西的由用户逐组定，不算在全部并好里；有没看全的时哪一组都说不准。
+                if same.unseen.is_none() && group.torn_from(&group.kept).is_none() {
                     same.freeable += group.size_bytes * files;
                 }
             }

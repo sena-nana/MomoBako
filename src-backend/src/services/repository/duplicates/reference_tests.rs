@@ -2,6 +2,7 @@
 
 use super::super::test_support::*;
 use super::library_tests::Shelf;
+use super::references::Sight;
 use super::*;
 use crate::services::repository::background;
 use serde_json::json;
@@ -102,10 +103,9 @@ fn a_material_library_is_read_line_by_line() {
     );
 }
 
-/// 读不出引用的（格式认不得、写坏了、太大）才看放在一起的有谁，并列的文件夹也算；说得出是猜的。
+/// 读不出引用的（格式认不得、写坏了）才看放在一起的有谁，并列的文件夹也算；说得出是猜的。
 #[test]
 fn unreadable_files_are_only_guessed() {
-    let large = " ".repeat((8 << 20) + 1);
     let shelf = Shelf::new(
         "references-guess",
         &[
@@ -113,8 +113,6 @@ fn unreadable_files_are_only_guessed() {
             ("甲/textures/木.png", "木纹"),
             ("乙/乙.gltf", "{ 写坏了"),
             ("乙/木.png", "木纹"),
-            ("丙/丙.gltf", &large),
-            ("丙/木.png", "木纹"),
             ("丁/丁.gltf", "{}"),
             ("丁/木.png", "木纹"),
             // 最外层什么都放，并列的不猜。
@@ -123,11 +121,7 @@ fn unreadable_files_are_only_guessed() {
         ],
     );
     install_model_reader(&shelf);
-    let guessed = [
-        ("丙/木.png", "丙.gltf"),
-        ("乙/木.png", "乙.gltf"),
-        ("甲/textures/木.png", "甲.fbx"),
-    ];
+    let guessed = [("乙/木.png", "乙.gltf"), ("甲/textures/木.png", "甲.fbx")];
     assert_eq!(users(&shelf), pairs(&guessed));
     let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
     let copies = same.groups.iter().flat_map(|group| &group.copies);
@@ -200,12 +194,18 @@ fn reading_is_bounded_and_can_be_stopped() {
     let began = Instant::now();
     let stopped = read(Duration::from_secs(60));
     assert!(began.elapsed() < Duration::from_secs(5), "不等");
-    assert!(!stopped.complete && stopped.found.iter().all(Option::is_none));
+    assert!(
+        !stopped.complete
+            && stopped
+                .sights
+                .iter()
+                .all(|one| matches!(one, Sight::Waiting))
+    );
     drop(paused);
     // 一点不等：开了个头就交回来。
-    assert!(read(Duration::ZERO).found.len() == 40);
+    assert!(read(Duration::ZERO).sights.len() == 40);
     let whole = read(Duration::from_secs(60));
-    assert!(whole.complete && whole.found.iter().all(Option::is_some));
+    assert!(whole.complete && whole.sights.iter().all(|one| matches!(one, Sight::Seen(_))));
     assert!(read(Duration::ZERO).complete, "读过的不用等");
 }
 
@@ -260,8 +260,10 @@ fn large_pages_take_little_memory() {
             &names,
             Duration::from_secs(60),
         );
-        let read = read.expect("读").found.remove(0);
-        read.map(|read| read.references.len())
+        match read.expect("读").sights.remove(0) {
+            Sight::Seen(found) => Some(found.references.len()),
+            _ => None,
+        }
     };
     // 记着名字就不再碰磁盘，对得上的才重读。
     fs::write(shelf.repo_root.join("站/0.html"), "<img src='换过.png'>").expect("改写");
@@ -270,4 +272,96 @@ fn large_pages_take_little_memory() {
 
     references::forget(&shelf.repo_id);
     assert_eq!(references::kept_bytes(&shelf.repo_id), 0);
+}
+
+/// 大文件一段一段读，引用写在最后、正好断在两段中间的都找得到；写坏了的 JSON 照引号挑，说不准的再猜。
+#[test]
+fn large_and_broken_files_are_still_followed() {
+    let link = |name: &str| format!("<img src='../深/的/地方/{name}.png'>");
+    let piece = 8 << 20;
+    let mut page = " ".repeat(piece - 20);
+    page.push_str(&link("断开"));
+    page.push_str(&"字 ".repeat(piece / 2));
+    page.push_str(&link("最后"));
+    let data = "A".repeat(piece + 100);
+    let gltf = format!(
+        r#"{{"images":[{{"uri":"data:image/png;base64,{data}"}},{{"uri":"..\/深\/的\/地方\/\u6728.png"}}]}}"#
+    );
+    let broken = r#"{"images":[{"uri":"../深/的/地方/坏.png"},"#;
+    let mut files = vec![
+        ("站/大.html", page.as_str()),
+        ("站/大.gltf", gltf.as_str()),
+        ("站/坏.gltf", broken),
+    ];
+    let names = ["断开", "最后", "木", "坏"];
+    let copies: Vec<_> = names
+        .iter()
+        .flat_map(|name| {
+            ["深/的/地方", "别处/很/远"].map(|folder| (format!("{folder}/{name}.png"), *name))
+        })
+        .collect();
+    files.extend(copies.iter().map(|(path, text)| (path.as_str(), *text)));
+    let shelf = Shelf::new("references-large", &files);
+    install_model_reader(&shelf);
+    let mut same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+    while same.reading {
+        same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+    }
+    assert_eq!(same.unseen, None);
+    assert_eq!(
+        users(&shelf),
+        pairs(&[
+            ("深/的/地方/坏.png", "坏.gltf"),
+            ("深/的/地方/断开.png", "大.html"),
+            ("深/的/地方/最后.png", "大.html"),
+            ("深/的/地方/木.png", "大.gltf"),
+        ])
+    );
+}
+
+/// 装不下时「一样的」「看着像的」轮着列，各看过一遍以后不再读，也不说还在读。
+#[test]
+fn both_lists_settle_when_memory_is_full() {
+    let pages: Vec<_> = (0..30)
+        .map(|at| {
+            let links = (0..60).map(|link| format!("<img src='图/{at}-{link}.png'>"));
+            let own = format!("<img src='图/{}.png'>", at % 4);
+            (
+                format!("站/{at}.html"),
+                links.chain([own]).collect::<String>(),
+            )
+        })
+        .collect();
+    let files: Vec<_> = pages
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let shelf = Shelf::new("references-turns", &files);
+    references::limit(&shelf.repo_id, 1);
+    let repo = shelf.state.load_repository_record(&shelf.repo_id);
+    let (repo, connection) = (repo.expect("资源库"), shelf.open());
+    let readers: Vec<_> = pages
+        .iter()
+        .map(|(path, _)| references::Reader {
+            asset_id: shelf.id(path),
+            path: path.clone(),
+            reading: references::Reading::Page,
+        })
+        .collect();
+    let read = |names: &[&str], wait| {
+        let names = names.iter().map(|name| name.to_string()).collect();
+        let read = references::read_all(&repo, &connection, &readers, &names, wait).expect("读");
+        let hits = read
+            .sights
+            .iter()
+            .filter(|one| matches!(one, Sight::Seen(found) if found.references.len() > 0));
+        (read.complete, hits.count())
+    };
+    let (same, near) = (["0.png", "1.png"], ["1.png", "2.png"]);
+    let long = Duration::from_secs(60);
+    assert_eq!(read(&same, long), (true, 16));
+    assert_eq!(read(&near, long), (true, 23));
+    for names in [&same[..], &near, &same[..1], &near] {
+        assert_eq!(read(names, Duration::ZERO), (true, 23), "{names:?}");
+    }
 }
