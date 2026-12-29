@@ -232,7 +232,7 @@ impl Write<'_, '_, '_> {
         }
         tx.commit().map_err(db_error)?;
         let imported_collections =
-            sorting::write_folders(self.operation, plan, self.placed, self.duplicates)?;
+            sorting::write_folders(self.operation, plan, self.placed, self.duplicates, warnings)?;
 
         let trashed = |one: &&Placed| plan.assets[one.index].is_deleted;
         Ok(EagleLibraryImportSummary {
