@@ -1,8 +1,6 @@
 //! 读写合集和文件夹的说明、图标、颜色。
 
-use nana_ui::RuntimeProgramContext;
-
-use super::task_guard::spawn_service;
+use super::task_guard::{TaskHost, spawn_service};
 use crate::MomoBakoApplication;
 use crate::backend::app::RepositoryCollections;
 use crate::shell::ShellMessage;
@@ -12,20 +10,13 @@ use crate::shell::collections::{
 };
 
 /// 取走排下的读写，逐个派发。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.collections.take_effects() {
         dispatch(app, context, effect);
     }
 }
 
-fn dispatch(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    effect: CollectionEffect,
-) {
+fn dispatch(app: &MomoBakoApplication, context: &impl TaskHost, effect: CollectionEffect) {
     let asked = effect.clone();
     let failed = move |error| collection_message(answer(asked.clone(), Err(error)));
     spawn_service(

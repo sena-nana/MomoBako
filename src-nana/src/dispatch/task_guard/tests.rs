@@ -55,6 +55,14 @@ impl TaskHost for InlineHost {
     fn deliver(&self, message: ShellMessage) {
         self.delivered.borrow_mut().push(message);
     }
+
+    fn from_threads(&self) -> Box<dyn Fn(ShellMessage) + Send + Sync> {
+        unreachable!("服务没起来时不会另开线程")
+    }
+
+    fn scale_factor(&self) -> f32 {
+        1.0
+    }
 }
 
 /// 照产品派发一个任务（经 [`spawn`]），交回送回归约的那一条消息。给别的测试模拟某个派发点的任务 panic 用。

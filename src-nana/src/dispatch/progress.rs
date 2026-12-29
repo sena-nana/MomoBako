@@ -3,20 +3,16 @@
 //! 读列表、写进度、标记已完成或从头开始各是一个任务，结果都回到 `continue_list.rs`。失败写进系统日志；
 //! 写进度失败不打断播放。任务都经 `task_guard` 派发。
 
-use nana_ui::RuntimeProgramContext;
 use serde_json::json;
 
 use crate::MomoBakoApplication;
 use crate::backend::services::repository::{ProgressMarkRequest, ProgressRecordRequest};
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::ShellMessage;
 use crate::shell::continue_list::{ContinueMark, ContinueMessage, ProgressEffect};
 
 /// 执行归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.continues.take_effects() {
         match effect {
             ProgressEffect::List {
@@ -35,7 +31,7 @@ pub(crate) fn effects(
 
 fn dispatch_list(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     generation: u64,
 ) {
@@ -67,7 +63,7 @@ fn dispatch_list(
 
 fn dispatch_record(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     request: ProgressRecordRequest,
 ) {
     let (repo_id, asset_id) = (request.repo_id.clone(), request.asset_id.clone());
@@ -106,7 +102,7 @@ fn dispatch_record(
 
 fn dispatch_mark(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     request: ProgressMarkRequest,
     asset_id: String,
     mark: ContinueMark,

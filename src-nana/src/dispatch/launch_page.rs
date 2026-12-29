@@ -2,14 +2,12 @@
 
 use std::sync::Arc;
 
-use nana_ui::RuntimeProgramContext;
-
 use super::inspect::load_preview_pixels;
 use crate::MomoBakoApplication;
 use crate::backend::app::repository::RepositoryInteractionService;
 use crate::backend::services::repository::FileReadRequest;
 use crate::dispatch::files::load_content;
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::launch_page::{
     LaunchEffect, LaunchMessage, UnreadEntry, launch_message, readme_text,
 };
@@ -33,10 +31,7 @@ fn read_entry(
 }
 
 /// 执行归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.launch.take_effects() {
         match effect {
             LaunchEffect::Open {
@@ -138,7 +133,7 @@ pub(crate) fn effects(
 /// 解一张图：全屏用的保持原样，页面上的缩小编成 PNG。
 fn picture(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     ask: u64,
     request: FileReadRequest,
     edge: Option<u32>,

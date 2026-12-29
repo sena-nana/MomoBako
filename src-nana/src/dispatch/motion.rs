@@ -4,28 +4,24 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::services::repository::FileReadRequest;
+use crate::dispatch::task_guard::TaskHost;
 use crate::shell::ShellMessage;
 use crate::shell::motion::session::{GATE, run};
 use crate::shell::motion::{MotionMessage, Open, motion_message};
 
 /// 开归约留下的解码线程。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for open in app.shell.motion.take_opens() {
         let id = open.shared.id;
         let Some(services) = app.services.as_ref() else {
             eprintln!("Nana 领域服务未启动，动图照静态图显示：{}", open.path);
-            context.dispatch(motion_message(MotionMessage::Opened { id, info: None }));
+            context.deliver(motion_message(MotionMessage::Opened { id, info: None }));
             continue;
         };
         let query = services.repository_query.clone();
-        let host = context.clone();
+        let send_back = context.from_threads();
         let path = open.path.clone();
         let working = open.shared.work();
         let started = std::thread::Builder::new()
@@ -33,7 +29,7 @@ pub(crate) fn effects(
             .spawn(move || {
                 // 最后才放掉：那时文件已经关上，等着改名、删除的一头可以接着做。
                 let _working = working;
-                let send = |message| host.dispatch(motion_message(message));
+                let send = |message| send_back(motion_message(message));
                 let work = AssertUnwindSafe(|| play(open, &query, &send));
                 if catch_unwind(work).is_err() {
                     eprintln!("Nana 动图解码线程崩溃，照静态图显示：{path}");
@@ -42,7 +38,7 @@ pub(crate) fn effects(
             });
         if let Err(error) = started {
             eprintln!("Nana 动图解码线程起不来，照静态图显示：{error}");
-            context.dispatch(motion_message(MotionMessage::Opened { id, info: None }));
+            context.deliver(motion_message(MotionMessage::Opened { id, info: None }));
         }
     }
 }

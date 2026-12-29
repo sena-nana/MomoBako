@@ -1,28 +1,19 @@
 //! 插件自带界面的服务调用：取数据、发事件，以及执行用户确认过的改动。
 
-use nana_ui::RuntimeProgramContext;
-
-use super::task_guard::spawn_service;
+use super::task_guard::{TaskHost, spawn_service};
 use crate::MomoBakoApplication;
 use crate::backend::services::plugin_error::{PLUGIN_CALL_FAILED, PluginCallError};
 use crate::shell::ShellMessage;
 use crate::shell::plugin_ui::{ActionsMessage, PluginUiMessage, UiEffect};
 
 /// 取走插件界面排下的请求，逐个派发。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.plugin_ui.take_effects() {
         dispatch(app, context, effect);
     }
 }
 
-fn dispatch(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    effect: UiEffect,
-) {
+fn dispatch(app: &MomoBakoApplication, context: &impl TaskHost, effect: UiEffect) {
     match effect {
         UiEffect::Call {
             call,

@@ -1,18 +1,13 @@
 //! 字体页要的事：请字体插件打开文件并登记给界面，记下试排方式。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::services::repository::FileReadRequest;
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::ShellMessage;
 use crate::shell::font_page::{FontEffect, FontMessage, LoadedFont, font_message, ways_path};
 
 /// 执行归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.fonts.take_effects() {
         match effect {
             FontEffect::Open {

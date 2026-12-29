@@ -2,10 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use nana_ui::RuntimeProgramContext;
 use serde_json::{Value, json};
 
-use super::task_guard::spawn_service;
+use super::task_guard::{TaskHost, spawn_service};
 use crate::MomoBakoApplication;
 use crate::backend::app::{FileBrowserService, TaskService};
 use crate::backend::services::mutsuki_runner::EntryGather;
@@ -17,20 +16,13 @@ use crate::shell::ShellMessage;
 use crate::shell::gather::{self, GatherEffect, GatherMessage, Offered, gather_message};
 
 /// 取走排下的收集，逐个派发。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.gather.take_effects() {
         dispatch(app, context, effect);
     }
 }
 
-fn dispatch(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    effect: GatherEffect,
-) {
+fn dispatch(app: &MomoBakoApplication, context: &impl TaskHost, effect: GatherEffect) {
     // 派发失败时也要知道是哪一次，请求里还没有认出来的东西。
     let asked = match &effect {
         GatherEffect::Run(request) => request.clone(),
