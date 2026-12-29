@@ -17,7 +17,7 @@ pub(super) use self::arrange::{arrange, set_manual_order};
 pub(super) use self::edit::{
     add_members, delete_collection, ensure_collection, save_collection, set_collection_members,
 };
-pub(super) use self::gone::TrashContents;
+pub(super) use self::gone::{settle_purges, TrashContents};
 pub(super) use self::list::{asset_collections, list_collections, members, places, OrderPlace};
 pub(super) use self::records::{
     Container, ContainerKind, COLLECTION, COLLECTION_MEMBERS, PLACEMENT, PLACEMENT_ORDER,

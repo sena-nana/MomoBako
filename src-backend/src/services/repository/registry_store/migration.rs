@@ -255,6 +255,7 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
     // 建表语句会改写版本号，先记下升级前是几。
     let previous_version = repository_schema_version(connection)?;
     connection.execute_batch(REPOSITORY_SCHEMA_SQL)?;
+    connection.execute_batch(LATER_TABLES_SQL)?;
     connection.execute_batch(ASSET_CONTENT_INDEX_SQL)?;
     let mut stmt = connection.prepare("PRAGMA table_info(assets)")?;
     let columns = stmt

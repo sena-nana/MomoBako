@@ -88,6 +88,29 @@ pub(super) const LEGACY_AUDIO_PLAYER_PLUGIN_ID: &str = "momobako.preview.media";
 pub(super) const NETEASE_CLOUD_MUSIC_PROVIDER_ID: &str = "netease-cloud-music";
 pub(super) const PLUGIN_SDK_VERSION: &str = "2";
 
+/// 版本号没变、开发中后来加的几张表，已经是当前版本的库也补得上。
+pub(super) const LATER_TABLES_SQL: &str = r#"
+-- 在程序里删掉、又从回收站清掉了的文件夹：folder_ids 里那一行还在（从它里面删掉的东西要知道放回哪），
+-- 但是同名的新文件夹不再认回它。
+CREATE TABLE IF NOT EXISTS purged_folders (
+  folder_id TEXT PRIMARY KEY
+);
+
+-- 从 Eagle 资源库收进来的素材在那边的编号，再导一次时认得出是同一件。
+CREATE TABLE IF NOT EXISTS eagle_items (
+  asset_id TEXT PRIMARY KEY,
+  eagle_item_id TEXT NOT NULL
+);
+
+-- 正要从回收站彻底删掉什么：动磁盘以前记下，删完、忘掉以后去掉。还在的是断在了半路。
+CREATE TABLE IF NOT EXISTS trash_purges (
+  purge_id INTEGER PRIMARY KEY,
+  repo_id TEXT NOT NULL,
+  homes_json TEXT NOT NULL,
+  folders_json TEXT NOT NULL
+);
+"#;
+
 /// 按内容找素材的索引，替掉只有哈希的那一个。
 ///
 /// 大小和更新时间也排在里面：内容一样的挨在一起，按内容和大小找不用再逐条看、再排序。
@@ -151,18 +174,6 @@ CREATE TABLE IF NOT EXISTS folder_ids (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_folder_ids_present
 ON folder_ids(repo_id, path) WHERE missing_since IS NULL;
 CREATE INDEX IF NOT EXISTS idx_folder_ids_path ON folder_ids(repo_id, path);
-
--- 在程序里删掉、又从回收站清掉了的文件夹：folder_ids 里那一行还在（从它里面删掉的东西要知道放回哪），
--- 但是同名的新文件夹不再认回它。
-CREATE TABLE IF NOT EXISTS purged_folders (
-  folder_id TEXT PRIMARY KEY
-);
-
--- 从 Eagle 资源库收进来的素材在那边的编号，再导一次时认得出是同一件。
-CREATE TABLE IF NOT EXISTS eagle_items (
-  asset_id TEXT PRIMARY KEY,
-  eagle_item_id TEXT NOT NULL
-);
 
 -- 「收进这个文件夹就加这些标签」，folder_id 为空的是资源库最外层。
 CREATE TABLE IF NOT EXISTS folder_tag_rules (
