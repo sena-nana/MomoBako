@@ -246,10 +246,6 @@ impl TagsState {
         self.editing.as_ref()
     }
 
-    pub(crate) fn loading(&self) -> bool {
-        self.loading
-    }
-
     pub(crate) fn error(&self) -> &str {
         &self.error
     }
