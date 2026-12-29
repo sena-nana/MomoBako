@@ -3,7 +3,7 @@
 //! 挂载的资源库里来源也会给一份，存在 `source_*`，同步只换它们。用户写的盖在上面，一样一样地盖。
 
 use super::*;
-use crate::services::repository::operation::{Named, RecordKind, Row};
+use crate::services::repository::operation::{Named, RecordKind, Row, Touched};
 use serde_json::{json, Value};
 
 /// 用户写的那几列，`id` 是文件夹编号，最外层是空的。来源给的不算，同步换了它们不挡着撤销。
@@ -99,4 +99,152 @@ fn write_row(
     })
     .map(|_| ())
     .map_err(db_error)
+}
+
+/// 文件夹的编号，没有时给一个；最外层是空的。不在的文件夹不给。
+pub(super) fn folder_id_for(
+    connection: &Connection,
+    library: &LibraryKey,
+    path: &str,
+) -> Result<String, String> {
+    if path.is_empty() {
+        return Ok(String::new());
+    }
+    let there = connection
+        .prepare_cached("SELECT 1 FROM directories WHERE repo_id = ?1 AND path = ?2")
+        .and_then(|mut statement| statement.exists(params![library, path]))
+        .map_err(db_error)?;
+    let folder_id = match there {
+        true => folders::ensure_folder_id(connection, library, path).map_err(db_error)?,
+        false => None,
+    };
+    folder_id.ok_or_else(|| format!("文件夹已经不在了：{path}"))
+}
+
+/// 只读的 [`folder_id_for`]：还没有编号的文件夹返回一个不会有东西的编号，里面自然什么都没排过。
+pub(super) fn known_folder_id(
+    connection: &Connection,
+    library: &LibraryKey,
+    path: &str,
+) -> Result<Option<String>, rusqlite::Error> {
+    if path.is_empty() {
+        return Ok(Some(String::new()));
+    }
+    let known = folders::folder_id_at(connection, library, path)?;
+    Ok(Some(known.unwrap_or_else(|| "unknown".to_string())))
+}
+
+/// 有说明、图标、颜色或者按手动排的全部文件夹，按路径取，用户写的已经盖在来源给的上面。
+pub(super) fn list_folder_info(
+    state: &RepositoryState,
+    repo_id: &str,
+) -> Result<BTreeMap<String, FolderInfo>, String> {
+    let (repo, connection) = open_repository(state, repo_id)?;
+    let covered = |own: Option<String>, source: Option<String>| {
+        own.or(source).filter(|text| !text.is_empty())
+    };
+    let found = connection
+        .prepare_cached(
+            "SELECT COALESCE(f.path, ''), i.note, i.source_note, i.icon, i.source_icon,
+                    i.color, i.source_color, i.manual_order
+             FROM folder_info i
+             LEFT JOIN folder_ids f ON f.repo_id = i.repo_id AND f.folder_id = i.folder_id
+             WHERE i.repo_id = ?1
+               AND (i.folder_id = '' OR (f.path IS NOT NULL AND f.missing_since IS NULL))",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([&repo.library], |row| {
+                    let info = FolderInfo {
+                        note: covered(row.get(1)?, row.get(2)?),
+                        icon: covered(row.get(3)?, row.get(4)?),
+                        color: covered(row.get(5)?, row.get(6)?),
+                        manual_order: row.get(7)?,
+                    };
+                    Ok((row.get(0)?, info))
+                })?
+                .collect::<Result<BTreeMap<_, _>, _>>()
+        });
+    let mut found = found.map_err(db_error)?;
+    found.retain(|_, info| *info != FolderInfo::default());
+    Ok(found)
+}
+
+/// 改一个文件夹的说明、图标、颜色，交回改完的样子。
+///
+/// 去掉来源给的东西要存一个空文本盖住它；写得和来源的一样就不存，来源以后换了还跟着换。
+pub(super) fn set_folder_info(
+    state: &RepositoryState,
+    request: FolderInfoRequest,
+) -> Result<FolderInfo, String> {
+    let path = normalize_directory_path(&request.path)?;
+    let (repo, connection) = open_repository(state, &request.repo_id)?;
+    let folder_id = folder_id_for(&connection, &repo.library, &path)?;
+    drop(connection);
+    let name = match operation::entry_name(&path) {
+        "" => &repo.summary.name,
+        name => name,
+    };
+    let sentence = match (&request.note, &request.icon, &request.color) {
+        (Some(_), None, None) => format!("改了文件夹「{name}」的说明"),
+        (None, _, _) => format!("换了文件夹「{name}」的图标"),
+        _ => format!("改了文件夹「{name}」的说明和图标"),
+    };
+    let origin = state.desktop_origin();
+    let kind = OperationKind::FolderInfo;
+    let mut operation = Operation::begin(state, &request.repo_id, origin, kind, move |_| {
+        sentence.clone()
+    })?;
+    operation.change_records(|tx, touched| {
+        let library = touched.site().library();
+        touched.touch(tx, &FOLDER_INFO, &folder_id)?;
+        let mut row = read_row(library, tx, &folder_id)?.unwrap_or_default();
+        for (key, source_column, given) in [
+            ("note", "source_note", &request.note),
+            ("icon", "source_icon", &request.icon),
+            ("color", "source_color", &request.color),
+        ] {
+            let Some(given) = given else {
+                continue;
+            };
+            let given = given.trim();
+            let source = tx
+                .query_row(
+                    &format!(
+                        "SELECT {source_column} FROM folder_info WHERE repo_id = ?1 AND folder_id = ?2"
+                    ),
+                    params![library, folder_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map_err(db_error)?
+                .flatten();
+            if given == source.as_deref().unwrap_or_default() {
+                row.remove(key);
+            } else {
+                row.insert(key.to_string(), json!(given));
+            }
+        }
+        write_row(library, tx, &folder_id, Some(&row))
+    })?;
+    operation.finish(None)?;
+    let mut infos = list_folder_info(state, &request.repo_id)?;
+    Ok(infos.remove(&path).unwrap_or_default())
+}
+
+/// 开、关「按手动排的次序看」。
+pub(super) fn set_manual(
+    tx: &Transaction<'_>,
+    touched: &mut Touched<'_>,
+    folder_id: &str,
+    on: bool,
+) -> Result<(), String> {
+    let library = touched.site().library();
+    touched.touch(tx, &FOLDER_INFO, folder_id)?;
+    let mut row = read_row(library, tx, folder_id)?.unwrap_or_default();
+    match on {
+        true => row.insert("manualOrder".to_string(), json!(true)),
+        false => row.remove("manualOrder"),
+    };
+    write_row(library, tx, folder_id, Some(&row))
 }

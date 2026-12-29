@@ -15,6 +15,8 @@ const LEAD_BATCH: usize = 500;
 pub(super) struct WholeFolders {
     /// 文件夹的路径和它的主文件。
     leads: BTreeMap<String, Lead>,
+    /// 就算在某一件里面也单独列的文件：用户亲手放进合集的。
+    apart: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -98,7 +100,17 @@ impl WholeFolders {
         }
         let folders = leads.keys().cloned().collect::<HashSet<_>>();
         leads.retain(|folder, _| !ancestors(folder).any(|above| folders.contains(above)));
-        Ok(Self { leads })
+        Ok(Self {
+            leads,
+            apart: HashSet::new(),
+        })
+    }
+
+    /// 这几个文件单独列，不藏在哪一件里面。
+    pub(super) fn set_apart(&mut self, paths: impl IntoIterator<Item = String>) {
+        if !self.is_empty() {
+            self.apart = paths.into_iter().collect();
+        }
     }
 
     /// 各件主文件的编号。它们对外的名字和大小是整个文件夹的，和自己的那行不一样。
@@ -127,6 +139,8 @@ impl WholeFolders {
             Place::Plain
         } else if self.leads[folder].path == path {
             Place::Lead(folder)
+        } else if self.apart.contains(path) {
+            Place::Plain
         } else {
             Place::Within
         }

@@ -353,6 +353,7 @@ pub(super) fn search_assets(
             EntryPageRequest {
                 repo_id: repo_id.clone(),
                 folder: list.folder.clone(),
+                collection_id: query.collection_id.clone(),
                 asset_ids: shown.iter().map(|row| row.asset_id.clone()).collect(),
             },
         )?;

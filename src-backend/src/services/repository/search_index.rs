@@ -93,6 +93,22 @@ CREATE TABLE IF NOT EXISTS asset_index_queue (
 CREATE TABLE IF NOT EXISTS asset_progress_queue (
   asset_id TEXT PRIMARY KEY
 ) WITHOUT ROWID;
+-- 合集的名单和手动次序变了也算换了内容，数在 asset_index_info 的 placed 里。
+CREATE TRIGGER IF NOT EXISTS count_placement_insert AFTER INSERT ON placements
+BEGIN
+  INSERT INTO asset_index_info VALUES ('placed', '1')
+  ON CONFLICT(key) DO UPDATE SET value = value + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS count_placement_update AFTER UPDATE ON placements
+BEGIN
+  INSERT INTO asset_index_info VALUES ('placed', '1')
+  ON CONFLICT(key) DO UPDATE SET value = value + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS count_placement_delete AFTER DELETE ON placements
+BEGIN
+  INSERT INTO asset_index_info VALUES ('placed', '1')
+  ON CONFLICT(key) DO UPDATE SET value = value + 1;
+END;
 DROP TRIGGER IF EXISTS index_progress_insert;
 DROP TRIGGER IF EXISTS index_progress_update;
 DROP TRIGGER IF EXISTS index_progress_delete;
