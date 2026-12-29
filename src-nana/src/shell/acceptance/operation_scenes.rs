@@ -45,6 +45,7 @@ fn left_scene() -> ShellViewModel {
         moved: Vec::new(),
         asset_ids: Vec::new(),
         files_changed: true,
+        record_kinds: Vec::new(),
         failures: vec![
             failure("角色与人物/人物参考 02.png", "移过去以后又改过"),
             failure("角色与人物/草图.psd", "原来的位置已经有别的文件"),
