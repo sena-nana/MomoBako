@@ -131,10 +131,13 @@ pub struct FolderInfo {
     pub manual_order: bool,
 }
 
-/// 来源给一个文件夹的说明、图标和颜色。
+/// 来源给一个文件夹的说明、图标和颜色，和它在来源里的编号。
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SourceFolderInfo {
+    /// 来源自己的编号，来源里改了名、挪了位置靠它认；没有的只认路径。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -277,6 +277,7 @@ fn build_repository_state(plan: &ConversionPlan) -> SourceRepositoryStateSnapsho
             .into_iter()
             .map(|folder| {
                 let info = SourceFolderInfo {
+                    id: Some(folder.id).filter(|id| !id.is_empty()),
                     note: folder.note,
                     icon: folder.icon,
                     color: folder.color,

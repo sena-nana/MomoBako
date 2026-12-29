@@ -778,6 +778,10 @@ impl<'a> SyncRun<'a> {
                     false => self.disk.lists_folder(path),
                 })
             };
+            if let Some(state) = &source_state {
+                let folders = &state.folder_info_by_path;
+                changed |= folder_info::follow_source(tx, repo_id, folders).map_err(db_error)?;
+            }
             let folders = changes.apply(tx, repo_id, is_dir).map_err(db_error)?;
             changed |= folders.changed;
             (0..folders.contested).for_each(|_| self.contest());

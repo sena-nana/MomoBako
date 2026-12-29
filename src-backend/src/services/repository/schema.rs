@@ -152,6 +152,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_folder_ids_present
 ON folder_ids(repo_id, path) WHERE missing_since IS NULL;
 CREATE INDEX IF NOT EXISTS idx_folder_ids_path ON folder_ids(repo_id, path);
 
+-- 在程序里删掉、又从回收站清掉了的文件夹：folder_ids 里那一行还在（从它里面删掉的东西要知道放回哪），
+-- 但是同名的新文件夹不再认回它。
+CREATE TABLE IF NOT EXISTS purged_folders (
+  folder_id TEXT PRIMARY KEY
+);
+
+-- 从 Eagle 资源库收进来的素材在那边的编号，再导一次时认得出是同一件。
+CREATE TABLE IF NOT EXISTS eagle_items (
+  asset_id TEXT PRIMARY KEY,
+  eagle_item_id TEXT NOT NULL
+);
+
 -- 「收进这个文件夹就加这些标签」，folder_id 为空的是资源库最外层。
 CREATE TABLE IF NOT EXISTS folder_tag_rules (
   repo_id TEXT NOT NULL,
@@ -206,6 +218,8 @@ CREATE TABLE IF NOT EXISTS folder_info (
   source_note TEXT,
   source_icon TEXT,
   source_color TEXT,
+  -- 来源自己给这个文件夹的编号，来源里改了名、挪了位置靠它认。
+  source_folder_id TEXT,
   updated_at TEXT NOT NULL,
   PRIMARY KEY(repo_id, folder_id)
 );

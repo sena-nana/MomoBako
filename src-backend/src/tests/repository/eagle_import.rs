@@ -14,7 +14,7 @@ use crate::services::repository::test_support::{
 use crate::services::repository::Gather;
 use crate::services::repository::{
     import_eagle_library, CollectionSaveRequest, EagleLibraryImportRequest, FolderInfoRequest,
-    NeverCancelled, OperationAction, OperationRequest,
+    NeverCancelled, OperationAction, OperationRequest, SyncRequest,
 };
 
 fn sample_library() -> PathBuf {
@@ -453,6 +453,23 @@ fn an_eagle_item_in_several_folders_is_one_file_in_collections() {
     assert_eq!(names, expected);
     assert_eq!(info("Archive").note.as_deref(), Some("我写的"));
     assert_eq!(paths(&repo_root, "doc"), place);
+
+    // 用户清空了的也是用户改的。
+    let request = FolderInfoRequest {
+        repo_id: repo_id.clone(),
+        path: "Archive".to_string(),
+        note: Some(String::new()),
+        icon: Some(String::new()),
+        color: Some(String::new()),
+        ..FolderInfoRequest::default()
+    };
+    state.set_folder_info(request).expect("clear");
+    import();
+    let cleared = info("Archive");
+    assert_eq!(
+        (cleared.note, cleared.icon, cleared.color),
+        (None, None, None)
+    );
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 
@@ -555,7 +572,7 @@ fn facts_added_to_an_existing_asset_belong_to_the_importer() {
     fs::copy(source, repo_root.join("原来的.png")).expect("copy");
     let repo_id = create_local_repository_record_for_external_tests(&state, &repo_root);
     state
-        .sync_repository(crate::services::repository::SyncRequest {
+        .sync_repository(SyncRequest {
             repo_id: repo_id.clone(),
         })
         .expect("sync");
@@ -591,4 +608,75 @@ fn facts_added_to_an_existing_asset_belong_to_the_importer() {
         .expect("undo");
     assert_eq!(described(&repo_root, "原来的.png"), before);
     fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
+/// 库里已经有同一件，放在别处的：它在 Eagle 里的第一个文件夹也做成合集，不然那边的归类就丢了；已经在那个
+/// 文件夹里的不用。从 Eagle 导进来以后用户自己搬走的，再导一次不替他补；另一个 Eagle 库里的同一件照样补。
+#[test]
+fn an_asset_already_in_the_library_keeps_its_first_eagle_folder() {
+    let picture = walk(&sample_library().join("images"))
+        .into_iter()
+        .find(|path| path.file_name().is_some_and(|name| name == "未标题-1.png"))
+        .expect("sample");
+    // 每种情形从空的资源库开始：先放一份在 `start`（空的不放），导入，再搬到别处导一次。
+    let run = |case: &str, start: Option<&str>| {
+        let (state, root, repo_root, _thumbnail_root) =
+            create_test_state(&format!("eagle-first-{case}"));
+        if let Some(start) = start {
+            let start = repo_root.join(start);
+            fs::create_dir_all(start.parent().expect("parent")).expect("folder");
+            fs::copy(&picture, start).expect("copy");
+        }
+        let repo_id = create_local_repository_record_for_external_tests(&state, &repo_root);
+        let sync = || {
+            let request = SyncRequest {
+                repo_id: repo_id.clone(),
+            };
+            state.sync_repository(request).expect("sync");
+        };
+        sync();
+        let import = |library: &std::path::Path| {
+            let request = EagleLibraryImportRequest {
+                repo_id: repo_id.clone(),
+                parent_path: None,
+                library_path: library.to_string_lossy().to_string(),
+                mode: "copy".to_string(),
+            };
+            import_eagle_library(&gather_on(&state), request).expect("import");
+            let all = state.list_collections(&repo_id).expect("collections");
+            let filled = all.into_iter().filter(|one| one.name != "Docs");
+            let filled = filled.filter(|one| one.count > 0);
+            filled.map(|one| one.name).collect::<Vec<_>>()
+        };
+        let first = import(&sample_library());
+        let folder = repo_root.join("自己放的");
+        fs::create_dir_all(&folder).expect("folder");
+        let now = paths(&repo_root, "png");
+        let now = now.iter().find(|path| !path.contains("未标题-2"));
+        let now = repo_root.join(now.expect("picture"));
+        fs::rename(now, folder.join("搬来的.png")).expect("move");
+        sync();
+        let again = import(&sample_library());
+
+        let other = root.join("另一个.library");
+        copy_folder(&sample_library(), &other);
+        for info in walk(&other.join("images")) {
+            if info.ends_with("metadata.json") {
+                edit_json(&info, |value| {
+                    let id = value["id"].as_str().unwrap_or_default().to_string();
+                    value["id"] = serde_json::json!(format!("{id}-2"));
+                });
+            }
+        }
+        let other = import(&other);
+        fs::remove_dir_all(root).expect("test temp root should be removed");
+        (first, again, other)
+    };
+    let mood = vec!["Moodboard".to_string()];
+    let none = Vec::<String>::new();
+    let (first, ..) = run("elsewhere", Some("原来的.png"));
+    assert_eq!(first, mood);
+    let (first, ..) = run("there", Some("Design/Moodboard/原来的.png"));
+    assert_eq!(first, none);
+    assert_eq!(run("imported", None), (none.clone(), none, mood));
 }

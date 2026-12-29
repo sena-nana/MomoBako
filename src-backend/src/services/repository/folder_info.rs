@@ -165,7 +165,7 @@ pub(super) fn list_folder_info(
 
 /// 改一个文件夹的说明、图标、颜色，交回改完的样子。
 ///
-/// 去掉来源给的东西要存一个空文本盖住它；写得和来源的一样就不存，来源以后换了还跟着换。
+/// 去掉原来有的要存一个空文本：盖住来源给的，再导入一次也不补回来。写得和来源的一样就不存，来源以后换了还跟着换。
 pub(super) fn set_folder_info(
     state: &RepositoryState,
     request: FolderInfoRequest,
@@ -212,7 +212,9 @@ pub(super) fn set_folder_info(
                 .optional()
                 .map_err(db_error)?
                 .flatten();
-            if given == source.as_deref().unwrap_or_default() {
+            // 来源没给、用户也没写过的，写成空的还是没有写过。
+            let untouched = given.is_empty() && source.is_none() && !row.contains_key(key);
+            if untouched || source.as_deref() == Some(given) {
                 row.remove(key);
             } else {
                 row.insert(key.to_string(), json!(given));
@@ -250,8 +252,43 @@ pub(super) fn fill(
 /// 来源给的那几列，和内容有关的。
 pub(super) const SOURCE_COLUMNS: (&str, &str) = (
     "folder_info",
-    "folder_id, source_note, source_icon, source_color",
+    "folder_id, source_folder_id, source_note, source_icon, source_color",
 );
+
+/// 来源认得的文件夹，现在换了路径的：编号跟过去，里面用户写的都还在。要在写文件夹清单以前调用，不然新路径
+/// 会先得到一个新编号。交回有没有动过。
+pub(super) fn follow_source(
+    tx: &Transaction<'_>,
+    library: &LibraryKey,
+    folders: &BTreeMap<String, SourceFolderInfo>,
+) -> Result<bool, rusqlite::Error> {
+    let mut places = HashMap::<&str, Option<&str>>::new();
+    for (path, info) in folders {
+        if let Some(id) = info.id.as_deref() {
+            // 来源里两个文件夹用了同一个编号，认不出哪个是哪个。
+            let once = places.contains_key(id).then_some(None);
+            places.insert(id, once.unwrap_or(Some(path)));
+        }
+    }
+    let moved = tx
+        .prepare_cached(
+            "SELECT i.source_folder_id, i.folder_id, f.path, f.missing_since IS NULL
+             FROM folder_info i
+             JOIN folder_ids f ON f.repo_id = i.repo_id AND f.folder_id = i.folder_id
+             WHERE i.repo_id = ?1 AND i.source_folder_id IS NOT NULL",
+        )?
+        .query_map([library], |row| {
+            let place = places.get(row.get::<_, String>(0)?.as_str()).copied();
+            let (path, there) = (row.get::<_, String>(2)?, row.get::<_, bool>(3)?);
+            let place = place.flatten().filter(|to| !there || *to != path);
+            Ok(place.map(|to| Ok((row.get(1)?, to.to_string()))))
+        })?
+        .filter_map(Result::transpose)
+        .map(|found| found.and_then(|found| found))
+        .collect::<Result<Vec<_>, rusqlite::Error>>()?;
+    folders::move_ids(tx, library, &moved)?;
+    Ok(!moved.is_empty())
+}
 
 /// 换上来源这一次给的说明、图标、颜色，用户写的不动。
 pub(super) fn replace_source(
@@ -260,7 +297,8 @@ pub(super) fn replace_source(
     folders: &BTreeMap<String, SourceFolderInfo>,
 ) -> Result<(), rusqlite::Error> {
     tx.execute(
-        "UPDATE folder_info SET source_note = NULL, source_icon = NULL, source_color = NULL
+        "UPDATE folder_info SET source_folder_id = NULL, source_note = NULL, source_icon = NULL,
+           source_color = NULL
          WHERE repo_id = ?1",
         [library],
     )?;
@@ -272,14 +310,16 @@ pub(super) fn replace_source(
         let folder_id = folders::ensure_folder_id(tx, library, path)?.unwrap_or_default();
         tx.prepare_cached(
             "INSERT INTO folder_info
-               (repo_id, folder_id, source_note, source_icon, source_color, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+               (repo_id, folder_id, source_note, source_icon, source_color, updated_at,
+                source_folder_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(repo_id, folder_id) DO UPDATE SET
+               source_folder_id = excluded.source_folder_id,
                source_note = excluded.source_note, source_icon = excluded.source_icon,
                source_color = excluded.source_color",
         )?
         .execute(params![
-            library, folder_id, info.note, info.icon, info.color, now
+            library, folder_id, info.note, info.icon, info.color, now, info.id
         ])?;
     }
     drop_empty(tx, library).map(|_| ())
@@ -289,7 +329,8 @@ pub(super) fn replace_source(
 fn drop_empty(tx: &Transaction<'_>, library: &LibraryKey) -> Result<usize, rusqlite::Error> {
     tx.execute(
         "DELETE FROM folder_info WHERE repo_id = ?1 AND manual_order = 0
-           AND COALESCE(note, icon, color, source_note, source_icon, source_color) IS NULL",
+           AND COALESCE(note, icon, color, source_folder_id, source_note, source_icon,
+             source_color) IS NULL",
         [library],
     )
 }
