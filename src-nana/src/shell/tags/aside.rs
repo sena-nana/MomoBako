@@ -12,7 +12,7 @@ use super::super::ShellViewModel;
 use super::super::files_view::style::{self, ButtonLook, Height, Inset, key_part};
 use super::super::files_view::{PreviewLook, thumbnail_box};
 use super::super::sidebar::EAGLE_PLUGIN_ID;
-use super::change::{self, ChangeMessage, change_message};
+use super::change::{self, ChangeMessage, Left, change_message};
 use super::change_card::{PRIMARY, last_part};
 use super::page::{TagsSignals, anchored, editing, word};
 use super::{TagField, TagsMessage, merge_choices, palette, picks, tags_message};
@@ -147,9 +147,10 @@ pub(super) fn project_stuck(model: &ShellViewModel) -> Option<StuckView> {
         FailureView {
             key: format!("{index}-{}", key_part(&failure.asset_id)),
             look: look(model, asset.and_then(|asset| asset.thumbnail_path.clone())),
-            name: match failure.path.is_empty() {
-                true => "条件、标签组和动作".into(),
-                false => title(last_part(&failure.path)),
+            name: match (failure.path.as_str(), failure.asset_id.as_str()) {
+                ("", _) => change::records(change).into(),
+                (folder, "") => format!("盯着「{}」", last_part(folder)),
+                (path, _) => title(last_part(path)),
             },
             error: failure.error.clone(),
         }
@@ -171,30 +172,49 @@ fn title(name: &str) -> String {
     stem.to_string()
 }
 
-/// 标题和下面一句：差几项、其余的怎样了。
+/// 标题和下面一句：哪一样没写成，别的怎样了。只有写回 Eagle 的才说写回。
 fn words(model: &ShellViewModel, change: &UnfinishedTagChange, eagle: bool) -> (String, String) {
-    let left = change::left_count(model, change);
     let names = change.from.join("、");
-    let title = match (left, eagle) {
-        (0, _) => "还没做完".to_string(),
-        (_, true) if !change.failures.is_empty() => format!("{left} 项没写回 Eagle"),
-        _ => format!("{left} 项没改好"),
+    let records = change::records(change);
+    let (missed, did) = match eagle {
+        true => ("没写回 Eagle", "写回去"),
+        false => ("没改好", "改好"),
     };
-    let rest = match change::wrote_count(model, &change.change_id) {
-        Some(0) => String::new(),
-        Some(wrote) => format!("其余 {wrote} 项已经写回去了。"),
-        None => "其余的已经写回去了。".into(),
-    };
-    let still = match (left, eagle) {
-        (0, _) => "条件、标签组和动作还没改，".into(),
-        (_, true) => format!("这 {left} 项在 Eagle 里还叫「{names}」，"),
-        _ => format!("这 {left} 项还叫「{names}」，"),
+    let (title, says) = match change::left(model, change) {
+        Left::Assets(left) => {
+            let rest = match change::wrote_count(model, &change.change_id) {
+                Some(0) => String::new(),
+                Some(wrote) => format!("其余 {wrote} 项已经{did}了。"),
+                None => format!("其余的已经{did}了。"),
+            };
+            let place = if eagle { "在 Eagle 里" } else { "" };
+            // 取消和断电的没试过，说不上没写回。
+            let missed = if change.failures.is_empty() {
+                "没改好"
+            } else {
+                missed
+            };
+            let title = format!("{left} 项{missed}");
+            (title, format!("{rest}这 {left} 项{place}还叫「{names}」"))
+        }
+        Left::Records => (
+            format!("{records}{missed}"),
+            format!("素材都已经改好了，{records}里还写着「{names}」"),
+        ),
+        Left::Rules(left) => (
+            format!("{left} 条监视规则没改好"),
+            format!("素材、{records}都已经改好了，规则里还写着「{names}」"),
+        ),
+        Left::Rest => (
+            "还没做完".to_string(),
+            format!("素材都已经改好了，{records}还没改"),
+        ),
     };
     let what = match change.into {
         Some(_) => "合并",
         None => "删除",
     };
-    (title, format!("{rest}{still}写好以前这次{what}不算完"))
+    (title, format!("{says}，写好以前这次{what}不算完"))
 }
 
 /// 这一列里的句子：13px。

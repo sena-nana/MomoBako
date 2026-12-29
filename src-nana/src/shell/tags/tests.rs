@@ -761,6 +761,41 @@ fn every_state_syncs_like_a_fresh_mount() {
     }
 }
 
+/// 停下了说清楚是哪一样没写成：不是素材的不说成素材，不是 Eagle 的不说 Eagle。
+#[test]
+fn a_stopped_change_says_what_was_not_written() {
+    let failure = |asset_id: &str, path: &str| TagChangeFailure {
+        asset_id: asset_id.into(),
+        path: path.into(),
+        error: "写不进去".into(),
+    };
+    let shown = |scene: &str, failures: Vec<TagChangeFailure>| {
+        let mut model = acceptance_scene(scene);
+        unfinished(&mut model, failures);
+        ShellHarness::mount_at(model, 1440.0, 900.0)
+    };
+    let records = || vec![failure("", "")];
+    let eagle = shown("tags-stuck", records());
+    assert!(says(&eagle, "条件和标签组没写回 Eagle"));
+    assert!(says(&eagle, "素材都已经改好了"));
+    assert!(says(&eagle, "还差条件和标签组"));
+    assert!(!says(&eagle, "1 项"), "没有哪一项素材没写成");
+
+    let plain = shown("tags-plain", records());
+    assert!(says(&plain, "条件和标签组没改好"));
+    assert!(!says(&plain, "Eagle") && !says(&plain, "写回去了"));
+
+    let rule = shown("tags-stuck", vec![failure("", "/家/下载")]);
+    assert!(says(&rule, "1 条监视规则没改好"));
+    assert!(says(&rule, "还差 1 条监视规则"));
+    assert!(!says(&rule, "没写回 Eagle"), "规则在这台电脑上");
+
+    let asset = shown("tags-plain", vec![failure("a", "a.png")]);
+    assert!(says(&asset, "1 项没改好"));
+    assert!(says(&asset, "其余的已经改好了"));
+    assert!(!says(&asset, "Eagle") && !says(&asset, "写回去了"));
+}
+
 #[test]
 fn a_stopped_change_offers_both_ways_out() {
     let mut harness = ShellHarness::mount_at(acceptance_scene("tags-stuck"), 1440.0, 900.0);

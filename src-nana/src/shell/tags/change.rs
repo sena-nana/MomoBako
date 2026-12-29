@@ -204,13 +204,43 @@ pub(crate) fn stuck(model: &ShellViewModel) -> Option<&UnfinishedTagChange> {
     })
 }
 
-/// 还差几项：说得出原因的，没有时看旧名字还有几项在用。
-pub(crate) fn left_count(model: &ShellViewModel, change: &UnfinishedTagChange) -> usize {
-    if !change.failures.is_empty() {
-        return change.failures.len();
+/// 停下的那一次还差什么。素材全改好了才轮到条件和标签组，它们写好了才轮到监视规则。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Left {
+    /// 几项素材。
+    Assets(usize),
+    /// 素材都好了，条件、标签组和动作没写进去。它们一起写，要么都成要么都不成。
+    Records,
+    /// 几条监视规则。
+    Rules(usize),
+    /// 素材都好了，后面的还没轮到。
+    Rest,
+}
+
+/// 条件和标签组那几样怎么说。删标签时条件留着原名，不算在里面。
+pub(crate) fn records(change: &UnfinishedTagChange) -> &'static str {
+    match change.into {
+        Some(_) => "条件和标签组",
+        None => "标签组和动作",
     }
+}
+
+/// 说得出原因的照原因，没有时看旧名字还有几项在用。没写成的里面，素材有编号，监视规则只有盯着的位置，
+/// 条件和标签组两样都没有。
+pub(crate) fn left(model: &ShellViewModel, change: &UnfinishedTagChange) -> Left {
+    let failures = &change.failures;
+    let assets = failures.iter().filter(|item| !item.asset_id.is_empty());
+    let rules = failures.iter().filter(|item| !item.path.is_empty());
     let used = change.from.iter().filter_map(|name| model.tags.tag(name));
-    used.map(|tag| tag.count).sum()
+    match (assets.count(), rules.count()) {
+        (0, 0) if !failures.is_empty() => Left::Records,
+        (0, 0) => match used.map(|tag| tag.count).sum() {
+            0 => Left::Rest,
+            used => Left::Assets(used),
+        },
+        (0, rules) => Left::Rules(rules),
+        (assets, _) => Left::Assets(assets),
+    }
 }
 
 /// 上一回改成了几项。

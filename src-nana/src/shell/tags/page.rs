@@ -21,7 +21,7 @@ use super::super::files_view::toolbar::{self, ItemChecked};
 use super::super::route_home::home_page;
 use super::super::sidebar_view::parts::PopoverOpen;
 use super::aside::{self, AsideView, StuckView};
-use super::change::{self, ChangeMessage, change_message};
+use super::change::{self, ChangeMessage, Left, change_message};
 use super::change_card::{self, CardView};
 use super::chips::{self, GroupView};
 use super::old_name_view::OldNameView;
@@ -97,9 +97,11 @@ fn says(model: &ShellViewModel) -> SaysView {
         .find(|change| change::standing(model, change) == change::Standing::Stopped);
     let stopped = stopped.map(|change| {
         let from = change.from.join("、");
-        let left = match change::left_count(model, change) {
-            0 => "还没做完".to_string(),
-            left => format!("还差 {left} 项"),
+        let left = match change::left(model, change) {
+            Left::Assets(count) => format!("还差 {count} 项"),
+            Left::Records => format!("还差{}", change::records(change)),
+            Left::Rules(count) => format!("还差 {count} 条监视规则"),
+            Left::Rest => "还没做完".to_string(),
         };
         match &change.into {
             Some(into) => format!("「{from}」正并进「{into}」，{left}"),

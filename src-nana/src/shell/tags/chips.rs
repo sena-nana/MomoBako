@@ -16,7 +16,7 @@ use super::super::field_bind::StyleField;
 use super::super::files_view::style::{self, key_part};
 use super::super::finder_view::plain_dot;
 use super::super::inspect_search_view::swatch_color;
-use super::change::{self, Standing};
+use super::change::{self, Left, Standing};
 use super::drag::{self, DragSample, Spot};
 use super::page::{self, TagsSignals, anchored, editing};
 use super::picks;
@@ -86,8 +86,8 @@ pub(super) fn project(model: &ShellViewModel) -> Vec<GroupView> {
         let chosen = card.is_none()
             && (state.selected() == Some(name) || (state.selected().is_none() && into_of(name)));
         ChipView {
-            count: match stuck {
-                Some((change, Standing::Stopped)) => change::left_count(model, change),
+            count: match stuck.map(|(change, standing)| (change::left(model, change), standing)) {
+                Some((Left::Assets(left), Standing::Stopped)) => left,
                 _ => count,
             },
             name: name.to_string(),
