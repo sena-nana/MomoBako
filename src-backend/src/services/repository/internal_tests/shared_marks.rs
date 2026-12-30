@@ -185,6 +185,12 @@ fn merging_a_copy_in_a_collection_with_an_old_tag_is_undone_whole() {
 
 /// 并一批：留下「备」里的两份，去掉合集里原来的 a 和 b。
 fn merge_batch(bench: &Bench, turn: &dyn WriteHold) -> DuplicateMergeResponse {
+    let merged = try_batch(bench, turn).expect("成批合并");
+    assert_eq!((merged.merged, &merged.failures[..]), (2, &[][..]));
+    merged
+}
+
+fn try_batch(bench: &Bench, turn: &dyn WriteHold) -> Result<DuplicateMergeResponse, String> {
     let connection = open(&bench.state, &bench.repo_id);
     let library = library_of(&bench.state, &bench.repo_id);
     let id = |path: &str| {
@@ -201,10 +207,7 @@ fn merge_batch(bench: &Bench, turn: &dyn WriteHold) -> DuplicateMergeResponse {
         groups: vec![group("a.png"), group("b.png")],
         even_if_needed: false,
     };
-    let merged = (bench.state).merge_duplicates(request, turn, &NeverCancelled, &|_| {});
-    let merged = merged.expect("成批合并");
-    assert_eq!((merged.merged, &merged.failures[..]), (2, &[][..]));
-    merged
+    (bench.state).merge_duplicates(request, turn, &NeverCancelled, &|_| {})
 }
 
 /// 合集里的先后、每件的次序和磁盘上的文件。
@@ -296,4 +299,75 @@ fn an_order_and_a_batch_merge_step_back_and_forth() {
         step(OperationAction::Redo, &ordered, count - 1);
         step(OperationAction::Redo, &merged, count);
     }
+}
+
+/// 有个文件没看全：成批合并整批被拒。次序正写到一半、写好了、撤着的时候都一样，次序、名单、素材和操作记录都没动，
+/// 撤着的还能重做。
+#[test]
+fn a_batch_refused_for_an_unseen_file_touches_nothing() {
+    let bench = order_steps::sliced("marks-unseen");
+    let (id, place) = order_steps::full(&bench);
+    bench.copy(&["图/a.png", "图/b.png"], "别处");
+    let page = bench.folder.join("图/页.html");
+    fs::write(&page, "<img src='a.png'>").expect("写");
+    let sync = SyncRequest {
+        repo_id: bench.repo_id.clone(),
+    };
+    bench.state.sync_repository(sync).expect("sync");
+    let huge = fs::File::options().write(true).open(&page).expect("打开");
+    huge.set_len(4 << 30).expect("撑大");
+
+    // 撑大的文件不能整个读进来，只看库里的几张表和要并的几份还在不在。
+    let rows = || {
+        let connection = open(&bench.state, &bench.repo_id);
+        let mut rows = Vec::new();
+        for sql in [
+            "SELECT asset_id || ' ' || container_id || ' ' || COALESCE(rank, '-') FROM placements ORDER BY 1",
+            "SELECT asset_id || ' ' || path || ' ' || status FROM assets ORDER BY 1",
+            "SELECT operation_id || ' ' || sequence || ' ' || state || ' ' || COALESCE(undone_sequence, '-')
+             FROM operations ORDER BY sequence",
+            "SELECT operation_id || ' ' || position || ' ' || state FROM operation_items ORDER BY 1",
+        ] {
+            let mut statement = connection.prepare(sql).expect("sql");
+            let found = statement.query_map([], |row| row.get(0)).expect("rows");
+            rows.extend(found.map(|row| row.expect("row")));
+        }
+        for name in ["图/a.png", "图/b.png", "别处/a.png", "别处/b.png"] {
+            assert!(bench.folder.join(name).is_file(), "{name}");
+        }
+        rows as Vec<String>
+    };
+    let refused = |when: &str| {
+        let before = rows();
+        let nobody = order_steps::nobody();
+        let error = loop {
+            let error = try_batch(&bench, &nobody).expect_err("整批不做");
+            // 引用在后台读，读完才知道没看全。
+            if !error.contains("还没看完") {
+                break error;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(
+            error.contains("「页.html」打不开或者太大"),
+            "{when}：{error}"
+        );
+        assert_eq!(rows(), before, "{when}");
+    };
+
+    let between = order_steps::visitor(|visit| {
+        if visit == 0 {
+            refused("次序写到一半");
+        }
+    });
+    order_steps::drag(&bench, &place, ("图/a.png", "别处/d.png"), &between).expect("拖");
+    assert!(between.0.get() > 0);
+    let order = || order_steps::in_collection(&bench, &id);
+    assert_eq!(order(), order_steps::DRAGGED);
+    refused("次序写好了");
+    order_steps::go(&bench, OperationAction::Undo, &order_steps::nobody());
+    assert_eq!(order(), order_steps::INSIDE);
+    refused("撤着");
+    order_steps::go(&bench, OperationAction::Redo, &order_steps::nobody());
+    assert_eq!(order(), order_steps::DRAGGED);
 }
