@@ -1,4 +1,5 @@
 //! 从文字里挑出写着的引用。只挑，不管指着的在不在：多挑出来的对不上任何文件的名字，不碍事。
+//! 只是一定不是文件的（`class`、`id`，没有扩展名的词）不要，不然每个网页都有几千个。笔记之间互相指着时不写扩展名，照收。
 //!
 //! 每种写法都只从头到尾走一遍；一条引用最长 [`LONGEST`]，没配对的记号堆在一起也不会越读越慢。
 
@@ -26,6 +27,13 @@ pub(in super::super) enum Written {
 }
 
 impl Written {
+    /// 照原样写着的。
+    pub(super) fn text(&self) -> &str {
+        match self {
+            Self::Url(text) | Self::File(text) | Self::Note(text) => text,
+        }
+    }
+
     /// 可能是哪几种写法。网址先解开；有的工具照原样写，文件名里本来就有这些字。笔记之间互相指着时不写 `.md`。
     pub(in super::super) fn spellings(&self) -> Vec<String> {
         let mut found = match self {
@@ -64,7 +72,8 @@ impl Picked {
                 let names = written.spellings();
                 let mut names: Vec<_> = names.iter().map(|text| path_key(last(text))).collect();
                 names.dedup();
-                names.retain(|name| !name.is_empty());
+                let bare = matches!(written, Written::Url(_));
+                names.retain(|name| !name.is_empty() && !(bare && !has_extension(name)));
                 Alternative { written, names }
             })
             .filter(|alternative| !alternative.names.is_empty())
@@ -97,6 +106,12 @@ impl Picked {
         self.0.dedup();
         self.0
     }
+}
+
+/// 点后面还有字。
+fn has_extension(name: &str) -> bool {
+    let extension = name.rsplit_once('.');
+    extension.is_some_and(|(_, extension)| !extension.trim().is_empty())
 }
 
 fn is_outside(text: &str) -> bool {
@@ -176,6 +191,9 @@ fn attributes<'a>(text: &'a str, picked: &mut Picked) -> &'a str {
             return "";
         };
         let (mark, next) = (rest.as_bytes()[at], &rest[at + 1..]);
+        let name = rest[..at].trim_end();
+        let name = name.rsplit([' ', '\t', '\r', '\n', '"', '\'']).next();
+        let name = name.unwrap_or_default();
         if mark == b'>' {
             return next;
         }
@@ -185,7 +203,7 @@ fn attributes<'a>(text: &'a str, picked: &mut Picked) -> &'a str {
         let quoted = quote.and_then(|quote| value[1..].split_once(quote));
         rest = match quoted {
             Some((value, after)) => {
-                attribute(value, picked);
+                attribute(name, value, picked);
                 after
             }
             None => {
@@ -193,18 +211,24 @@ fn attributes<'a>(text: &'a str, picked: &mut Picked) -> &'a str {
                 let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
                 let end = value.find(|letter: char| letter == '>' || letter.is_whitespace());
                 let end = end.unwrap_or(value.len());
-                attribute(&value[..end], picked);
+                attribute(name, &value[..end], picked);
                 &value[end..]
             }
         };
     }
 }
 
-fn attribute(value: &str, picked: &mut Picked) {
+fn attribute(name: &str, value: &str, picked: &mut Picked) {
     let value = entities(value);
     // 样式和脚本写在属性里的（`style=`、`onclick=`、一段 JSON）。
     if value.contains('(') {
         styles(&value, picked);
+    }
+    if ["class", "id"]
+        .iter()
+        .any(|plain| name.eq_ignore_ascii_case(plain))
+    {
+        return;
     }
     if value.contains(['"', '\'', '`']) {
         strings(&value, picked);

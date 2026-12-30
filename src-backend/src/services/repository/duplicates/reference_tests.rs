@@ -194,7 +194,8 @@ fn reading_is_bounded_and_can_be_stopped() {
             reading: references::Reading::Page,
         })
         .collect();
-    let read = |wait| references::read_all(&repo, &connection, &readers, wait).expect("读");
+    let names = (0..40).map(|at| format!("{at}.png")).collect();
+    let read = |wait| references::read_all(&repo, &connection, &readers, &names, wait).expect("读");
     let paused = background::pause(&shelf.repo_root).expect("独占");
     let began = Instant::now();
     let stopped = read(Duration::from_secs(60));
@@ -206,4 +207,67 @@ fn reading_is_bounded_and_can_be_stopped() {
     let whole = read(Duration::from_secs(60));
     assert!(whole.complete && whole.found.iter().all(Option::is_some));
     assert!(read(Duration::ZERO).complete, "读过的不用等");
+}
+
+/// 一个有几千个属性的大网页只留文件名的散列；要找的换了只重读写到它的；换了资源库就清空，正在读的也停。
+#[test]
+fn large_pages_take_little_memory() {
+    const PAGES: usize = 60;
+    let page = |at: usize| {
+        let mut text = String::from("<html><body>");
+        for line in 0..2_000 {
+            text.push_str(&format!(
+                "<div class=\"box box--{line} wide\" id=\"part-{at}-{line}\" data-key=\"{line}\" title=\"第 {line} 段\">\
+                 <a href=\"https://example.com/{at}/{line}.html\" rel=\"next\">x</a>\
+                 <img src=\"img/{}.png\" width=\"{line}\"></div>",
+                line % 80
+            ));
+        }
+        text
+    };
+    let pages: Vec<_> = (0..PAGES)
+        .map(|at| (format!("站/{at}.html"), page(at)))
+        .collect();
+    let mut files: Vec<_> = pages
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    files.extend([("站/img/1.png", "一"), ("别处/1.png", "一")]);
+    let shelf = Shelf::new("references-memory", &files);
+    let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+    let mut same = same;
+    while same.reading {
+        same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+    }
+    assert_eq!(users(&shelf).len(), 1);
+    let each = references::kept_bytes(&shelf.repo_id) / PAGES;
+    println!("{} 字节的网页每个记着 {each} 字节", pages[0].1.len());
+    assert!(each < 2_000, "每个网页占 {each} 字节");
+
+    let repo = shelf.state.load_repository_record(&shelf.repo_id);
+    let (repo, connection) = (repo.expect("资源库"), shelf.open());
+    let readers = [references::Reader {
+        asset_id: shelf.id("站/0.html"),
+        path: "站/0.html".into(),
+        reading: references::Reading::Page,
+    }];
+    let read = |name: &str| {
+        let names = [name.to_string()].into();
+        let read = references::read_all(
+            &repo,
+            &connection,
+            &readers,
+            &names,
+            Duration::from_secs(60),
+        );
+        let read = read.expect("读").found.remove(0);
+        read.map(|read| read.references.len())
+    };
+    // 记着名字就不再碰磁盘，对得上的才重读。
+    fs::write(shelf.repo_root.join("站/0.html"), "<img src='换过.png'>").expect("改写");
+    assert_eq!(read("没写到.png"), Some(1), "先前要找的还留着");
+    assert_eq!(read("2.png"), Some(0), "对得上名字，重读了");
+
+    references::forget(&shelf.repo_id);
+    assert_eq!(references::kept_bytes(&shelf.repo_id), 0);
 }

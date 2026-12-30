@@ -91,7 +91,7 @@ pub(super) fn merge_same(model: &mut ShellViewModel, only: Option<&str>) {
         eprintln!("Nana 要并的那一组已经不在列表里：{only:?}");
         return;
     }
-    if hand_over(model, DuplicateMergeRequest { repo_id, groups }, paths) {
+    if hand_over(model, request_of(repo_id, groups), paths) {
         let failures = &mut model.duplicates.failures;
         if failures.keys().any(|key| keys.contains(key)) {
             Arc::make_mut(failures).retain(|key, _| !keys.contains(key));
@@ -123,7 +123,16 @@ pub(super) fn keep_picture(model: &mut ShellViewModel, drawn: &Drawn, asset_id: 
         drop: others().map(|picture| picture.asset_id.clone()).collect(),
         seen: Some(drawn.seen()),
     }];
-    hand_over(model, DuplicateMergeRequest { repo_id, groups }, paths);
+    hand_over(model, request_of(repo_id, groups), paths);
+}
+
+/// 要并的几组。成批的后端会再看一遍有没有别的文件用着它们。
+fn request_of(repo_id: String, groups: Vec<DuplicateMergeGroup>) -> DuplicateMergeRequest {
+    DuplicateMergeRequest {
+        repo_id,
+        groups,
+        even_if_needed: false,
+    }
 }
 
 /// 锁住要动的素材和文件，交出去。`paths` 是要进回收站的。返回有没有交出去。

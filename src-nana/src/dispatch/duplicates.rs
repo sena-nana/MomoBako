@@ -77,6 +77,12 @@ fn dispatch(app: &MomoBakoApplication, context: &impl TaskHost, effect: Duplicat
                 },
             );
         }
+        DuplicateEffect::Forget { repo_id } => {
+            let forgotten = services.map(|services| services.duplicates.forget_reading(&repo_id));
+            if let Some(Err(error)) = forgotten {
+                eprintln!("Nana 没能停掉上一个资源库的读引用：{error}");
+            }
+        }
         DuplicateEffect::Keep(request) => keep(app, context, request),
         DuplicateEffect::Combine(request) => combine(app, context, request),
         DuplicateEffect::Large {

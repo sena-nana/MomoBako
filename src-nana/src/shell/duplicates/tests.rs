@@ -522,6 +522,52 @@ fn nothing_is_merged_together_while_references_are_read() {
     assert!(merge(&mut model).is_some());
 }
 
+/// 引用还没读完时单独并一组、留一张也拦不住，照实在那一组里说还没看完；看完就不说了。
+#[test]
+fn an_unfinished_reading_is_told_in_the_group() {
+    let told = |harness: &ShellHarness| {
+        let nodes = harness.nodes().into_iter().map(|node| format!("{node:?}"));
+        nodes
+            .filter(|node| node.contains("还没看完有没有别的文件用着"))
+            .count()
+    };
+    for reading in [true, false] {
+        let mut files = board(0);
+        files.reading = reading;
+        let groups = files.groups.len();
+        let harness = ShellHarness::mount_at(same_page(files), 1440.0, 2400.0);
+        // 标题句子里两样只说一样。
+        let title = |words: &str| {
+            let nodes = harness.nodes().into_iter().map(|node| format!("{node:?}"));
+            nodes.filter(|node| node.contains(words)).count() > 0
+        };
+        assert_eq!(visible(&harness, "duplicate-merge-all"), !reading);
+        assert_eq!(title("，能撤。"), !reading);
+        assert_eq!(title("看完就能全部并好"), reading);
+        let shown = told(&harness);
+        assert_eq!(shown > 0, reading);
+        assert!(shown <= groups);
+        let mut near = near_board();
+        near.reading = reading;
+        let harness = ShellHarness::mount_at(near_page(near), 1440.0, 900.0);
+        assert_eq!(told(&harness), usize::from(reading));
+    }
+}
+
+/// 换资源库时停掉上一个库的读引用，清掉记着的。
+#[test]
+fn another_library_stops_reading_the_last_one() {
+    let mut model = same_page(board(0));
+    model.duplicates.take_effects();
+    let repo_id = model.workspace.active_repo_id.clone().expect("资源库");
+    model.duplicates.load(&repo_id);
+    model.duplicates.clear();
+    let effects = format!("{:?}", model.duplicates.take_effects());
+    assert!(effects.contains("Forget"), "{effects}");
+    model.duplicates.clear();
+    assert!(model.duplicates.take_effects().is_empty(), "只说一次");
+}
+
 /// 「都留着」记好以后能当场撤，撤的是那一条；换页或做别的就收起来。
 #[test]
 fn keeping_all_can_be_taken_back() {

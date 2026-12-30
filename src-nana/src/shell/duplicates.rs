@@ -117,6 +117,10 @@ pub(crate) enum DuplicateEffect {
         path: String,
         content_key: String,
     },
+    /// 换了资源库，后台不用再给上一个读引用。
+    Forget {
+        repo_id: String,
+    },
 }
 
 pub(crate) fn duplicate_message(message: DuplicateMessage) -> ShellMessage {

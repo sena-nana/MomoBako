@@ -21,6 +21,14 @@ impl RepositoryDuplicates {
         self.runtime.read(|state| state.list_same(&repo_id))
     }
 
+    /// 换到别的资源库了：停掉后台给这个库读的引用，清掉记着的。再列时重新读。
+    pub fn forget_reading(&self, repo_id: &str) -> Result<(), String> {
+        self.runtime.read(|state| {
+            state.forget_references(repo_id);
+            Ok(())
+        })
+    }
+
     /// 看着像的有哪几组。没看过的图在后台接着看，再问一次就多几张。
     pub fn list_similar(&self, request: SimilarRequest) -> Result<SimilarPictures, String> {
         self.runtime.read(|state| state.list_similar(request))

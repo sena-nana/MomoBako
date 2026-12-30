@@ -154,6 +154,7 @@ fn merging_a_copy_in_a_collection_with_an_old_tag_is_undone_whole() {
             drop: vec![copy],
             seen: None,
         }],
+        even_if_needed: false,
     };
     let merged = bench
         .state
