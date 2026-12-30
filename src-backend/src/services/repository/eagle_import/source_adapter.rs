@@ -273,6 +273,19 @@ fn build_repository_state(plan: &ConversionPlan) -> SourceRepositoryStateSnapsho
                 )
             })
             .collect(),
+        folder_info_by_path: flatten_folder_nodes(&plan.folder_nodes)
+            .into_iter()
+            .map(|folder| {
+                let info = SourceFolderInfo {
+                    id: Some(folder.id).filter(|id| !id.is_empty()),
+                    note: folder.note,
+                    icon: folder.icon,
+                    color: folder.color,
+                };
+                (folder.path, info)
+            })
+            .filter(|(_, info)| *info != SourceFolderInfo::default())
+            .collect(),
         quick_access: build_shortcuts(&plan.quick_access),
         tag_groups: build_tag_groups(&plan.tag_groups),
         smart_folders: build_smart_folders(&plan.smart_folders, &now),
@@ -294,7 +307,7 @@ fn build_shortcuts(plans: &[RepositoryShortcutPlan]) -> Vec<RepositoryShortcut> 
         .collect()
 }
 
-fn build_tag_groups(plans: &[TagGroupPlan]) -> Vec<RepositoryTagGroup> {
+pub(super) fn build_tag_groups(plans: &[TagGroupPlan]) -> Vec<RepositoryTagGroup> {
     plans
         .iter()
         .map(|entry| RepositoryTagGroup {
@@ -312,7 +325,10 @@ fn build_smart_folders(plans: &[SmartFolderPlan], now: &str) -> Vec<SmartFolder>
         .collect()
 }
 
-fn build_repository_actions(plans: &[RepositoryActionPlan], now: &str) -> Vec<RepositoryAction> {
+pub(super) fn build_repository_actions(
+    plans: &[RepositoryActionPlan],
+    now: &str,
+) -> Vec<RepositoryAction> {
     plans
         .iter()
         .map(|entry| RepositoryAction {

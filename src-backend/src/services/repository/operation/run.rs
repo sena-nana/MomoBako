@@ -29,9 +29,19 @@ pub(super) struct Runner<'a, 'b> {
     /// 有没有借用临时名字的步骤，绝大多数没有。
     borrows_names: bool,
     /// 没做成的一步算什么：第一次做是没做成，重做时是仍然撤着。
-    failed: ItemState,
+    pub(super) failed: ItemState,
     pub cancellation: &'a dyn CancellationCheck,
     pub emit: Emit<'a>,
+    /// 每两步之间看一眼要不要让出写锁，不让的没有。
+    pub rests: Option<Rests<'a>>,
+}
+
+/// 做得久了怎么让出写锁。
+#[derive(Clone, Copy)]
+pub(super) struct Rests<'a> {
+    pub state: &'a RepositoryState,
+    pub lock: &'a OperationLock,
+    pub pace: &'a Pace<'a>,
 }
 
 /// 有东西要去的位置正好是另一个的起点（互换、接龙）。
@@ -73,32 +83,40 @@ impl<'a, 'b> Runner<'a, 'b> {
             },
             cancellation,
             emit,
+            rests: None,
         })
     }
 
-    /// 往前做完。单步失败记在那一步上，其余照做。
+    /// 往前做完。单步失败记在那一步上，其余照做；同一组的一起做、一起退，见 `group`。
     pub(super) fn forward(&mut self) -> Result<(), String> {
         let total = self.items.len();
-        for index in 0..total {
+        let mut index = 0;
+        while index < total {
             self.checkpoint(index, total)?;
-            let item = self.items[index].clone();
-            let waiting = matches!(item.state, ItemState::Pending | ItemState::Moving);
-            let outcome = match item.what {
-                What::EmptyFolder if waiting => match item.after {
-                    Some(_) => self.create_folder(index),
-                    None => self.remove_folder(index),
-                },
-                What::Metadata if waiting => self.restore_metadata(index, Direction::Forward),
-                What::File | What::Folder if waiting && item.before.is_none() => {
-                    self.settle_added(index)
-                }
-                What::File | What::Folder if waiting => self.relocate(index, Direction::Forward),
-                What::File if item.state == ItemState::Done => self.repeat_lost_move(&item),
-                _ => Ok(()),
-            };
-            if let Err(error) = outcome {
-                self.fail(index, self.failed, error)?;
+            if self.items[index].group.is_some() {
+                let end = self.group_end(index);
+                self.forward_group(index..end)?;
+                index = end;
+                continue;
             }
+            if self.order_in_steps(index, Direction::Forward)? {
+                index += 1;
+                continue;
+            }
+            let together = self.rows_together(index, Direction::Forward);
+            if together > 1 {
+                let rows = (index..index + together).collect::<Vec<_>>();
+                for (index, result) in
+                    self.restore_rows(&rows, Direction::Forward, &HashSet::new())?
+                {
+                    if let Err(error) = result {
+                        self.fail(index, self.not_done(index), error)?;
+                    }
+                }
+            } else if let Err(error) = self.step_forward(index) {
+                self.fail(index, self.not_done(index), error)?;
+            }
+            index += together;
         }
         self.rescue_parked(match self.failed {
             ItemState::Undone => ItemState::Undone,
@@ -110,49 +128,55 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
-    /// 从最后一步往回退。原位置被占的、之后又变过的留着并说明原因，其余照退。
+    /// 往前做一步，做成了没有由调用方记。
+    pub(super) fn step_forward(&mut self, index: usize) -> Result<(), String> {
+        let item = self.items[index].clone();
+        let waiting = matches!(item.state, ItemState::Pending | ItemState::Moving);
+        match item.what {
+            What::EmptyFolder if waiting => match item.after {
+                Some(_) => self.create_folder(index),
+                None => self.remove_folder(index),
+            },
+            What::Record if waiting => self.restore_row(index, Direction::Forward),
+            What::Metadata if waiting => self.restore_values(index, Direction::Forward),
+            What::File | What::Folder if waiting && item.before.is_none() => {
+                self.settle_added(index)
+            }
+            What::File | What::Folder if waiting => self.relocate(index, Direction::Forward),
+            What::File if item.state == ItemState::Done => self.repeat_lost_move(&item),
+            _ => Ok(()),
+        }
+    }
+
+    /// 从最后一步往回退。原位置被占的、之后又变过的留着并说明原因，其余照退；同一组的看文件回来了没有。
     pub(super) fn back(&mut self) -> Result<(), String> {
         let total = self.items.len();
-        for (done, index) in (0..total).rev().enumerate() {
-            self.checkpoint(done, total)?;
-            let item = self.items[index].clone();
-            if item.what == What::EmptyFolder && item.after.is_some() {
-                // 新建的文件夹等里面的都搬走了再收。
+        let mut end = total;
+        while end > 0 {
+            self.checkpoint(total - end, total)?;
+            if self.items[end - 1].group.is_some() {
+                let start = self.group_start(end);
+                let scope: Vec<_> = (start..end).collect();
+                self.back_group(start..end, &scope)?;
+                end = start;
                 continue;
             }
-            // 没做过的不用退；移了没记的先补记，再和别的一样退。
-            if matches!(item.state, ItemState::Pending | ItemState::Moving) {
-                let arrived = match (&item.before, &item.after) {
-                    (Some(from), Some(to)) if item.is_entry() => {
-                        self.site.whereabouts(self.connection, &item, from, to)?
-                            == Whereabouts::Arrived
+            if self.order_in_steps(end - 1, Direction::Back)? {
+                end -= 1;
+                continue;
+            }
+            let together = self.rows_together(end - 1, Direction::Back);
+            if together > 1 {
+                let rows = (end - together..end).rev().collect::<Vec<_>>();
+                for (index, result) in self.restore_rows(&rows, Direction::Back, &HashSet::new())? {
+                    if let Err(error) = result {
+                        self.fail(index, ItemState::Done, error)?;
                     }
-                    (None, Some(to)) if item.is_entry() => self.site.holds(to),
-                    _ => false,
-                };
-                if !arrived {
-                    self.mark(index, ItemState::Skipped, None)?;
-                    continue;
                 }
-                match item.before {
-                    Some(_) => self.record(index, Direction::Forward)?,
-                    None => self.settle_added(index)?,
-                }
+            } else {
+                self.step_back(end - 1)?;
             }
-            if !matches!(
-                self.items[index].state,
-                ItemState::Done | ItemState::Undoing
-            ) {
-                continue;
-            }
-            let outcome = match item.what {
-                What::Metadata => self.restore_metadata(index, Direction::Back),
-                What::EmptyFolder => self.recreate_folder(index),
-                _ => self.relocate(index, Direction::Back),
-            };
-            if let Err(error) = outcome {
-                self.fail(index, ItemState::Done, error)?;
-            }
+            end -= together;
         }
         self.rescue_parked(ItemState::Undone)?;
         self.remove_empty_folders()?;
@@ -169,7 +193,54 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
-    /// 报进度，也在这里停下。有文件还借着临时名字时先不停，免得把临时名字留给用户看。
+    /// 退回一步。退不了的记在那一步上，还算做着的。
+    pub(super) fn step_back(&mut self, index: usize) -> Result<(), String> {
+        let item = self.items[index].clone();
+        if item.what == What::EmptyFolder && item.after.is_some() {
+            // 新建的文件夹等里面的都搬走了再收。
+            return Ok(());
+        }
+        // 没做过的不用退；移了没记的先补记，再和别的一样退。
+        if matches!(item.state, ItemState::Pending | ItemState::Moving) {
+            let arrived = match (&item.before, &item.after) {
+                (Some(from), Some(to)) if item.is_entry() => {
+                    self.site.whereabouts(self.connection, &item, from, to)? == Whereabouts::Arrived
+                }
+                (None, Some(to)) if item.is_entry() => self.site.holds(to),
+                _ => false,
+            };
+            // 来源写没写成说不准的，照写成了退：已经是原来样子的不会再动。
+            let unsure = item.state == ItemState::Moving
+                && matches!(item.what, What::Metadata | What::Record);
+            if unsure {
+                self.items[index].state = ItemState::Undoing;
+            } else if !arrived {
+                return self.mark(index, ItemState::Skipped, None);
+            } else if item.before.is_some() {
+                self.record(index, Direction::Forward)?;
+            } else {
+                self.settle_added(index)?;
+            }
+        }
+        if !matches!(
+            self.items[index].state,
+            ItemState::Done | ItemState::Undoing
+        ) {
+            return Ok(());
+        }
+        let outcome = match item.what {
+            What::Record => self.restore_row(index, Direction::Back),
+            What::Metadata => self.restore_values(index, Direction::Back),
+            What::EmptyFolder => self.recreate_folder(index),
+            _ => self.relocate(index, Direction::Back),
+        };
+        match outcome {
+            Ok(()) => Ok(()),
+            Err(error) => self.fail(index, ItemState::Done, error),
+        }
+    }
+
+    /// 报进度，也在这里停下、让出写锁。有文件还借着临时名字时先不停，免得把临时名字留给用户看。
     fn checkpoint(&mut self, done: usize, total: usize) -> Result<(), String> {
         let parked = self.borrows_names
             && (0..self.items.len())
@@ -177,7 +248,21 @@ impl<'a, 'b> Runner<'a, 'b> {
         if !parked {
             self.cancellation.checkpoint()?;
         }
+        // 远端来源的索引做完才一起同步。
+        if self.site.is_local() {
+            self.rest_if_due()?;
+        }
         (self.emit)(done, total)
+    }
+
+    /// 占得够久了就让出写锁。借了名字、换着位置的做到一半不能给别人看见。
+    pub(super) fn rest_if_due(&self) -> Result<(), String> {
+        let whole = !self.borrows_names && !self.reuses_places;
+        if let (Some(rests), Some(item), true) = (self.rests, self.items.first(), whole) {
+            let repo = &self.site.repo;
+            (rests.pace).rest_if_due(rests.state, repo, rests.lock, &item.operation_id)?;
+        }
+        Ok(())
     }
 
     /// 这一步把文件改成了临时名字，而后面那一步还没把它接走。
@@ -189,7 +274,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 .any(|next| next.before == item.after && next.state == ItemState::Done)
     }
 
-    fn mark(
+    pub(super) fn mark(
         &mut self,
         index: usize,
         state: ItemState,
@@ -201,7 +286,12 @@ impl<'a, 'b> Runner<'a, 'b> {
         save_item(self.connection, item).map_err(db_error)
     }
 
-    fn fail(&mut self, index: usize, state: ItemState, error: String) -> Result<(), String> {
+    pub(super) fn fail(
+        &mut self,
+        index: usize,
+        state: ItemState,
+        error: String,
+    ) -> Result<(), String> {
         let item = &self.items[index];
         log_operation(
             "warn",
@@ -451,16 +541,103 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
-    fn restore_metadata(&mut self, index: usize, direction: Direction) -> Result<(), String> {
-        let mut item = self.items[index].clone();
-        item.state = match direction {
+    /// 没做成的一步算什么。登记了「在做」、来源写没写成说不准的，留着下次再收，不能当成没动过。
+    pub(super) fn not_done(&self, index: usize) -> ItemState {
+        let item = &self.items[index];
+        let unsure = item.state == ItemState::Moving
+            && !self.site.is_local()
+            && matches!(item.what, What::Metadata | What::Record);
+        match unsure {
+            true => ItemState::Moving,
+            false => self.failed,
+        }
+    }
+
+    /// 改一个素材的元数据，不动文件。
+    fn restore_values(&mut self, index: usize, direction: Direction) -> Result<(), String> {
+        let item = self.landed(index, direction);
+        metadata::restore(self.site, self.connection, &item, direction)?;
+        self.items[index] = item;
+        #[cfg(test)]
+        test_support::operation_crash_point("restored");
+        Ok(())
+    }
+
+    /// 这一项朝这个方向走完的样子。
+    fn landed(&self, index: usize, direction: Direction) -> Item {
+        let state = match direction {
             Direction::Forward => ItemState::Done,
             Direction::Back => ItemState::Undone,
         };
-        item.error = None;
-        metadata::restore(self.site, self.connection, &item, direction)?;
-        self.items[index] = item;
-        Ok(())
+        Item {
+            state,
+            error: None,
+            ..self.items[index].clone()
+        }
+    }
+
+    /// 从第 `index` 项起朝这个方向，有几项一起走。挂载的资源库整份写回来源，连着的几行一起走、只写一次；
+    /// 本地的、同一组的和整批次序一项一项来。
+    fn rows_together(&self, index: usize, direction: Direction) -> usize {
+        let states = match direction {
+            Direction::Forward => [ItemState::Pending, ItemState::Moving],
+            Direction::Back => [ItemState::Done, ItemState::Undoing],
+        };
+        let joins = |item: &&Item| {
+            item.what == What::Record
+                && item.group.is_none()
+                && states.contains(&item.state)
+                && !records::is_elsewhere(item)
+                && !records::is_placement_order(item)
+        };
+        if self.site.is_local() || !joins(&&self.items[index]) {
+            return 1;
+        }
+        1 + match direction {
+            Direction::Forward => self.items[index + 1..].iter().take_while(joins).count(),
+            Direction::Back => self.items[..index].iter().rev().take_while(joins).count(),
+        }
+    }
+
+    /// 库里的几行照 `indexes` 的先后一起走，交回每一项成没成；没走成的由调用方记。`replaced` 见 [`records::restore`]。
+    pub(super) fn restore_rows(
+        &mut self,
+        indexes: &[usize],
+        direction: Direction,
+        replaced: &HashSet<String>,
+    ) -> Result<Vec<(usize, Result<(), String>)>, String> {
+        let items = indexes.iter().map(|index| self.landed(*index, direction));
+        let items = items.collect::<Vec<_>>();
+        let results = records::restore(self.site, self.connection, &items, direction, replaced)?;
+        let mut outcomes = Vec::new();
+        for ((index, item), result) in indexes.iter().zip(items).zip(results) {
+            if result.is_ok() {
+                self.items[*index] = item;
+            }
+            outcomes.push((*index, result));
+        }
+        #[cfg(test)]
+        test_support::operation_crash_point("restored");
+        Ok(outcomes)
+    }
+
+    /// 库里的一行。存在本机登记库里的和资源库的库提交不到一起，先记「在做」；断在中间的再来一次，已经改过的
+    /// 只补记。这台电脑上没有的跳过，不算没做成。
+    fn restore_row(&mut self, index: usize, direction: Direction) -> Result<(), String> {
+        if records::is_elsewhere(&self.items[index]) {
+            let (started, absent) = match direction {
+                Direction::Forward => (ItemState::Moving, ItemState::Skipped),
+                Direction::Back => (ItemState::Undoing, ItemState::Undone),
+            };
+            if !records::exists(self.site, self.connection, &self.items[index])? {
+                return self.mark(index, absent, None);
+            }
+            self.mark(index, started, None)?;
+            #[cfg(test)]
+            test_support::operation_crash_point("recorded");
+        }
+        let results = self.restore_rows(&[index], direction, &HashSet::new())?;
+        results.into_iter().try_for_each(|(_, result)| result)
     }
 
     /// 记着完成、文件却还在原处：断电时记录落了盘，改名没落盘。素材路径已经是新的，把文件补移过去。
@@ -645,7 +822,7 @@ pub(super) fn note_added(
 }
 
 /// 之后的写入要不要等磁盘确认。登记一件新事时要等，平时不等：断电丢掉的几条状态靠磁盘上的实际情况补。
-pub(super) fn set_durable(connection: &Connection, durable: bool) -> Result<(), String> {
+pub(in super::super) fn set_durable(connection: &Connection, durable: bool) -> Result<(), String> {
     let level = if durable { "FULL" } else { "NORMAL" };
     connection
         .pragma_update(None, "synchronous", level)

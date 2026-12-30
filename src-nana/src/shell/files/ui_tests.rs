@@ -5,9 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use nana_ui_platform::WindowId;
-use nana_ui_platform::host::WindowCommand;
-
 use crate::backend::services::repository::{AssetDetail, AssetSummary, FileBrowserEntry};
 use crate::shell::{ShellMessage, ShellPage, ShellViewModel, WorkspacePanel, WorkspaceRepository};
 
@@ -293,7 +290,6 @@ fn escape_leaves_menus_to_the_framework_and_keeps_busy_dialogs() {
         },
     );
     state.import_open = true;
-    assert!(state.escape_layer().is_none(), "菜单不在全局 Escape 里");
     assert!(!state.dismiss_overlay(), "没有对话框时交给壳层");
     assert!(state.entry_menu.is_some() && state.import_open);
     state.reduce(&writable(), FilesMessage::CloseEntryMenu);
@@ -343,17 +339,21 @@ fn library() -> ShellViewModel {
 
 #[test]
 fn tag_draft_submits_through_the_inspect_draft() {
-    let mut model = library();
-    model.files.tag_draft = "参考".into();
-    model.reduce(ShellMessage::Files(FilesMessage::SubmitTagDraft(
-        "  参考 ".into(),
-    )));
-    assert_eq!(model.inspect.draft_tags(), ["参考".to_string()]);
-    assert!(model.files.tag_draft.is_empty(), "加进草稿后清空输入");
-    model.reduce(ShellMessage::Files(FilesMessage::SubmitTagDraft(
-        "   ".into(),
-    )));
-    assert_eq!(model.inspect.draft_tags().len(), 1, "空标签不加");
+    let mut model = crate::shell::acceptance_scene("files-selected-metadata");
+    let files = |message| ShellMessage::Files(message);
+    let before = model.inspect.draft_tags().to_vec();
+    model.reduce(files(FilesMessage::SetTagDraft("  配色 ".into())));
+    model.reduce(files(FilesMessage::SubmitTagDraft("  配色 ".into())));
+    assert_eq!(model.inspect.draft_tags(), before, "问过后端再加");
+    crate::shell::tags::old_name::answer_new(&mut model);
+    let mut with = before.clone();
+    with.push("配色".into());
+    assert_eq!(model.inspect.draft_tags(), with);
+    let left = crate::shell::tags::old_name::asset_draft(&model);
+    assert!(left.is_empty(), "加进去以后清空输入");
+    model.reduce(files(FilesMessage::SubmitTagDraft("   ".into())));
+    crate::shell::tags::old_name::answer_new(&mut model);
+    assert_eq!(model.inspect.draft_tags().len(), with.len(), "空标签不加");
 }
 
 /// 回收站里双击文件留在列表：预览页不换上，

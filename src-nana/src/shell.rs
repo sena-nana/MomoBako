@@ -20,6 +20,7 @@ pub(crate) use system_media::{poll as poll_media_keys, sync as sync_media_sessio
 mod admin_fields;
 mod command_palette;
 pub(crate) mod commands;
+mod drag_look;
 mod entry_actions;
 mod focus_ring;
 mod inspect_shortcuts;
@@ -83,9 +84,11 @@ pub use playback_prep::SourcePrep;
 pub(crate) mod archive_page;
 mod beside;
 pub(crate) mod clients;
+pub(crate) mod collections;
 mod context_menu;
 pub(crate) mod continue_list;
 pub(crate) mod design_page;
+pub(crate) mod duplicates;
 mod focus_return;
 pub(crate) mod font_page;
 pub(crate) mod gather;
@@ -98,6 +101,7 @@ mod playback_progress;
 pub(crate) mod read_page;
 pub(crate) mod repo_operation;
 mod scroll_anchor;
+pub(crate) mod tags;
 pub(crate) mod tree_sync;
 mod view_requests;
 pub(crate) mod watch;
@@ -106,14 +110,17 @@ pub(crate) mod waveform;
 pub(crate) mod work_page;
 mod workspace;
 pub(crate) mod workspace_refresh;
-pub(crate) use commands::{Command, KeyCombo, global_keys_wanted, note_global_keys, run_command};
+#[cfg(windows)]
+pub(crate) use commands::run_command;
+pub(crate) use commands::{Command, KeyCombo, global_keys_wanted, note_global_keys};
 pub use conditions::editor::EditorMessage;
 pub(crate) use files::ProtocolFolderTree;
 pub(crate) use files::local_time::clock;
+pub(crate) use files::source_edit::SourceEditMessage;
 pub use files::{
     BatchChange, BatchMessage, BatchOutcome, ContentPage, DisplayMode, EnsuredThumbnail, FileRow,
-    FilesEffect, FilesMessage, HardlinkPrompt, OrganizeEffect, OrganizeMessage, RenameMessage,
-    RenameOutcome, VirtualQuery, display_mode_path,
+    FilesEffect, FilesMessage, OrganizeEffect, OrganizeMessage, RenameMessage, RenameOutcome,
+    VirtualQuery, display_mode_path,
 };
 pub(crate) use inspect::NativeLoad;
 pub(crate) use inspect::awaiting_stream_frame;
@@ -295,10 +302,16 @@ pub enum ShellMessage {
     Clients(clients::ClientsMessage),
     /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
     Operation(operations::OperationMessage),
+    /// 标签页和旧名字，见 `tags.rs`。
+    Tags(tags::TagsMessage),
+    /// 「重复的」，见 `duplicates.rs`。
+    Duplicate(duplicates::DuplicateMessage),
     /// 把东西收进资源库，见 `gather.rs`。
     Gather(gather::GatherMessage),
     /// 文件夹自己会做的事，见 `watch.rs`。
     Watch(watch::WatchMessage),
+    /// 合集，和文件夹的说明、图标、颜色，见 `collections.rs`。
+    Collections(collections::CollectionMessage),
     Lookup(lookup::LookupMessage),
     /// 复制、拖出、用什么打开和导出，见 `take.rs`。
     Take(take::TakeMessage),
@@ -424,10 +437,18 @@ pub struct ShellViewModel {
     pub clients: clients::ClientsState,
     /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
     pub operations: operations::OperationsState,
+    /// 标签页，见 `tags.rs`。
+    pub(crate) tags: tags::TagsState,
+    /// 改到一半的来源网址，按选中的哪几项记，换资源库也留着，见 `files/source_edit.rs`。
+    pub(in crate::shell) source_edits: files::source_edit::SourceEdits,
+    /// 「重复的」，见 `duplicates.rs`。
+    pub duplicates: duplicates::DuplicatesState,
     /// 收进来的，见 `gather.rs`。
     pub gather: gather::GatherState,
     /// 正看着的文件夹自己会做的事，见 `watch.rs`。
     pub watch: watch::WatchState,
+    /// 合集，和文件夹的说明、图标、颜色，见 `collections.rs`。
+    pub collections: collections::CollectionsState,
     pub files: files::FilesState,
     /// 按库类型浏览当前文件夹：专辑、时间线这些，见 `library_views.rs`。
     pub library_views: library_views::LibraryViewsState,
@@ -519,8 +540,12 @@ impl Default for ShellViewModel {
             continues: continue_list::ContinueState::default(),
             clients: clients::ClientsState::default(),
             operations: operations::OperationsState::default(),
+            tags: tags::TagsState::default(),
+            source_edits: Default::default(),
+            duplicates: duplicates::DuplicatesState::default(),
             gather: gather::GatherState::default(),
             watch: watch::WatchState::default(),
+            collections: collections::CollectionsState::default(),
             files: files::FilesState::default(),
             library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),
@@ -620,8 +645,12 @@ impl ShellViewModel {
         let startup_before = self.workspace.startup.status;
         let settings_before = self.workspace.startup.settings;
         let active_before = self.workspace.active_repo_id.clone();
+        let panel_before = self.workspace.panel;
         self.workspace.holding = workspace::replaced::holds(self);
         reduce::dispatch(self, message);
+        if panel_before == WorkspacePanel::Duplicates && self.workspace.panel != panel_before {
+            self.files.forget_wanted_thumbnails();
+        }
         workspace::replaced::settle(self);
         if settings_before != workspace::SettingsWait::Bundle
             && self.workspace.startup.settings == workspace::SettingsWait::Bundle
@@ -671,6 +700,8 @@ impl ShellViewModel {
         page_track::settle(self);
         group_list::settle(self);
         watch::settle(self);
+        collections::settle(self);
+        tags::settle(self);
         waveform::settle(self);
         motion::settle(self);
         image_view::settle(self);

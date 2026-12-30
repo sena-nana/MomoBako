@@ -20,7 +20,7 @@ fn grouping_kinds() -> Arc<AssetKinds> {
 }
 
 /// 在共用的那几件之外，再放几组和几条容易排错的路径。
-fn fixture(label: &str) -> Fixture {
+pub(super) fn fixture(label: &str) -> Fixture {
     let mut fixture = Fixture::new(label);
     fixture.kinds = grouping_kinds();
     for (path, metadata) in [
@@ -63,7 +63,7 @@ fn fixture(label: &str) -> Fixture {
     fixture
 }
 
-fn listed(fixture: &Fixture, query: &EntryQuery) -> EntryList {
+pub(super) fn listed(fixture: &Fixture, query: &EntryQuery) -> EntryList {
     list_entries(
         &fixture.connection,
         &fixture.repo,
@@ -75,7 +75,7 @@ fn listed(fixture: &Fixture, query: &EntryQuery) -> EntryList {
 }
 
 /// 旧的整行查法：读出全部内容再判断、排序、成组、截断。
-fn whole_rows(fixture: &Fixture, query: &EntryQuery) -> Vec<FileBrowserEntry> {
+pub(super) fn whole_rows(fixture: &Fixture, query: &EntryQuery) -> Vec<FileBrowserEntry> {
     let Fixture {
         connection,
         repo,
@@ -173,7 +173,7 @@ fn assert_same(fixture: &Fixture, query: &EntryQuery) {
     }
 }
 
-fn sorted(field: &str, direction: &str) -> Vec<SearchSort> {
+pub(super) fn sorted(field: &str, direction: &str) -> Vec<SearchSort> {
     vec![SearchSort {
         field: field.into(),
         direction: direction.into(),

@@ -330,14 +330,13 @@ fn sync_discovered_entry_thumbnail(
     asset_store::set_asset_thumbnail(connection, asset_id, reported)
 }
 
+/// `asset_alias_groups.source`：挂载的来源把同一件素材列在几个文件夹里，磁盘上只有一个文件。
+pub(super) const SHARED_BY_SOURCE: &str = "source-shared-asset";
+
 fn clear_source_shared_asset_relations(
     tx: &Transaction<'_>,
     repo_id: &LibraryKey,
 ) -> Result<(), rusqlite::Error> {
-    tx.execute(
-        "DELETE FROM hardlink_candidates WHERE repo_id = ?1",
-        [repo_id],
-    )?;
     tx.execute("DELETE FROM hardlink_members WHERE repo_id = ?1", [repo_id])?;
     tx.execute("DELETE FROM hardlink_groups WHERE repo_id = ?1", [repo_id])?;
     tx.execute(
@@ -385,7 +384,7 @@ pub(super) fn rebuild_source_shared_asset_relations(
             INSERT INTO asset_alias_groups (alias_group_id, repo_id, source, created_at, updated_at)
             VALUES (?1, ?2, ?3, ?4, ?5)
             "#,
-            params![alias_group_id, repo_id, "source-shared-asset", now, now],
+            params![alias_group_id, repo_id, SHARED_BY_SOURCE, now, now],
         )?;
 
         for (index, file) in members.iter().enumerate() {
@@ -456,7 +455,6 @@ pub(super) fn upsert_discovered_asset(
     repo: &RepositoryRecord,
     file: &DiscoveredFile,
     existing_record: Option<ExistingAssetRecord>,
-    skip_hardlink_candidate: bool,
     update: FileUpdate<'_>,
     source_metadata_keys: &[String],
     now: &str,
@@ -546,9 +544,7 @@ pub(super) fn upsert_discovered_asset(
             source_payload.as_ref(),
             source_metadata_keys,
         )?;
-        if let Some(tags) = &file.tags {
-            asset_store::replace_tags(tx, &asset_id, tags)?;
-        }
+        write_source_tags(tx, &repo.library, &asset_id, file, now)?;
         sync_discovered_entry_thumbnail(tx, &repo.library, &asset_id, file)?;
         if let Some(rereading) = rereading {
             if update.changed() && !source_manages_thumbnail {
@@ -597,16 +593,6 @@ pub(super) fn upsert_discovered_asset(
         },
         now,
     )?;
-    if !file.is_virtual && !skip_hardlink_candidate {
-        record_hardlink_candidate_for_new_asset(
-            tx,
-            &repo.library,
-            &asset_id,
-            &file.relative_path,
-            &content_hash,
-            file.size_bytes,
-        )?;
-    }
     insert_default_metadata(
         tx,
         &asset_id,
@@ -625,9 +611,7 @@ pub(super) fn upsert_discovered_asset(
         source_payload.as_ref(),
         source_metadata_keys,
     )?;
-    if let Some(tags) = &file.tags {
-        asset_store::replace_tags(tx, &asset_id, tags)?;
-    }
+    write_source_tags(tx, &repo.library, &asset_id, file, now)?;
     sync_discovered_entry_thumbnail(tx, &repo.library, &asset_id, file)?;
     asset_store::note_defaults(tx, &asset_id, update.stamp)?;
     insert_event(
@@ -643,6 +627,22 @@ pub(super) fn upsert_discovered_asset(
     result.created_assets = 1;
     result.created_events = 1;
     Ok(result)
+}
+
+/// 来源报的标签。来源里还写着并过的旧名字的，换成现在的名字；这里再查一遍指向，列完以后才并的也不会漏。
+fn write_source_tags(
+    tx: &Transaction<'_>,
+    repo_id: &LibraryKey,
+    asset_id: &str,
+    file: &DiscoveredFile,
+    now: &str,
+) -> Result<(), rusqlite::Error> {
+    let Some(tags) = &file.tags else {
+        return Ok(());
+    };
+    let renamed = tags::pointers(tx, repo_id)?.tags(tags);
+    let tags = renamed.as_ref().unwrap_or(tags);
+    asset_store::replace_source_tags(tx, asset_id, tags, now)
 }
 
 /// 扫描发现素材的文件不见了。

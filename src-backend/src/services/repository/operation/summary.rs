@@ -63,40 +63,65 @@ struct Tally {
     failed: usize,
 }
 
-/// 列表里算一项的是哪些：只有空文件夹时它自己算，否则路上建的不算；借临时名字让位的那一步也不算。
-fn shown_items(connection: &Connection, operation_id: &str) -> Result<String, String> {
-    let only_folders = !connection
-        .query_row(
-            "SELECT EXISTS (
-               SELECT 1 FROM operation_items WHERE operation_id = ?1 AND what != 'emptyFolder'
-             )",
-            [operation_id],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(db_error)?;
-    Ok(if only_folders {
-        "TRUE".to_string()
+/// 查一件事的各项时用的两个条件。
+struct Shown {
+    /// 能退的：路上建的文件夹和借临时名字让位的那一步不算。
+    all: String,
+    /// 其中数成几项、画成缩略图的，和 [`counted`] 一样：有文件和元数据就不数跟着改的记录。
+    main: String,
+}
+
+fn shown_items(connection: &Connection, operation_id: &str) -> Result<Shown, String> {
+    let has = |condition: &str| {
+        connection
+            .prepare_cached(&format!(
+                "SELECT EXISTS (
+                   SELECT 1 FROM operation_items WHERE operation_id = ?1 AND {condition}
+                 )"
+            ))
+            .and_then(|mut statement| {
+                statement.query_row([operation_id], |row| row.get::<_, bool>(0))
+            })
+            .map_err(db_error)
+    };
+    if !has("what != 'emptyFolder'")? {
+        let all = "TRUE".to_string();
+        return Ok(Shown {
+            main: all.clone(),
+            all,
+        });
+    }
+    let all = format!(
+        "what != 'emptyFolder' AND instr(COALESCE(after_json, ''), '{}') = 0",
+        arrange::TEMPORARY_PREFIX
+    );
+    let main = if has("what NOT IN ('emptyFolder', 'record')")? {
+        format!("{all} AND what != 'record'")
+    } else if has(records::PLACEMENTS)? {
+        records::PLACEMENTS.to_string()
     } else {
-        format!(
-            "what != 'emptyFolder' AND instr(COALESCE(after_json, ''), '{}') = 0",
-            arrange::TEMPORARY_PREFIX
-        )
-    })
+        all.clone()
+    };
+    Ok(Shown { all, main })
 }
 
 /// 不是从文件夹里拆出来的；拆出来的和那个文件夹都存着它是第几项，见 `contents`。
 const WHOLE: &str = "(contents_json IS NULL OR what = 'folder')";
 
-fn tally(connection: &Connection, operation_id: &str, shown: &str) -> Result<Tally, String> {
+fn tally(
+    connection: &Connection,
+    operation_id: &str,
+    Shown { all, main }: &Shown,
+) -> Result<Tally, String> {
     connection
         .query_row(
             &format!(
                 "SELECT COUNT(*) FILTER (
-                          WHERE state NOT IN ('failed', 'skipped') AND {shown} AND {WHOLE}
+                          WHERE state NOT IN ('failed', 'skipped') AND {main} AND {WHOLE}
                         ) + COUNT(DISTINCT contents_json) FILTER (WHERE NOT {WHOLE}),
-                        COUNT(*) FILTER (WHERE {STANDING} AND {shown}),
-                        COUNT(*) FILTER (WHERE {STANDING} AND {shown} AND {IN_TRASH}),
-                        COUNT(*) FILTER (WHERE {STANDING} AND {shown} AND error IS NOT NULL)
+                        COUNT(*) FILTER (WHERE {STANDING} AND {all}),
+                        COUNT(*) FILTER (WHERE {STANDING} AND {all} AND {IN_TRASH}),
+                        COUNT(*) FILTER (WHERE {STANDING} AND {all} AND error IS NOT NULL)
                  FROM operation_items WHERE operation_id = ?1"
             ),
             [operation_id],
@@ -116,6 +141,8 @@ fn tally(connection: &Connection, operation_id: &str, shown: &str) -> Result<Tal
 /// 在回收站里却拿不回来的：各是什么原因、几项。
 struct Lost {
     reasons: Vec<(String, usize)>,
+    /// 其中在各组里的，组号 → 几项。
+    groups: HashMap<i64, usize>,
     /// 是不是每一项都看过。
     complete: bool,
 }
@@ -129,12 +156,16 @@ fn find_lost(
     trashed: usize,
 ) -> Result<Lost, String> {
     let mut reasons = Vec::<(String, usize)>::new();
+    let mut groups = HashMap::new();
     let mut probed = 0;
     if trashed > 0 {
         let condition = format!("{shown} AND {STANDING} AND {IN_TRASH}");
         visit_items(connection, operation_id, &condition, |item| {
             let place = item.after.as_ref().ok_or("操作记录里少了位置")?;
             if let Err(reason) = site.check_unchanged(connection, &item, place) {
+                if let Some(group) = item.group {
+                    *groups.entry(group).or_default() += 1;
+                }
                 match reasons.iter_mut().find(|(known, _)| *known == reason) {
                     Some((_, count)) => *count += 1,
                     None => reasons.push((reason, 1)),
@@ -155,7 +186,44 @@ fn find_lost(
             complete = true;
         }
     }
-    Ok(Lost { reasons, complete })
+    Ok(Lost {
+        reasons,
+        groups,
+        complete,
+    })
+}
+
+/// 文件一个都回不来的组里，跟着改的元数据和记录有几项：它们也退不了，见 `group`。
+fn count_stranded(
+    connection: &Connection,
+    operation_id: &str,
+    lost: &Lost,
+    trashed: usize,
+) -> Result<usize, String> {
+    if lost.groups.is_empty() || !lost.complete {
+        return Ok(0);
+    }
+    let all = lost.reasons.iter().map(|(_, count)| count).sum::<usize>() == trashed;
+    let mut stranded = 0;
+    let mut statement = connection
+        .prepare_cached(&format!(
+            "SELECT group_number, COUNT(*) FILTER (WHERE {IN_TRASH}),
+                    COUNT(*) FILTER (WHERE what IN ('metadata', 'record'))
+             FROM operation_items
+             WHERE operation_id = ?1 AND {STANDING} AND group_number IS NOT NULL
+             GROUP BY group_number"
+        ))
+        .map_err(db_error)?;
+    let mut rows = statement.query([operation_id]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let count = |index| row.get::<_, u32>(index).map(|count| count as usize);
+        let group = row.get::<_, i64>(0).map_err(db_error)?;
+        let (away, values) = (count(1).map_err(db_error)?, count(2).map_err(db_error)?);
+        if away > 0 && (all || lost.groups.get(&group) == Some(&away)) {
+            stranded += values;
+        }
+    }
+    Ok(stranded)
 }
 
 /// 没退成的几项：头一个的原因和一共几项。`known` 是上面已经说过的原因。
@@ -199,29 +267,33 @@ pub(super) fn summarize(
     let operation_id = &header.operation_id;
     let shown = shown_items(connection, operation_id)?;
     let tally = tally(connection, operation_id, &shown)?;
-    let lost = find_lost(site, connection, operation_id, &shown, tally.trashed)?;
+    let lost = find_lost(site, connection, operation_id, &shown.all, tally.trashed)?;
+    let stranded = count_stranded(connection, operation_id, &lost, tally.trashed)?;
     let mut notes = Vec::from_iter(header.note.clone());
     for (reason, count) in &lost.reasons {
         notes.push(match lost.complete {
-            true if *count == tally.standing => reason.clone(),
+            true if *count + stranded == tally.standing => reason.clone(),
             true => format!("其中 {count} 项{reason}"),
             false => format!("其中至少 {count} 项{reason}"),
         });
     }
     if tally.failed > 0 {
-        let failure = first_failure(connection, operation_id, &shown, &lost.reasons)?;
+        let failure = first_failure(connection, operation_id, &shown.all, &lost.reasons)?;
         if let Some((error, count)) = failure {
             notes.push(format!("{count} 项没有退回：{error}"));
         }
     }
     let lost = lost.reasons.iter().map(|(_, count)| count).sum::<usize>();
     let mut samples = Vec::<OperationSample>::new();
-    visit_items(connection, operation_id, &shown, |item| {
-        let path = shown_path(connection, &item)?;
+    visit_items(connection, operation_id, &shown.main, |item| {
+        let (path, is_folder) = match self::shown(site, connection, &item)? {
+            Named::Entry { path, is_folder } => (path, is_folder),
+            Named::Other(_) => return Ok(true),
+        };
         if !path.is_empty() && samples.iter().all(|sample| sample.path != path) {
             samples.push(OperationSample {
                 path,
-                is_folder: matches!(item.what, What::Folder | What::EmptyFolder),
+                is_folder,
                 thumbnail_path: None,
             });
         }
@@ -238,7 +310,7 @@ pub(super) fn summarize(
         summary: header.summary.clone(),
         note: (!notes.is_empty()).then(|| notes.join("，")),
         state: header.state,
-        can_undo: tally.standing > lost
+        can_undo: tally.standing > lost + stranded
             || matches!(
                 header.state,
                 OperationState::Running | OperationState::Undoing
@@ -249,13 +321,46 @@ pub(super) fn summarize(
     })
 }
 
-/// 给人看的路径。元数据那一项要查素材现在在哪，素材已经没有了的是空的。
-pub(super) fn shown_path(connection: &Connection, item: &Item) -> Result<String, String> {
-    if item.what != What::Metadata {
-        return Ok(item.shown_path().to_string());
+/// 一项给人看的样子。
+pub(in super::super) enum Named {
+    /// 资源库里的一个文件或文件夹。
+    Entry { path: String, is_folder: bool },
+    /// 合集、标签这些不在磁盘上的，给它的名字。
+    Other(String),
+}
+
+impl Named {
+    pub(super) fn into_text(self) -> String {
+        match self {
+            Self::Entry { path, .. } => path,
+            Self::Other(name) => name,
+        }
     }
-    let record = place::asset_record(connection, &item.target)?;
-    Ok(record.map(|(path, _)| path).unwrap_or_default())
+
+    /// 一个素材现在的位置，已经没有了的是空的。
+    pub(in super::super) fn asset(connection: &Connection, asset_id: &str) -> Result<Self, String> {
+        let record = place::asset_record(connection, asset_id)?;
+        Ok(Self::Entry {
+            path: record.map(|(path, _)| path).unwrap_or_default(),
+            is_folder: false,
+        })
+    }
+}
+
+/// 一项怎么给人看：文件在哪，素材现在在哪，或者是哪个合集、哪个标签。
+pub(super) fn shown(
+    site: &Site<'_>,
+    connection: &Connection,
+    item: &Item,
+) -> Result<Named, String> {
+    match item.what {
+        What::Metadata => Named::asset(connection, &item.target),
+        What::Record => records::named(site, connection, item),
+        _ => Ok(Named::Entry {
+            path: item.shown_path().to_string(),
+            is_folder: matches!(item.what, What::Folder | What::EmptyFolder),
+        }),
+    }
 }
 
 /// 素材自己的缩略图，有自定义封面的用封面。

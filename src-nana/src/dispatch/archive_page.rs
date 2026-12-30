@@ -1,19 +1,13 @@
 //! 看压缩包要做的事：试密码、把东西取出来放进资源库。
 //! 列目录和文件列表是同一条读取，在 `dispatch/files/effects.rs`。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::services::repository::ArchiveUnlockRequest;
-use crate::dispatch::task_guard::spawn_service;
-use crate::shell::ShellMessage;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::archive_page::{ArchiveEffect, ArchiveMessage, archive_message};
 
 /// 执行归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.archives.take_effects() {
         match effect {
             ArchiveEffect::Unlock {

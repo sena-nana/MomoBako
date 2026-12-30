@@ -16,7 +16,7 @@ impl ShellViewModel {
     }
 
     /// 按当前活动仓库重新绑定侧栏。缺失和空仓库只清空，不发请求。换到可用的仓库时
-    /// 在后台再读仓库动作（侧栏「动作」入口要用）和硬链接候选。
+    /// 在后台再读仓库动作（侧栏「动作」入口要用）。
     pub(crate) fn bind_sidebar_repository(&mut self) {
         let missing = self.navigation_locked();
         let repo_id = self.workspace.active_repo_id.clone();
@@ -24,7 +24,6 @@ impl ShellViewModel {
             && let Some(repo_id) = repo_id
         {
             self.admin.queue_actions(Some(repo_id.clone()));
-            self.files.check_hardlinks(&repo_id);
             self.files.check_organize_plans(&repo_id);
         }
     }
@@ -76,8 +75,7 @@ impl ShellViewModel {
             self.files.arm_shown_reread(repo_id, path, trash);
             return;
         }
-        self.files.current_path = path.to_string();
-        self.files.loading = true;
+        self.files.leave_for(path);
         // 非静默读取（回收站、快捷访问、从回收站回到全部或分类）先把 `error` 清掉，
         // 文件列才能写成「正在读取目录」。静默换目录不清，旧错误仍盖住加载态。
         if progress {

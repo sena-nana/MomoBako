@@ -108,6 +108,9 @@ pub struct EntryPageRequest {
     /// 清单里的 `folder`：人在一个整件文件夹里面时，里面的文件照常一个个列。
     #[serde(default)]
     pub folder: String,
+    /// 清单是一个合集的：放进合集的文件就算在整件文件夹里面，也单独列。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_id: Option<String>,
     pub asset_ids: Vec<String>,
 }
 

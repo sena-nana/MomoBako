@@ -12,9 +12,9 @@ use super::image_decoder_tests::{picture, Library};
 use super::ui_call_tests::{manifest, PLUGIN_ID};
 use super::*;
 use crate::services::repository::{
-    copy_entries, look_at_watched, test_support, AssetDetail, FileCopyRequest, FileRenameRequest,
-    MetadataUpdateRequest, NeverCancelled, OperationAction, OperationRequest, SyncRequest,
-    ThumbnailRequest, WatchRuleRequest,
+    copy_entries, look_at_watched, test_support, Alone, AssetDetail, FileCopyRequest,
+    FileRenameRequest, MetadataUpdateRequest, NeverCancelled, OperationAction, OperationRequest,
+    SyncRequest, ThumbnailRequest, WatchRuleRequest,
 };
 
 /// 读内容的假插件和一个文件，已经同步过一次。
@@ -139,6 +139,7 @@ impl Library {
                     action: OperationAction::Undo,
                     operation_id: None,
                 },
+                &Alone,
                 &NeverCancelled,
                 &mut |_| Ok(()),
             )
@@ -264,7 +265,7 @@ fn a_watched_file_that_grew_is_read_again_and_so_is_its_undo() {
         action: OperationAction::Undo,
         operation_id: Some(collected.operation_id),
     };
-    let undone = state.apply_operation(undo, &NeverCancelled, &mut |_| Ok(()));
+    let undone = state.apply_operation(undo, &Alone, &NeverCancelled, &mut |_| Ok(()));
     assert!(undone.expect("撤销").failures.is_empty());
     let fields = library.fields("a.facts");
     assert_eq!(library.detail("a.facts").summary.asset_id, first);

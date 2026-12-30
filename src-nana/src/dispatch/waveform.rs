@@ -1,19 +1,14 @@
 //! 在后台读一遍正在预览的音频，算出波形交回 `shell/waveform.rs`。只读文件，失败由归约记日志。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::services::repository::FileReadRequest;
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::ShellMessage;
 use crate::shell::player::{MediaSource, read_peaks};
 use crate::shell::waveform::{BUCKETS, WaveMessage};
 
 /// 执行归约留下的计算。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     let Some(request) = app.shell.waveform.take_request() else {
         return;
     };

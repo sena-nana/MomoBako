@@ -395,6 +395,7 @@ fn adoption_does_not_mix_alternative_results() {
             remove_tags: Vec::new(),
             patches: Vec::new(),
             group: None,
+            link: None,
             source: None,
         })
         .expect("adoption should run");

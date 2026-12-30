@@ -521,7 +521,7 @@ fn scroll_area(
         }
     })
     .into_any();
-    super::super::files_selection_box::overlay(area, hot.selection_box, hot.drop_tip)
+    super::super::files_selection_box::overlay(area, hot.selection_box, hot.drop_line)
 }
 
 /// 列表滚到「滚动继续加载」附近时给出续读消息。同一段靠近只给一次，滚开以后才能再给，
@@ -690,7 +690,6 @@ mod tests {
             y: 0.0,
             writable: true,
             trash: false,
-            smart_folder: false,
             backend_kind: "filesystem".into(),
             hover_folder: None,
             over_browser: true,

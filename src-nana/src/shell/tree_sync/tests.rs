@@ -1,12 +1,12 @@
 //! 文件夹树「刷新」的回归：开始时清掉失败、进度走过扫描、写入、刷新三步、
-//! 同步完重读摘要、硬链接候选和目录树再读当前目录，任何一段失败写进状态区；缺失仓库、回收站、虚拟视图、
+//! 同步完重读摘要和目录树再读当前目录，任何一段失败写进状态区；缺失仓库、回收站、虚拟视图、
 //! 换仓库和过期结果各走各的分支；侧栏状态区原地显示同步进度（失败和忙碌优先），刷新按钮转圈并禁用。
 
 use crate::backend::services::repository::{
     AssetDetail, AssetSummary, FileBrowserSnapshot, FileTreeNode, RepositoryBackendSummary,
     RepositoryOverview, RepositorySnapshot, RepositoryStructureCacheState, RepositorySummary,
 };
-use crate::shell::files::{FileDialog, FilesEffect, HardlinkPrompt};
+use crate::shell::files::FilesEffect;
 use crate::shell::input::InputMessage;
 use crate::shell::sidebar::{ShortcutId, SidebarMessage, SidebarTree};
 use crate::shell::status::{FailureSource, StatusLine};
@@ -152,20 +152,10 @@ fn tree() -> SidebarTree {
     SidebarTree::from_nodes(&[node("assets"), node("incoming")])
 }
 
-fn prompt() -> HardlinkPrompt {
-    HardlinkPrompt {
-        id: "candidate-1".into(),
-        new_path: "incoming/new.png".into(),
-        existing_path: "cover.png".into(),
-        size_label: "1 B".into(),
-    }
-}
-
-/// 三份都读成功。`tree` 为假时和回收站一样不读树。
+/// 两份都读成功。`tree` 为假时和回收站一样不读树。
 fn fresh(tree_too: bool) -> TreeSyncRefresh {
     TreeSyncRefresh {
         snapshot: Ok(snapshot()),
-        hardlinks: Ok(vec![prompt()]),
         tree: tree_too.then(|| Ok(tree())),
     }
 }
@@ -292,7 +282,7 @@ fn starting_a_refresh_clears_the_failure_and_shows_the_first_step() {
     );
 }
 
-/// 三步走完：同步成功后进度到「刷新文件夹树」3/3，重读摘要、硬链接候选和目录树；都写进工作区以后重读当前
+/// 三步走完：同步成功后进度到「刷新文件夹树」3/3，重读摘要和目录树；都写进工作区以后重读当前
 /// 目录，仓库操作行由这次读目录接手（「读取目录」），读完是「刷新完成」，操作行停在 100% 再收起，
 /// 状态区不再显示进度。
 #[test]
@@ -327,11 +317,6 @@ fn a_successful_refresh_reloads_the_workspace_then_completes() {
             .iter()
             .any(|folder| folder.path == "incoming"),
         "目录树换成重读的"
-    );
-    assert_eq!(
-        model.files.dialog,
-        FileDialog::Hardlink,
-        "新的硬链接候选弹出确认"
     );
     assert_eq!(
         browses(&mut model),
@@ -399,21 +384,13 @@ fn a_failed_reload_keeps_what_arrived_and_stops_before_the_directory() {
     synced(&mut model, token, Ok(3));
     model.tree_sync.take_effects();
     let mut partial = fresh(true);
-    partial.hardlinks = Err("候选表被占用".into());
+    partial.tree = Some(Err("目录树被占用".into()));
     refreshed(&mut model, token, partial);
     assert_eq!(
         failure(&model),
-        Some((FailureSource::Sync, "刷新文件夹树失败：候选表被占用".into()))
+        Some((FailureSource::Sync, "刷新文件夹树失败：目录树被占用".into()))
     );
     assert_eq!(model.sidebar.counts.all, 3, "读到的摘要照样写进去");
-    assert!(
-        model
-            .sidebar
-            .folders
-            .iter()
-            .any(|folder| folder.path == "incoming"),
-        "读到的目录树照样写进去"
-    );
     assert!(browses(&mut model).is_empty(), "失败后不读当前目录");
     assert!(!model.tree_sync.running());
     assert!(
@@ -529,7 +506,7 @@ fn sync_progress_ranks_after_failures_and_busy() {
     });
     assert_eq!(
         StatusLine::project(&model),
-        StatusLine::Busy,
+        StatusLine::Busy(crate::shell::status::SYNCING),
         "读素材详情的忙碌行排在同步进度前面"
     );
     reveal(&mut model, Err("拒绝访问。".into()));
@@ -628,7 +605,6 @@ fn the_status_strip_shows_sync_progress_in_place() {
         token,
         result: TreeSyncRefresh {
             snapshot: Err("摘要不可用".into()),
-            hardlinks: Ok(Vec::new()),
             tree: Some(Ok(tree())),
         },
     }));

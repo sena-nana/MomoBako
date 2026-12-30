@@ -37,7 +37,8 @@ fn width(column: &Column) -> f32 {
         | SortField::AddedAt
         | SortField::Rating
         | SortField::Path
-        | SortField::Random => 0.0,
+        | SortField::Random
+        | SortField::Manual => 0.0,
         SortField::Metadata(_) => 96.0,
         SortField::Extension => 44.0,
         SortField::SizeBytes => 64.0,

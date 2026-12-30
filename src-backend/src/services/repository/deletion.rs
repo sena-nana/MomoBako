@@ -115,7 +115,7 @@ fn delete_repository_metadata(
         };
         check()?;
         // 做完以前不让后台再打开库，不然会删到一半失败。停的时候可能等了一阵，停好再核对一次。
-        let _root_paused = search_index::pause(&repo_root)?;
+        let _root_paused = background::pause(&repo_root)?;
         check()?;
         for folder in &folders {
             remove_directory_if_exists(folder)?;
@@ -124,7 +124,7 @@ fn delete_repository_metadata(
     }
 
     let managed_repo_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id)?;
-    let _managed_paused = search_index::pause(&managed_repo_dir)?;
+    let _managed_paused = background::pause(&managed_repo_dir)?;
     remove_directory_if_exists(&managed_repo_dir.join(REPO_META_DIR))?;
     remove_empty_directory(&managed_repo_dir)
 }
@@ -156,8 +156,8 @@ fn delete_repository_folder(
         return Err(refused(&repo_root, reason));
     }
     // 做完以前不让后台再打开库，不然会删到一半失败。
-    let _root_paused = search_index::pause(&repo_root)?;
-    let _storage_paused = search_index::pause(&storage_dir)?;
+    let _root_paused = background::pause(&repo_root)?;
+    let _storage_paused = background::pause(&storage_dir)?;
     // 停的时候可能等了一阵，盘会换、文件夹会挪，动手前再认一次。
     if canonicalize_local_path(&repo_root)? != real_root || !holds_library(&real_root, repo) {
         return Err(refused(&repo_root, "认不出是这个资源库的文件夹"));

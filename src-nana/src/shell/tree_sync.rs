@@ -3,8 +3,8 @@
 //! 一轮刷新分三段，状态都在归约里推进，服务请求交给宿主（`dispatch/sync.rs`）：
 //! 1. 同步：开操作进度「刷新文件树 / 同步并读取目录结构」，同步进度停在「扫描文件夹结构」1/3，
 //!    宿主走启动时同一条 `PROTOCOL_REPOSITORY_SYNC`。刷新开始时忙碌标志由假变真，状态区清掉上一次失败；
-//! 2. 刷新：同步完成后进度经「写入索引结果」2/3 到「刷新文件夹树」3/3，宿主一起重读仓库摘要、硬链接
-//!    候选和目录树（回收站面板不读树）；
+//! 2. 刷新：同步完成后进度经「写入索引结果」2/3 到「刷新文件夹树」3/3，宿主一起重读仓库摘要
+//!    和目录树（回收站面板不读树）；
 //! 3. 读目录：非静默地重读当前目录（回收站读回收站），任务弹层的仓库操作行由这次读目录接手，
 //!    换成「读取目录」（「读取回收站」）；读完进度是「刷新完成」。
 //!
@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::backend::services::repository::RepositorySnapshot;
 
-use super::files::{FileContext, HardlinkPrompt};
+use super::files::FileContext;
 use super::repo_operation::{OperationId, OperationPatch, OperationStart};
 use super::sidebar::SidebarTree;
 use super::status::FailureSource;
@@ -89,21 +89,20 @@ impl SyncProgress {
 enum Stage {
     /// 等同步结果。
     Syncing,
-    /// 等摘要、硬链接候选和目录树。
+    /// 等摘要和目录树。
     Refreshing,
     /// 等当前目录读完。
     Directory,
 }
 
 /// 进行中的一轮刷新。`token` 认出这一轮的结果，`repo_id` 是发起时的仓库，`operation` 是这一轮在
-/// 任务弹层里的仓库操作行，`hardlink_epoch` 是排下重读时候选列表的版本（重读回来时按它认过期）。
+/// 任务弹层里的仓库操作行。
 #[derive(Clone, Debug)]
 struct Run {
     token: u64,
     repo_id: String,
     stage: Stage,
     operation: OperationId,
-    hardlink_epoch: u64,
 }
 
 /// 文件夹树刷新的状态。
@@ -139,7 +138,7 @@ impl TreeSyncState {
 pub enum TreeSyncEffect {
     /// 同步仓库，和启动时的同步同一条协议。
     Sync { token: u64, repo_id: String },
-    /// 重读仓库摘要和硬链接候选；`tree` 时再读目录树。
+    /// 重读仓库摘要；`tree` 时再读目录树。
     Refresh {
         token: u64,
         repo_id: String,
@@ -155,15 +154,14 @@ pub enum TreeSyncMessage {
         token: u64,
         result: Result<u64, String>,
     },
-    /// 摘要、硬链接候选和目录树的结果。
+    /// 摘要和目录树的结果。
     Refreshed { token: u64, result: TreeSyncRefresh },
 }
 
-/// 同步后重读的三份数据，各自成败。没有要求读树时 `tree` 为空。
+/// 同步后重读的两份数据，各自成败。没有要求读树时 `tree` 为空。
 #[derive(Clone, Debug)]
 pub struct TreeSyncRefresh {
     pub snapshot: Result<RepositorySnapshot, String>,
-    pub hardlinks: Result<Vec<HardlinkPrompt>, String>,
     pub tree: Option<Result<SidebarTree, String>>,
 }
 
@@ -203,7 +201,6 @@ pub(super) fn begin(model: &mut ShellViewModel) {
         repo_id: repo_id.clone(),
         stage: Stage::Syncing,
         operation,
-        hardlink_epoch: 0,
     });
     state.progress.set(SyncPhase::Scanning, "扫描文件夹结构", 1);
     state.effects.push(TreeSyncEffect::Sync { token, repo_id });
@@ -249,13 +246,11 @@ fn synced(model: &mut ShellViewModel, token: u64, result: Result<u64, String>) {
         );
     }
     let tree = model.workspace.panel != WorkspacePanel::Trash;
-    let hardlink_epoch = model.files.hardlink_epoch();
     let state = &mut model.tree_sync;
     state.progress.set(SyncPhase::Writing, "写入索引结果", 2);
     state.progress.set(SyncPhase::Refreshing, "刷新文件夹树", 3);
     if let Some(run) = state.run.as_mut() {
         run.stage = Stage::Refreshing;
-        run.hardlink_epoch = hardlink_epoch;
     }
     state.effects.push(TreeSyncEffect::Refresh {
         token,
@@ -273,18 +268,9 @@ fn refreshed(model: &mut ShellViewModel, token: u64, result: TreeSyncRefresh) {
     let Some(repo_id) = current_repo(model) else {
         return;
     };
-    let hardlink_epoch = model
-        .tree_sync
-        .run
-        .as_ref()
-        .map_or(0, |run| run.hardlink_epoch);
     let mut first_error: Option<String> = None;
     match result.snapshot {
         Ok(snapshot) => super::workspace_refresh::apply_snapshot(model, Ok(snapshot)),
-        Err(error) => _ = first_error.get_or_insert(error),
-    }
-    match result.hardlinks {
-        Ok(prompts) => model.files.note_hardlinks_synced(hardlink_epoch, prompts),
         Err(error) => _ = first_error.get_or_insert(error),
     }
     match result.tree {

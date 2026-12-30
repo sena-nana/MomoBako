@@ -1,21 +1,16 @@
 //! 把文件夹树「刷新」的服务请求交给领域服务：同步仓库走启动时同一个长任务 `RepositorySync`，
-//! 同步完以后在一个后台任务里重读仓库摘要、硬链接候选和目录树。结果作为 `ShellMessage::TreeSync`
+//! 同步完以后在一个后台任务里重读仓库摘要和目录树。结果作为 `ShellMessage::TreeSync`
 //! 回到 `update` 归约。服务没起来、任务排不进去或任务 panic 时按失败写回（`dispatch/task_guard.rs`），刷新不会停在进行中。
-
-use nana_ui::RuntimeProgramContext;
 
 use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::RepositorySync;
 use crate::backend::services::repository::SyncRequest;
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::tree_sync::{TreeSyncEffect, TreeSyncMessage, TreeSyncRefresh};
-use crate::shell::{HardlinkPrompt, ShellMessage, SidebarTree};
+use crate::shell::{ShellMessage, SidebarTree};
 
 /// 执行刷新文件夹树归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.tree_sync.take_effects() {
         match effect {
             TreeSyncEffect::Sync { token, repo_id } => dispatch_sync(app, context, token, repo_id),
@@ -29,12 +24,7 @@ pub(crate) fn effects(
 }
 
 /// 同步仓库。成功时取出扫描的文件数（`SyncResult.scannedFiles`）。
-fn dispatch_sync(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    token: u64,
-    repo_id: String,
-) {
+fn dispatch_sync(app: &MomoBakoApplication, context: &impl TaskHost, token: u64, repo_id: String) {
     spawn_service(
         app.services.as_ref(),
         context,
@@ -52,11 +42,11 @@ fn dispatch_sync(
     );
 }
 
-/// 同步完以后重读仓库摘要、硬链接候选和目录树（`tree` 时）。三份各自记成败，交给归约收尾；整个任务失败时
-/// 三份都按同一个原因失败。
+/// 同步完以后重读仓库摘要和目录树（`tree` 时）。两份各自记成败，交给归约收尾；整个任务失败时
+/// 两份都按同一个原因失败。
 fn dispatch_refresh(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     token: u64,
     repo_id: String,
     tree: bool,
@@ -69,48 +59,24 @@ fn dispatch_refresh(
         failed,
         |services| {
             let query = services.repository_query.clone();
-            let interaction = services.repository_interaction.clone();
             let browser = services.file_browser.clone();
             move || {
                 let snapshot = query.get_repository_snapshot(repo_id.clone());
-                let hardlinks =
-                    interaction
-                        .list_hardlink_candidates(repo_id.clone())
-                        .map(|response| {
-                            response
-                                .candidates
-                                .into_iter()
-                                .map(|candidate| HardlinkPrompt {
-                                    id: candidate.candidate_id,
-                                    new_path: candidate.new_path,
-                                    existing_path: candidate.existing_path,
-                                    size_label: candidate.size_label,
-                                })
-                                .collect()
-                        });
                 let tree = tree.then(|| {
                     browser
                         .get_repository_tree(repo_id)
                         .map(|snapshot| SidebarTree::from_nodes(&snapshot.tree))
                 });
-                refreshed(
-                    token,
-                    TreeSyncRefresh {
-                        snapshot,
-                        hardlinks,
-                        tree,
-                    },
-                )
+                refreshed(token, TreeSyncRefresh { snapshot, tree })
             }
         },
     );
 }
 
-/// 三份都按同一个原因失败。
+/// 两份都按同一个原因失败。
 fn failed_refresh(error: &str, tree: bool) -> TreeSyncRefresh {
     TreeSyncRefresh {
         snapshot: Err(error.to_string()),
-        hardlinks: Err(error.to_string()),
         tree: tree.then(|| Err(error.to_string())),
     }
 }

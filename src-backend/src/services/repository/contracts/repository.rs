@@ -143,7 +143,7 @@ pub struct RepositoryShortcut {
     pub target_id: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryTagGroup {
     pub tag_group_id: String,

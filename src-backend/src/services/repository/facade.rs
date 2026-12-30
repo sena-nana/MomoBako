@@ -4,9 +4,11 @@ use super::*;
 use crate::services::mutsuki_host::PluginUiCancellation;
 use crate::services::plugin_error::PluginCallError;
 
+mod collections;
 mod files;
 mod ownership;
 mod registry;
+mod tag_names;
 mod thumbnails;
 mod works;
 
@@ -436,87 +438,6 @@ impl RepositoryState {
 
     pub fn search_assets(&self, request: SearchRequest) -> Result<SearchResponse, String> {
         query::search_assets(self, request)
-    }
-
-    pub fn list_hardlink_candidates(
-        &self,
-        repo_id: &str,
-    ) -> Result<HardlinkCandidateResponse, String> {
-        self.ensure_initialized()?;
-        let repo = self.load_repository_record(repo_id)?;
-        let connection = self.open_repository_connection(&repo)?;
-        let candidates = load_hardlink_candidates(&connection, &repo.library).map_err(db_error)?;
-        Ok(HardlinkCandidateResponse {
-            repo_id: repo_id.to_string(),
-            candidates,
-        })
-    }
-
-    pub fn confirm_hardlink_candidate(
-        &self,
-        request: HardlinkConfirmRequest,
-    ) -> Result<HardlinkConfirmResponse, String> {
-        self.ensure_initialized()?;
-        let repo = self.load_repository_record(&request.repo_id)?;
-        if !repository_supports_local_write_access(&repo) {
-            return Err(
-                "hardlink confirmation is only supported for repositories with local write access"
-                    .to_string(),
-            );
-        }
-        let repo_root = PathBuf::from(&repo.summary.path);
-        let mut connection = self.open_repository_connection(&repo)?;
-        let tx = connection.transaction().map_err(db_error)?;
-        let candidate =
-            load_hardlink_candidate_from_transaction(&tx, &repo.library, &request.candidate_id)
-                .map_err(db_error)?
-                .ok_or_else(|| format!("hardlink candidate not found: {}", request.candidate_id))?;
-
-        let existing_abs = resolve_repository_relative_path(&repo_root, &candidate.existing_path)?;
-        let new_abs = resolve_repository_relative_path(&repo_root, &candidate.new_path)?;
-        let existing_file_current = current_file_matches_content(
-            &existing_abs,
-            &candidate.content_hash,
-            candidate.size_bytes,
-        )?;
-        let new_file_current =
-            current_file_matches_content(&new_abs, &candidate.content_hash, candidate.size_bytes)?;
-        if !existing_file_current || !new_file_current {
-            delete_hardlink_candidate(&tx, &repo.library, &request.candidate_id)
-                .map_err(db_error)?;
-            tx.commit().map_err(db_error)?;
-            return Err("hardlink candidate is no longer valid".to_string());
-        }
-
-        replace_file_with_hardlink(&repo_root, &existing_abs, &new_abs)?;
-        upsert_hardlink_member(
-            &tx,
-            &repo.library,
-            &candidate.existing_asset_id,
-            &candidate.existing_path,
-            &candidate.content_hash,
-            candidate.size_bytes,
-            "linked",
-        )
-        .map_err(db_error)?;
-        upsert_hardlink_member(
-            &tx,
-            &repo.library,
-            &candidate.new_asset_id,
-            &candidate.new_path,
-            &candidate.content_hash,
-            candidate.size_bytes,
-            "linked",
-        )
-        .map_err(db_error)?;
-        delete_hardlink_candidate(&tx, &repo.library, &request.candidate_id).map_err(db_error)?;
-        tx.commit().map_err(db_error)?;
-
-        Ok(HardlinkConfirmResponse {
-            repo_id: request.repo_id,
-            candidate,
-            state: "linked".to_string(),
-        })
     }
 
     pub fn update_asset_metadata(

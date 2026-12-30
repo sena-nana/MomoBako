@@ -3,43 +3,56 @@
 //! 整理计划停在半路要问用户继续还是退回，这里只补记移到一半的那一步。其余的按状态走完：做到一半的做完，
 //! 退到一半的退完。收进来的断在一半时，写成了的留下，没写成的划掉。
 
+use super::super::collections::settle_purges;
 use super::*;
 
-/// 打开资源库时收拾上次断掉的。别的进程正在动这个库时由它负责，这里不等。
+/// 打开资源库时收拾上次断掉的。别的进程正在动这个库时由它负责，这里不等。整批次序照 `turn` 隔一会儿让出写锁。
 pub(in super::super) fn recover_operations(
     state: &RepositoryState,
     repo_id: &str,
+    turn: &dyn WriteHold,
 ) -> Result<(), String> {
     let (repo, mut connection) = open_repository(state, repo_id)?;
     match OperationLock::try_acquire(&state.root, &repo)? {
-        Some(_lock) => recover(state, &repo, &mut connection),
+        Some(lock) => recover(state, &repo, &lock, &mut connection, Some(turn)),
         None => Ok(()),
     }
 }
 
-/// 拿着恢复锁调用。绝大多数时候一件也没有，只查一次表。
+/// 拿着恢复锁调用。绝大多数时候一件也没有，只查一次表。没有 `turn` 的是正要做别的事的，占着写锁一次收完：
+/// 它接着就要改库，不能在这里放别人进来。
 pub(super) fn recover(
     state: &RepositoryState,
     repo: &RepositoryRecord,
+    lock: &OperationLock,
     connection: &mut Connection,
+    turn: Option<&dyn WriteHold>,
 ) -> Result<(), String> {
-    let unfinished = find_headers(
+    if let Err(error) = settle_purges(connection, repo) {
+        purge_unsettled(repo, &error);
+    }
+    let mut unfinished = find_headers(
         connection,
         "repo_id = ?1 AND state IN ('running', 'undoing') ORDER BY sequence",
         &[&repo.library],
     )
     .map_err(db_error)?;
+    // 让出写锁、还要接着做的不是断掉的。
+    let going_on = lock.lenders();
+    unfinished.retain(|header| !going_on.contains(&header.operation_id));
     if unfinished.is_empty() {
         return Ok(());
     }
     let tx = connection.transaction().map_err(db_error)?;
-    settle(&tx, &state.root, repo)?;
+    settle(&tx, &state.root, repo, &going_on)?;
     tx.commit().map_err(db_error)?;
+    let pace = turn.map(Pace::new);
+    let rests = pace.as_ref().map(|pace| Rests { state, lock, pace });
     for mut header in unfinished {
         if header.kind == OperationKind::Organize {
             continue;
         }
-        if let Err(error) = finish_interrupted(state, repo, connection, &mut header) {
+        if let Err(error) = finish_interrupted(state, repo, connection, &mut header, rests) {
             // 收拾不了的不能挡住别的事，留着下次再试。
             log_operation(
                 "error",
@@ -58,6 +71,7 @@ fn finish_interrupted(
     repo: &RepositoryRecord,
     connection: &mut Connection,
     header: &mut Header,
+    rests: Option<Rests<'_>>,
 ) -> Result<(), String> {
     let mut items = load_items(connection, &header.operation_id)?;
     let added = items
@@ -88,6 +102,8 @@ fn finish_interrupted(
         &NeverCancelled,
         &mut quiet,
     )?;
+    // 别的事断掉时文件可能正移到一半，收完以前不让别人进来。
+    runner.rests = rests.filter(|_| header.kind == OperationKind::Arrange);
     match direction {
         Direction::Forward => runner.forward()?,
         Direction::Back => runner.back()?,
@@ -123,6 +139,17 @@ fn interruption_note(items: &[Item], added: bool) -> Option<String> {
     folder.then(|| "收到一半断过，里面可能不全".to_string())
 }
 
+/// 清回收站断掉的没能收拾，留着下次再试，不能挡住别的事。
+fn purge_unsettled(repo: &RepositoryRecord, error: &str) {
+    log_operation(
+        "error",
+        "purgeUnsettled",
+        "上次清回收站断在半路，这次还没能收拾好。",
+        &repo.summary.repo_id,
+        serde_json::json!({ "error": error }),
+    );
+}
+
 /// 同步索引以前先把上次断掉的那一步补记上。
 ///
 /// 移了没记的文件，同步会当成「旧的删了、来了个新的」，标签、播放集就跟不过来了。这里只改库，不动资源库里的
@@ -132,28 +159,36 @@ pub(in super::super) fn settle_interrupted_steps(
     service_root: &Path,
     repo: &RepositoryRecord,
 ) -> Result<(), String> {
-    if !repository_supports_local_root_access(repo)
-        || load_unsettled_items(tx, &repo.library)?.is_empty()
-    {
+    if !repository_supports_local_root_access(repo) {
+        return Ok(());
+    }
+    if let Err(error) = settle_purges(tx, repo) {
+        purge_unsettled(repo, &error);
+    }
+    if load_unsettled_items(tx, &repo.library)?.is_empty() {
         return Ok(());
     }
     match OperationLock::try_acquire(service_root, repo)? {
-        Some(_lock) => settle(tx, service_root, repo),
+        Some(lock) => settle(tx, service_root, repo, &lock.lenders()),
         None => Ok(()),
     }
 }
 
-/// 拿着恢复锁补记。有一项补不了只记日志，留着下次再补，不能挡住同步和别的事。
+/// 拿着恢复锁补记，`going_on` 是正要接着做的，不动。有一项补不了只记日志，留着下次再补，不能挡住同步和别的事。
 fn settle(
     tx: &Transaction<'_>,
     service_root: &Path,
     repo: &RepositoryRecord,
+    going_on: &[String],
 ) -> Result<(), String> {
     let site = Site::new(service_root, repo)?;
     if !site.is_local() {
         return Ok(());
     }
     for item in load_unsettled_items(tx, &repo.library)? {
+        if going_on.contains(&item.operation_id) {
+            continue;
+        }
         let failed = |error: String| {
             log_operation(
                 "error",

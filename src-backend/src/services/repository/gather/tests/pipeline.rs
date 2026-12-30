@@ -266,6 +266,24 @@ fn folder_tags_follow_the_folder() {
         yard.metadata("画/内/新.png")["tagGroups"],
         json!(["全部", "图片", "里面"])
     );
+    // 并过的旧名字，规则里写着的、别的程序带来的都换成现在的。
+    let (_, connection) =
+        open_repository(&yard.bench.state, &yard.bench.repo_id).expect("repository");
+    connection
+        .execute(
+            "INSERT INTO tag_info (repo_id, normalized, name, merged_into, updated_at)
+             SELECT repo_id, '图片', '图片', '画作', '' FROM repositories",
+            [],
+        )
+        .expect("pointer");
+    let mut request = yard.request(vec![yard.file("又一张.png", "又一张")]);
+    request.parent_path = Some("画".into());
+    request.items[0].tags = vec!["图片".into(), "画作".into(), "乙".into()];
+    yard.run(request);
+    assert_eq!(
+        yard.metadata("画/又一张.png")["tagGroups"],
+        json!(["画作", "乙", "全部"])
+    );
     let read = |path: &str| yard.bench.state.folder_tags(&yard.bench.repo_id, path);
     assert_eq!(read("画").expect("rule"), ["图片"]);
     assert_eq!(read("别处").expect("rule"), [""; 0]);

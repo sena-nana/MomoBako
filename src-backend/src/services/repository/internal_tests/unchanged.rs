@@ -303,7 +303,7 @@ fn whatever_the_source_reports_is_compared() {
         );
         let known = run.load_known(tx).expect("known");
         let (none, held) = (HashSet::new(), HeldMoves::default());
-        run.write_changed(&mut [song(json!({}))], &known, &none, &held, &|_| false)
+        run.write_changed(&mut [song(json!({}))], &known, &none, &held)
             .expect("write");
         run.finish(1)
     };
@@ -363,7 +363,7 @@ fn whatever_the_source_reports_is_compared() {
         let run = SyncRun::new(&state.root, &repo, &store, &NeverCancelled, origin, keys);
         let known = run.load_known(&tx).expect("known");
         let (none, held) = (HashSet::new(), HeldMoves::default());
-        run.write_changed(&mut [song(change)], &known, &none, &held, &|_| false)
+        run.write_changed(&mut [song(change)], &known, &none, &held)
             .expect("write");
     };
     write_song(covered("/来源.jpg"));

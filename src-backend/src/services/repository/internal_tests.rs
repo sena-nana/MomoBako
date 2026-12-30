@@ -14,16 +14,20 @@ fn defaults_by(plugin: &str, fields: BTreeMap<String, serde_json::Value>) -> Fil
 }
 
 mod asset_kinds;
+mod collections;
+mod content_index;
 mod entries;
 mod entry_list;
 mod expected;
 mod external_downloads;
+mod folder_info;
 mod folder_names;
 mod grouping;
-mod hardlink_index;
 mod held_moves;
 mod lifecycle;
+mod link_change;
 mod lookup;
+mod manual_order;
 mod metadata;
 mod moved_files;
 mod netease_playlists;
@@ -31,8 +35,10 @@ mod open_scale;
 pub(super) mod operation;
 mod operation_changes;
 mod operation_places;
+mod operation_records;
 mod operation_recovery;
 mod operation_scale;
+mod order_steps;
 mod organize;
 mod permissions;
 mod plugin_ui_actions;
@@ -46,9 +52,15 @@ mod revision;
 mod same_library_id;
 mod search;
 mod search_scale;
+mod shared_marks;
 mod storage_safety;
 mod sync;
 mod sync_on_disk;
+mod tag_change;
+mod tag_mounted;
+mod tag_scale;
+mod tag_undo;
+mod tags;
 mod thumbnails;
 mod unchanged;
 mod whole_folders;
@@ -685,25 +697,40 @@ fn create_netease_repository_without_initial_sync(
     repo_root: &Path,
     backend_config: serde_json::Value,
 ) -> String {
+    install_netease_source_test_plugin_archive(&state.root);
+    create_source_repository(
+        state,
+        repo_root,
+        NETEASE_CLOUD_MUSIC_PLUGIN_ID,
+        backend_config,
+    )
+}
+
+/// 直接登记一个来源插件的资源库，不同步。
+fn create_source_repository(
+    state: &RepositoryState,
+    repo_root: &Path,
+    plugin_id: &str,
+    backend_config: serde_json::Value,
+) -> String {
     let repo_id = format!(
-        "netease-{}",
-        slugify_repo_id("netease", &repo_root.to_string_lossy())
+        "source-{}",
+        slugify_repo_id("source", &repo_root.to_string_lossy())
     );
     let library_id = fixture_library_id(&repo_id);
     state
         .ensure_initialized()
         .expect("repository state should initialize");
     install_local_filesystem_test_plugin_archive(&state.root);
-    install_netease_source_test_plugin_archive(&state.root);
     let repo_path = repo_root.to_string_lossy().to_string();
     let backend = RepositoryBackendRecord {
-        plugin_id: NETEASE_CLOUD_MUSIC_PLUGIN_ID.to_string(),
+        plugin_id: plugin_id.to_string(),
         config: backend_config.clone(),
     };
     let seed = RepositorySeed {
         repo_id: &repo_id,
         library_id: &library_id,
-        name: "Netease Test Repo",
+        name: "Source Test Repo",
         root_path: "",
         status: "ready",
     };
@@ -721,9 +748,9 @@ fn create_netease_repository_without_initial_sync(
             "#,
             params![
                 &repo_id,
-                "Netease Test Repo",
+                "Source Test Repo",
                 &repo_path,
-                NETEASE_CLOUD_MUSIC_PLUGIN_ID,
+                plugin_id,
                 backend_config.to_string(),
                 now_rfc3339(),
                 library_id

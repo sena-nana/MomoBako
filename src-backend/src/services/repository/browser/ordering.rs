@@ -7,14 +7,17 @@ use std::cmp::{Ordering, Reverse};
 
 use super::*;
 use crate::services::repository::asset_group::natural_cmp;
+use crate::services::repository::collections::{self, OrderPlace};
 use crate::services::repository::conditions::{field_type, FieldType};
 use crate::services::repository::progress::{
     is_progress_key, load_stored_progress, overlay_progress, related_metadata_keys, PROGRESS_KEYS,
     RESTARTED,
 };
 
+mod places;
 mod ranks;
 
+use places::Places;
 use ranks::Ranks;
 
 /// 一次按编号查多少件。
@@ -23,6 +26,9 @@ const ID_BATCH: usize = 500;
 /// 不超过这么多件时，排序用的值按编号读，比翻整个库的那一项快。
 const FEW: usize = if cfg!(test) { 3 } else { 2_000 };
 
+/// 收集时间在元数据里的键。
+const COLLECTED_AT: &str = "addedToLibraryAt";
+
 /// 能排的字段。
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum SortField {
@@ -30,6 +36,8 @@ enum SortField {
     Path,
     /// 每次查询换一个种子，同一次里次序固定。
     Random(u64),
+    /// 用户在一个合集或文件夹里手动排的，不分升降。
+    Manual,
     ModifiedAt,
     SizeBytes,
     Extension,
@@ -53,13 +61,14 @@ impl DirectorySort {
             "modifiedAt" | "asset.modifiedAt" => SortField::ModifiedAt,
             "sizeBytes" | "asset.sizeBytes" => SortField::SizeBytes,
             "extension" | "asset.extension" => SortField::Extension,
-            "asset.addedAt" => SortField::Metadata("addedToLibraryAt".to_string()),
+            "asset.addedAt" => SortField::Metadata(COLLECTED_AT.to_string()),
             "rating" => SortField::Metadata("rating".to_string()),
             "random" => SortField::Random(
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |now| now.as_nanos() as u64),
             ),
+            collections::MANUAL_SORT => SortField::Manual,
             other => match metadata_sort_field_key(other) {
                 Some(key) => SortField::Metadata(key.to_string()),
                 None => return Err(format!("unsupported file browser sort field: {other}")),
@@ -78,17 +87,26 @@ impl DirectorySort {
         matches!(&self.field, SortField::Metadata(key) if is_progress_key(key))
     }
 
-    /// 按元数据排时先把这些素材（`None` 是整个资源库）这个键的值读出来；按别的字段排不读库。
+    /// 按元数据排时先把这些素材（`None` 是整个资源库）这个键的值读出来，手动排的读 `container` 里的次序；
+    /// 按别的字段排不读库。
     pub(super) fn load_values(
         &self,
         connection: &Connection,
         repo_id: &LibraryKey,
         only: Option<&[String]>,
+        place: Option<&OrderPlace<'_>>,
     ) -> Result<MetadataValues, String> {
-        let SortField::Metadata(key) = &self.field else {
-            return Ok(MetadataValues::default());
-        };
-        MetadataValues::load(connection, repo_id, key, only).map_err(db_error)
+        match &self.field {
+            SortField::Metadata(key) => {
+                MetadataValues::load(connection, repo_id, key, only).map_err(db_error)
+            }
+            SortField::Manual => {
+                let places = Places::load(connection, repo_id, place)?;
+                let collected = MetadataValues::load(connection, repo_id, COLLECTED_AT, only);
+                Ok(MetadataValues::placed(places, collected.map_err(db_error)?))
+            }
+            _ => Ok(MetadataValues::default()),
+        }
     }
 }
 
@@ -112,18 +130,20 @@ impl DirectorySorts {
         only: Option<&[String]>,
     ) -> Result<Self, String> {
         let load = |key: &str| MetadataValues::load_by_asset(connection, repo_id, key, only);
-        Self::parse(sorts, load)
+        Self::parse(sorts, load, || Places::load(connection, repo_id, None))
     }
 
-    /// 只给这些条目排序用：自己就带着值的不读库，不多时按编号读。`seed` 是上一次随机排用的种子。
+    /// 只给这些条目排序用：自己就带着值的不读库，不多时按编号读。`seed` 是上一次随机排用的种子，
+    /// `place` 是手动次序在哪个合集或文件夹里排的。
     pub(in super::super) fn load_for<T: SortableEntry>(
         connection: &Connection,
         repo_id: &LibraryKey,
         sorts: &[SearchSort],
         items: &[T],
         seed: Option<u64>,
+        place: Option<&OrderPlace<'_>>,
     ) -> Result<Self, String> {
-        let mut sorts = Self::parse(sorts, |key| {
+        let load = |key: &str| {
             if items.iter().all(|item| item.stored(key).is_some()) {
                 return Ok(MetadataValues::default());
             }
@@ -141,7 +161,9 @@ impl DirectorySorts {
                 ids.map(str::to_string).collect::<Vec<_>>()
             });
             MetadataValues::load_by_asset(connection, repo_id, key, few.as_deref())
-        })?;
+        };
+        let places = || Places::load(connection, repo_id, place);
+        let mut sorts = Self::parse(sorts, load, places)?;
         if let Some(seed) = seed {
             for (sort, _) in &mut sorts.0 {
                 if let SortField::Random(own) = &mut sort.field {
@@ -155,16 +177,21 @@ impl DirectorySorts {
     fn parse(
         sorts: &[SearchSort],
         load: impl Fn(&str) -> Result<MetadataValues, rusqlite::Error>,
+        places: impl Fn() -> Result<Places, String>,
     ) -> Result<Self, String> {
         sorts
             .iter()
             .map(|sort| {
                 let sort = DirectorySort::parse(sort)?;
                 let values = match &sort.field {
-                    SortField::Metadata(key) => load(key),
-                    _ => Ok(MetadataValues::default()),
+                    SortField::Metadata(key) => load(key).map_err(db_error)?,
+                    SortField::Manual => {
+                        let places = places()?;
+                        MetadataValues::placed(places, load(COLLECTED_AT).map_err(db_error)?)
+                    }
+                    _ => MetadataValues::default(),
                 };
-                Ok((sort, values.map_err(db_error)?))
+                Ok((sort, values))
             })
             .collect::<Result<_, String>>()
             .map(Self)
@@ -252,6 +279,10 @@ enum FieldValue<'a> {
     Metadata(Cow<'a, MetadataValue>),
     /// 这个值在各行里的名次，见 [`ranks`]。
     Ranked(u64),
+    /// 手动排的名次。
+    Placed(u64),
+    /// 没有手动排过，收集的时间。
+    Unplaced(i64),
 }
 
 impl<'a> FieldKey<'a> {
@@ -266,19 +297,25 @@ impl<'a> FieldKey<'a> {
             SortField::Name => Some(FieldValue::Name(NameKey::new(entry.name()))),
             SortField::Path => Some(FieldValue::Name(NameKey::new(entry.path()))),
             SortField::Random(seed) => Some(FieldValue::Shuffled(shuffled(*seed, entry.path()))),
+            SortField::Manual => Some(match values.places.of(entry) {
+                Some(place) => FieldValue::Placed(place),
+                None => {
+                    let collected = match values.of(entry, COLLECTED_AT).as_deref() {
+                        Some(MetadataValue::Time(time)) => Some(*time),
+                        _ => entry.modified_ns(),
+                    };
+                    FieldValue::Unplaced(collected.unwrap_or(i64::MAX))
+                }
+            }),
             SortField::ModifiedAt => entry.modified_ns().map(FieldValue::Time),
             SortField::SizeBytes => entry.size_bytes().map(FieldValue::Size),
             SortField::Extension => entry.extension().map(folded).map(FieldValue::Text),
-            SortField::Metadata(key) => match (entry.stored(key), entry.asset_id()) {
-                (Some(stored), _) => stored.map(Cow::Owned),
-                (None, Some(asset_id)) => values.by_asset.get(asset_id).map(Cow::Borrowed),
-                (None, None) => values.by_path.get(entry.path()).map(Cow::Borrowed),
-            }
-            .map(FieldValue::Metadata),
+            SortField::Metadata(key) => values.of(entry, key).map(FieldValue::Metadata),
         };
         Self {
             value,
-            descending: sort.descending && !matches!(sort.field, SortField::Random(_)),
+            descending: sort.descending
+                && !matches!(sort.field, SortField::Random(_) | SortField::Manual),
         }
     }
 }
@@ -291,7 +328,10 @@ impl FieldKey<'_> {
         let (rank, bits) = match &self.value {
             None => return Some((u8::MAX, 0)),
             Some(FieldValue::Time(value) | FieldValue::Size(value)) => (0, integer(*value)),
-            Some(FieldValue::Shuffled(value) | FieldValue::Ranked(value)) => (0, *value),
+            Some(
+                FieldValue::Shuffled(value) | FieldValue::Ranked(value) | FieldValue::Placed(value),
+            ) => (0, *value),
+            Some(FieldValue::Unplaced(collected)) => (1, integer(*collected)),
             Some(FieldValue::Metadata(value)) => match value.as_ref() {
                 // 和 `total_cmp` 一样：负数各位取反，正数只翻符号位。
                 MetadataValue::Number(value) => {
@@ -390,6 +430,8 @@ pub(super) struct MetadataValues {
     by_asset: HashMap<String, MetadataValue>,
     /// 有它时只看它。
     ranks: Option<Ranks>,
+    /// 手动排的名次。
+    places: Places,
 }
 
 /// 和别的键、和进度都没关系，元数据表里一行就是一个值。
@@ -398,6 +440,23 @@ fn is_plain(key: &str) -> bool {
 }
 
 impl MetadataValues {
+    /// 手动次序要的：排过的看名次，没排过的看收集时间。
+    fn placed(places: Places, collected: Self) -> Self {
+        Self {
+            places,
+            ..collected
+        }
+    }
+
+    /// 一个条目这个键的值。
+    fn of<T: SortableEntry>(&self, entry: &T, key: &str) -> Option<Cow<'_, MetadataValue>> {
+        match (entry.stored(key), entry.asset_id()) {
+            (Some(stored), _) => stored.map(Cow::Owned),
+            (None, Some(asset_id)) => self.by_asset.get(asset_id).map(Cow::Borrowed),
+            (None, None) => self.by_path.get(entry.path()).map(Cow::Borrowed),
+        }
+    }
+
     /// 只按素材编号找时用。和别的键、和进度都没关系的键一行就是一个值，不用对着素材表凑路径，整库读快一半多。
     fn load_by_asset(
         connection: &Connection,

@@ -16,13 +16,14 @@ pub(super) mod plan;
 pub(super) mod planner;
 pub(super) mod repository_objects;
 pub(super) mod smart_folder;
+mod sorting;
 pub mod source_adapter;
 mod write;
 
 /// 把 EagleLibrary 合并进当前仓库。由长任务 `momobako.eagle.import` 调用。
 ///
 /// 素材和别处来的一样过一遍收集口：库里有的只并标签和来历，重名加序号，全部算一件操作，能撤。标签组、智能文件夹、
-/// 快捷入口这些不归操作记录管。`move` 只在核对过库里那份内容一样以后，才删掉 Eagle 那边的。
+/// 快捷入口这些不归操作记录管，合集和文件夹说明跟着一起撤。一件在几个文件夹里的，文件只放第一个，另外几个做成合集。`move` 只在核对过库里那份内容一样以后，才删掉 Eagle 那边的。
 pub(crate) fn import_eagle_library(
     gather: &Gather<'_>,
     request: EagleLibraryImportRequest,
@@ -148,20 +149,17 @@ fn wanted_for(index: usize, asset: &AssetPlan, moving: bool) -> Result<Wanted, S
         path: asset.source_file.clone(),
         link: moving,
     };
-    let mut places = asset.memberships.iter();
-    let primary = places.next().ok_or_else(|| {
+    let primary = asset.memberships.first().ok_or_else(|| {
         format!(
             "Eagle asset has no target memberships: {}",
             asset.eagle_asset_id
         )
     })?;
-    let places = places.map(|place| (place.target_relative_dir.clone(), asset.filename.clone()));
     Ok(Wanted {
         name: Some(asset.filename.clone()),
         metadata: metadata_for(asset),
         origins: origins_for(asset),
         tags: asset.tags.clone(),
-        companions: places.collect(),
         trashed: asset.is_deleted,
         ..Wanted::new(index, source, &primary.target_relative_dir)
     })
@@ -214,18 +212,11 @@ impl Write<'_, '_, '_> {
         write::write_repository_actions(&tx, repo_id, &plan.repository_actions, &now)?;
         write::write_tag_groups(&tx, repo_id, &plan.tag_groups, &now)?;
         write::write_smart_folders(&tx, repo_id, &plan.smart_folders, &now)?;
-        let mut alias_groups = 0;
         for one in self.placed {
             let asset = &plan.assets[one.index];
             let Some(asset_id) = one.asset_ids.first() else {
                 continue;
             };
-            if !one.companions.is_empty() {
-                let primary = (one.path.as_str(), asset_id.as_str());
-                let eagle_id = &asset.eagle_asset_id;
-                write::write_alias_group(&tx, repo_id, eagle_id, primary, &one.companions, &now)?;
-                alias_groups += 1;
-            }
             if let Some(source) = &asset.source_thumbnail {
                 let root = &self.thumbnail_root;
                 let kept = write::keep_thumbnail(&tx, &repo, root, source, &one.path, asset_id);
@@ -240,18 +231,19 @@ impl Write<'_, '_, '_> {
             }
         }
         tx.commit().map_err(db_error)?;
+        let imported_collections =
+            sorting::write_folders(self.operation, plan, self.placed, self.duplicates, warnings)?;
 
         let trashed = |one: &&Placed| plan.assets[one.index].is_deleted;
         Ok(EagleLibraryImportSummary {
-            imported_files: self.placed.iter().map(|one| 1 + one.companions.len()).sum(),
+            imported_files: self.placed.len(),
             imported_directories: flatten_folder_nodes(&plan.folder_nodes).len(),
             imported_trash_entries: self.placed.iter().filter(trashed).count(),
             imported_shortcuts: shortcuts.len(),
             imported_smart_folders: plan.smart_folders.len(),
             imported_repository_actions: plan.repository_actions.len(),
             imported_tag_groups: plan.tag_groups.len(),
-            imported_alias_groups: alias_groups,
-            imported_hardlink_groups: alias_groups,
+            imported_collections,
         })
     }
 }

@@ -114,7 +114,6 @@ fn a_launch_logs_every_startup_entry_with_its_detail() {
         updated_assets: 1,
         deleted_assets: 0,
         created_events: 4,
-        hardlink_candidates: 1,
     };
     model.reduce(ShellMessage::RepositorySynced {
         generation,
@@ -174,7 +173,7 @@ fn a_launch_logs_every_startup_entry_with_its_detail() {
             entry(
                 "info",
                 "首屏启动文件变化同步完成。",
-                "step: 2 · scannedFiles: 3 · createdAssets: 2 · updatedAssets: 1 · deletedAssets: 0 · createdEvents: 4 · hardlinkCandidates: 1",
+                "step: 2 · scannedFiles: 3 · createdAssets: 2 · updatedAssets: 1 · deletedAssets: 0 · createdEvents: 4",
             ),
             entry("info", "首屏启动开始读取资源库摘要。", "step: 3"),
             entry(

@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use nana_ui::runtime::Task;
@@ -16,6 +17,8 @@ pub(crate) struct InlineHost {
     accept: bool,
     pub(crate) submitted: RefCell<usize>,
     pub(crate) delivered: RefCell<Vec<ShellMessage>>,
+    /// 经 [`TaskHost::from_threads`] 送回来的。
+    pub(crate) threaded: Arc<Mutex<Vec<ShellMessage>>>,
 }
 
 impl InlineHost {
@@ -24,6 +27,7 @@ impl InlineHost {
             accept: true,
             submitted: RefCell::new(0),
             delivered: RefCell::new(Vec::new()),
+            threaded: Arc::default(),
         }
     }
 
@@ -54,6 +58,15 @@ impl TaskHost for InlineHost {
 
     fn deliver(&self, message: ShellMessage) {
         self.delivered.borrow_mut().push(message);
+    }
+
+    fn from_threads(&self) -> Box<dyn Fn(ShellMessage) + Send + Sync> {
+        let threaded = self.threaded.clone();
+        Box::new(move |message| threaded.lock().expect("没有毒").push(message))
+    }
+
+    fn scale_factor(&self) -> f32 {
+        1.0
     }
 }
 

@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use crate::backend::RepositoryRuntime;
 use crate::backend::app::{
-    FileBrowserService, PluginService, RepositoryInteractionService, RepositoryManagementService,
-    RepositoryQueryService, SystemService, TaskService,
+    FileBrowserService, PluginService, RepositoryCollections, RepositoryDuplicates,
+    RepositoryInteractionService, RepositoryManagementService, RepositoryQueryService,
+    RepositoryTags, SystemService, TaskService,
 };
 use crate::backend::services::mutsuki_runner::MomoTaskRuntime;
 use crate::settings::{self, ApplicationSettings, SettingsStore};
@@ -21,9 +22,12 @@ use crate::settings::{self, ApplicationSettings, SettingsStore};
 pub struct NativeServices {
     pub runtime: RepositoryRuntime,
     pub repository_query: RepositoryQueryService,
+    pub duplicates: RepositoryDuplicates,
     pub file_browser: FileBrowserService,
     pub repository_interaction: RepositoryInteractionService,
+    pub collections: RepositoryCollections,
     pub repository_management: RepositoryManagementService,
+    pub tags: RepositoryTags,
     pub plugin: PluginService,
     pub system: SystemService,
     pub tasks: TaskService,
@@ -78,9 +82,12 @@ impl NativeServices {
         }
         Ok(Self {
             repository_query: RepositoryQueryService::new(runtime.clone()),
+            duplicates: RepositoryDuplicates::new(runtime.clone()),
             file_browser: FileBrowserService::new(runtime.clone()),
             repository_interaction: RepositoryInteractionService::new(runtime.clone()),
+            collections: RepositoryCollections::new(runtime.clone()),
             repository_management: RepositoryManagementService::new(runtime.clone()),
+            tags: RepositoryTags::new(runtime.clone()),
             plugin: PluginService::new(runtime.clone()),
             system: SystemService::new(runtime.clone()),
             tasks: TaskService::new(task_runtime),

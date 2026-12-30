@@ -211,7 +211,6 @@ pub(super) fn sync_repository_files(
                 "unchangedAssets": result.unchanged_assets,
                 "deletedAssets": result.deleted_assets,
                 "createdEvents": result.created_events,
-                "hardlinkCandidates": result.hardlink_candidates,
                 "changed": result.changed,
                 "changedMeanwhile": contested,
                 "samplePaths": samples,
@@ -256,7 +255,6 @@ struct Ready<'a> {
     /// 只记一笔问过了，素材本身没有要写的。
     stamp_only: bool,
     palette: Vec<String>,
-    skip_hardlink: bool,
 }
 
 impl<'a> SyncRun<'a> {
@@ -426,7 +424,7 @@ impl<'a> SyncRun<'a> {
             self.store
                 .reading(|tx| load_directory_records(tx, repo_id).map_err(db_error))?
         };
-        self.write_changed(&mut files, &known, &moved, held, &|_| false)?;
+        self.write_changed(&mut files, &known, &moved, held)?;
         self.mark_missing(&known, &Scanned::new(&files), held)?;
         let folders = (&folders[..], &directories[..]);
         self.finish_round(&files, folders, &known.reask, held, &source, source_state)?;
@@ -517,15 +515,13 @@ impl<'a> SyncRun<'a> {
         Ok(adopted)
     }
 
-    /// 逐个比，把和库里不一样的分批写进去。`moved` 是刚认出搬了家的，现在的路径，`held` 里的不写；`settled` 说一个文件和别的内容一样时
-    /// 不用再记下来问要不要合成硬链接。
+    /// 逐个比，把和库里不一样的分批写进去。`moved` 是刚认出搬了家的，现在的路径，`held` 里的不写。
     pub(super) fn write_changed(
         &self,
         files: &mut [DiscoveredFile],
         known: &Known,
         moved: &HashSet<String>,
         held: &HeldMoves,
-        settled: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         let sources = DefaultSources::load(self.service_root);
         let waiting = files
@@ -551,7 +547,7 @@ impl<'a> SyncRun<'a> {
         }
         for batch in waiting.chunks(self.batch.get()) {
             self.cancellation.checkpoint()?;
-            self.write_batch(files, batch, known, &sources, settled)?;
+            self.write_batch(files, batch, known, &sources)?;
         }
         Ok(())
     }
@@ -563,7 +559,6 @@ impl<'a> SyncRun<'a> {
         batch: &[(usize, Option<std::collections::BTreeSet<String>>)],
         known: &Known,
         sources: &DefaultSources,
-        settled_content: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         let mut plan = RereadPlan::for_providers(self.service_root);
         let mut chosen = Vec::with_capacity(batch.len());
@@ -652,7 +647,6 @@ impl<'a> SyncRun<'a> {
                 stamp,
                 stamp_only,
                 palette,
-                skip_hardlink: settled_content(path),
             });
         }
         // 占写锁以前先都看一眼磁盘，慢的盘上拿到锁以后再看就快了。
@@ -699,7 +693,6 @@ impl<'a> SyncRun<'a> {
             self.repo,
             item.file,
             row,
-            item.skip_hardlink,
             update,
             &self.mirror_keys,
             now,
@@ -769,7 +762,7 @@ impl<'a> SyncRun<'a> {
         let mut changes =
             FolderChanges::between(folders, directories, |path| self.disk.has_folder(path));
         changes.leave(|path| held.holds_folder(path));
-        let candidates = self.store.writing(|tx| {
+        self.store.writing(|tx| {
             let now = now_rfc3339();
             let mut changed = false;
             let is_dir = |path: &str, listed: bool| {
@@ -778,6 +771,10 @@ impl<'a> SyncRun<'a> {
                     false => self.disk.lists_folder(path),
                 })
             };
+            if let Some(state) = &source_state {
+                let folders = &state.folder_info_by_path;
+                changed |= folder_info::follow_source(tx, repo_id, folders).map_err(db_error)?;
+            }
             let folders = changes.apply(tx, repo_id, is_dir).map_err(db_error)?;
             changed |= folders.changed;
             (0..folders.contested).for_each(|_| self.contest());
@@ -790,6 +787,11 @@ impl<'a> SyncRun<'a> {
                     })?;
                 }
                 if let Some(state) = &source_state {
+                    // 用户改不到来源给的那几列，不用管中途有没有改过。
+                    let columns = [folder_info::SOURCE_COLUMNS];
+                    changed |= rewrite_if_different(tx, repo_id, &columns, || {
+                        folder_info::replace_source(tx, repo_id, &state.folder_info_by_path)
+                    })?;
                     if SourceTables::read(tx, repo_id)? == *source {
                         changed |= rewrite_if_different(tx, repo_id, &STATE_TABLES, || {
                             replace_source_repository_state(tx, repo_id, state)
@@ -805,16 +807,14 @@ impl<'a> SyncRun<'a> {
                 if held.is_empty() {
                     note_first_sync(tx, repo_id, &now)?;
                 }
-                Ok(count_pending_hardlink_candidates(tx, repo_id).unwrap_or(0))
+                Ok(())
             };
-            let candidates = rewrite().map_err(db_error)?;
+            rewrite().map_err(db_error)?;
             if changed {
                 self.total.borrow_mut().changed = true;
             }
-            Ok(candidates)
-        })?;
-        self.total.borrow_mut().hardlink_candidates = candidates;
-        Ok(())
+            Ok(())
+        })
     }
 }
 

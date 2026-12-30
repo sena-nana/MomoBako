@@ -256,7 +256,7 @@ fn a_registered_library_keeps_its_source_when_the_metadata_file_is_lost() {
     fs::remove_file(metadata_path(&cache)).unwrap();
     assert_eq!(attach(&state, &cache), Ok(repo_id.clone()));
     let record = state.load_repository_record(&repo_id).unwrap();
-    assert_eq!(record.summary.name, "Netease Test Repo");
+    assert_eq!(record.summary.name, "Source Test Repo");
     assert_eq!(
         record.backend_record.plugin_id,
         NETEASE_CLOUD_MUSIC_PLUGIN_ID
@@ -264,7 +264,7 @@ fn a_registered_library_keeps_its_source_when_the_metadata_file_is_lost() {
     assert_eq!(record.backend_record.config, config);
     let written = read_repository_metadata(&repository_meta_dir(&cache)).unwrap();
     let written = written.expect("补写了");
-    assert_eq!(written.name.as_deref(), Some("Netease Test Repo"));
+    assert_eq!(written.name.as_deref(), Some("Source Test Repo"));
     assert_eq!(
         written.backend_plugin_id.as_deref(),
         Some(NETEASE_CLOUD_MUSIC_PLUGIN_ID)

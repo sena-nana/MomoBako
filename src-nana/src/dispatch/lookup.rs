@@ -1,19 +1,14 @@
 //! 联网查信息的服务调用：查询是后台长任务，取消走任务服务。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::{MetadataLookup, PROTOCOL_METADATA_LOOKUP};
 use crate::backend::services::repository::MetadataLookupRequest;
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::ShellMessage;
 use crate::shell::lookup::{LookupEffect, LookupMessage};
 
 /// 执行联网查信息归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.lookup.take_effects() {
         match effect {
             LookupEffect::Run(request) => dispatch_run(app, context, request),
@@ -28,7 +23,7 @@ pub(crate) fn effects(
 
 fn dispatch_run(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     request: MetadataLookupRequest,
 ) {
     let repo_id = request.repo_id.clone();

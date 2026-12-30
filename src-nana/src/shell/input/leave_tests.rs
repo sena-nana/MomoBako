@@ -25,7 +25,6 @@ fn begin() -> InputMessage {
         y: 0.0,
         writable: true,
         trash: false,
-        smart_folder: false,
         backend_kind: "filesystem".into(),
         hover_folder: None,
         over_browser: true,
@@ -40,6 +39,7 @@ fn drag_to(model: &mut ShellViewModel, x: f32, y: f32) {
         bounds_height: 400.0,
         hover_folder: None,
         over_browser: true,
+        spot: None,
     }));
 }
 

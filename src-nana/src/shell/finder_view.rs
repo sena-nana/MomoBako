@@ -649,11 +649,32 @@ fn color_dot(name: &'static str, selected: Signal<Vec<String>>) -> AnyView {
 /// 一个色点。`ring` 有值时四周留出一圈的地方，为真时画上强调色的圈。
 pub(super) fn dot(color: SwatchColor, size: f32, ring: Option<bool>) -> Stack {
     let side = if ring.is_some() { DOT_RING } else { size };
+    sized_dot(color, size, side, ring == Some(true))
+}
+
+/// 占 `side` 见方的色点，`ring` 为真时沿着边画一圈强调色。
+pub(super) fn sized_dot(color: SwatchColor, size: f32, side: f32, ring: bool) -> Stack {
     let painter = DotPainter {
         color,
         size,
-        ring: ring == Some(true),
+        ring,
+        edge: true,
     };
+    painted(painter, side)
+}
+
+/// 只有一个色的小圆点，不描边：底色总在它旁边看得见的地方用。
+pub(super) fn plain_dot(color: SwatchColor, size: f32) -> Stack {
+    let painter = DotPainter {
+        color,
+        size,
+        ring: false,
+        edge: false,
+    };
+    painted(painter, size)
+}
+
+fn painted(painter: DotPainter, side: f32) -> Stack {
     let mut style = style::fixed(Stack::row(0.0), side, side).node_style();
     style.painter = Some(painter.into());
     Stack::row(0.0).style(style)
@@ -665,6 +686,8 @@ struct DotPainter {
     color: SwatchColor,
     size: f32,
     ring: bool,
+    /// 描一圈细边。
+    edge: bool,
 }
 
 impl Painter for DotPainter {
@@ -689,12 +712,14 @@ impl Painter for DotPainter {
         };
         cx.fill_path(&circle(self.size), fill);
         // 深色主题里的黑、浅色主题里的浅色都要看得出边。
-        let line = tiers::hairline_px();
-        cx.stroke_path(
-            &circle(self.size - line),
-            StrokeStyle::new(line),
-            SemanticColorRole::BorderStrong,
-        );
+        if self.edge {
+            let line = tiers::hairline_px();
+            cx.stroke_path(
+                &circle(self.size - line),
+                StrokeStyle::new(line),
+                SemanticColorRole::BorderStrong,
+            );
+        }
         if self.ring {
             cx.stroke_path(
                 &circle(width - RING_LINE),
@@ -709,7 +734,7 @@ impl Painter for DotPainter {
             SwatchColor::Rgb([red, green, blue]) => u32::from_be_bytes([1, red, green, blue]),
             SwatchColor::Accent => 0,
         };
-        u64::from(color) << 1 | u64::from(self.ring)
+        u64::from(color) << 2 | u64::from(self.edge) << 1 | u64::from(self.ring)
     }
 }
 

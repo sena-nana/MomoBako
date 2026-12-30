@@ -266,7 +266,8 @@ pub(super) fn relocate_folder(
     Ok(())
 }
 
-/// 这条路径现在的编号，没有时给一个。以前在这里不见了的文件夹回来了，还用原来的编号。
+/// 这条路径现在的编号，没有时给一个。以前在这里不见了的文件夹回来了，还用原来的编号；
+/// 从回收站彻底清掉了的不算，那是新的一个。
 pub(super) fn ensure_folder_id(
     connection: &Connection,
     repo_id: &LibraryKey,
@@ -286,6 +287,7 @@ pub(super) fn ensure_folder_id(
             WHERE folder_id = (
               SELECT folder_id FROM folder_ids
               WHERE repo_id = ?1 AND path = ?2 AND missing_since IS NOT NULL
+                AND folder_id NOT IN (SELECT folder_id FROM purged_folders)
               ORDER BY missing_since DESC LIMIT 1
             )
             RETURNING folder_id
@@ -306,6 +308,96 @@ pub(super) fn ensure_folder_id(
         )?
         .execute(params![folder_id, repo_id, path, now])?;
     Ok(Some(folder_id))
+}
+
+/// 不见了、还认得回来的文件夹：编号和路径。
+pub(super) fn missing_folders(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+) -> Result<Vec<(String, String)>, rusqlite::Error> {
+    connection
+        .prepare_cached(
+            "SELECT folder_id, path FROM folder_ids
+             WHERE repo_id = ?1 AND missing_since IS NOT NULL
+               AND folder_id NOT IN (SELECT folder_id FROM purged_folders)",
+        )?
+        .query_map([repo_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+}
+
+/// 彻底清掉了的文件夹，编号以后不再认回来，说明和里面的次序也去掉。
+pub(super) fn purge_folders(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+    folder_ids: &[String],
+) -> Result<(), rusqlite::Error> {
+    for folder_id in folder_ids {
+        connection.execute(
+            "INSERT OR IGNORE INTO purged_folders (folder_id) VALUES (?1)",
+            [folder_id],
+        )?;
+        let key = [repo_id.as_str(), folder_id];
+        connection.execute(
+            "DELETE FROM folder_info WHERE repo_id = ?1 AND folder_id = ?2",
+            key,
+        )?;
+        connection.execute(
+            "DELETE FROM placements
+             WHERE repo_id = ?1 AND container_kind = 'folder' AND container_id = ?2",
+            key,
+        )?;
+    }
+    Ok(())
+}
+
+/// 给几个文件夹换路径：`moved` 是编号和现在的路径，互相换了名字的也对。
+///
+/// 里面各级各有各的编号，都在 `moved` 里，所以只管自己。先全部腾开再放，免得两个挤在一条路径上。
+pub(super) fn move_ids(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+    moved: &[(String, String)],
+) -> Result<(), rusqlite::Error> {
+    let now = now_rfc3339();
+    let mut covers = Vec::new();
+    for (folder_id, _) in moved {
+        let from = connection
+            .prepare_cached(
+                "UPDATE folder_ids SET missing_since = ?2 WHERE folder_id = ?1 RETURNING path",
+            )?
+            .query_row([folder_id, &now], |row| row.get::<_, String>(0))
+            .optional()?;
+        // 自定义封面按路径记，跟着走。
+        let cover = connection
+            .prepare_cached(
+                "DELETE FROM entry_thumbnails WHERE repo_id = ?1 AND path = ?2 AND kind = 'directory'
+                 RETURNING thumbnail_path, custom",
+            )?
+            .query_row(params![repo_id, from], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })
+            .optional()?;
+        covers.push(cover);
+    }
+    for ((folder_id, path), cover) in moved.iter().zip(covers) {
+        // 那里已经有编号的话是新建时给的，来源认得的这个才是用户认得的。
+        connection
+            .prepare_cached(
+                "UPDATE folder_ids SET missing_since = ?3
+                 WHERE repo_id = ?1 AND path = ?2 AND missing_since IS NULL",
+            )?
+            .execute([repo_id.as_str(), path, &now])?;
+        connection
+            .prepare_cached(
+                "UPDATE folder_ids SET path = ?2, last_seen_at = ?3, missing_since = NULL
+                 WHERE folder_id = ?1",
+            )?
+            .execute([folder_id, path, &now])?;
+        if let Some((cover, custom)) = cover {
+            upsert_entry_thumbnail_record(connection, repo_id, path, "directory", &cover, custom)?;
+        }
+    }
+    Ok(())
 }
 
 /// 这条路径现在的编号。

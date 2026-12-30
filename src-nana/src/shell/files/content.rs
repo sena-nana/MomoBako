@@ -132,6 +132,8 @@ pub struct VirtualQuery {
     pub rows: Vec<FileRow>,
     /// 正在看的文件夹，取内容时原样交回。
     pub folder: String,
+    /// 看的是哪个合集里的，同样原样交回。
+    pub collection: Option<String>,
     /// 列的时候资源库内容的版本，说不准时没有。
     pub revision: Option<String>,
     /// 列的时候进度的版本，条件和排序都没用到进度时没有。
@@ -151,6 +153,7 @@ impl VirtualQuery {
                 .map(|row| FileRow::from_listed(row, &list))
                 .collect(),
             folder: list.folder,
+            collection: None,
             revision: list.revision,
             progress_revision: list.progress_revision,
             seed: list.seed,
@@ -194,6 +197,7 @@ pub struct ContentPage {
 #[derive(Clone, Debug, Default)]
 pub(super) struct ContentQueue {
     folder: String,
+    collection: Option<String>,
     revision: Option<String>,
     progress_revision: Option<String>,
     /// 用到的进度变过了，等不在放也不在看的时候重查。
@@ -267,6 +271,7 @@ impl FilesState {
         }
         self.content = ContentQueue {
             folder: found.folder,
+            collection: found.collection,
             revision: found.revision,
             progress_revision: found.progress_revision,
             asked_again: self.content.asked_again.take(),
@@ -371,6 +376,7 @@ impl FilesState {
         self.effects.push(FilesEffect::LoadContent {
             repo_id: repo_id.to_string(),
             folder: self.content.folder.clone(),
+            collection: self.content.collection.clone(),
             asset_ids: ids,
         });
     }

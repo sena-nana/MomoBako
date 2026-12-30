@@ -71,8 +71,8 @@ impl FileBrowserService {
     /// 界面打开资源库时问这一次，顺带收拾上次断掉的事。
     pub fn list_organize_plans(&self, repo_id: String) -> Result<Vec<OrganizePlanSummary>, String> {
         let opened = repo_id.clone();
-        self.runtime.write(move |state| {
-            state.recover_operations(&opened)?;
+        self.runtime.write_in_turns(|state, turn| {
+            state.recover_operations(&opened, turn)?;
             state.recover_gathering(&opened)
         })?;
         self.runtime

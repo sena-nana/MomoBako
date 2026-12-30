@@ -40,6 +40,20 @@
         "3mf"
       ]
     },
+    "nearbyFiles": {
+      "extensions": ["fbx", "dae", "3ds", "blend"],
+      "references": [
+        { "extensions": ["gltf"], "jsonPointers": ["/buffers/*/uri", "/images/*/uri"] },
+        { "extensions": ["obj"], "lineWords": ["mtllib"] },
+        {
+          "extensions": ["mtl"],
+          "lineWords": [
+            "map_Ka", "map_Kd", "map_Ks", "map_Ke", "map_Ns", "map_d", "map_bump", "map_Pr", "map_Pm", "map_Ps",
+            "map_refl", "map_disp", "bump", "disp", "decal", "refl", "norm"
+          ]
+        }
+      ]
+    },
     "metadataDefaults": {
       "action": "metadata.defaults.batch",
       "sameFolder": true,

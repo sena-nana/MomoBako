@@ -43,8 +43,7 @@ pub struct EagleLibraryImportSummary {
     pub imported_smart_folders: usize,
     pub imported_repository_actions: usize,
     pub imported_tag_groups: usize,
-    pub imported_alias_groups: usize,
-    pub imported_hardlink_groups: usize,
+    pub imported_collections: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
@@ -165,43 +164,6 @@ pub struct FileCopyRequest {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expected: Vec<ExpectedEntry>,
-}
-
-#[derive(Debug, Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct HardlinkCandidate {
-    pub candidate_id: String,
-    pub repo_id: String,
-    pub new_asset_id: String,
-    pub new_path: String,
-    pub existing_asset_id: String,
-    pub existing_path: String,
-    pub content_hash: String,
-    pub size_bytes: i64,
-    pub size_label: String,
-    pub created_at: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HardlinkCandidateResponse {
-    pub repo_id: String,
-    pub candidates: Vec<HardlinkCandidate>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HardlinkConfirmRequest {
-    pub repo_id: String,
-    pub candidate_id: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HardlinkConfirmResponse {
-    pub repo_id: String,
-    pub candidate: HardlinkCandidate,
-    pub state: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

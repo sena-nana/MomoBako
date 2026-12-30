@@ -1,4 +1,4 @@
-//! 旧整理计划转成操作。旧表是开发中的版本建的，转完就删。
+//! 操作记录的表怎么升级：旧整理计划转成操作，以前没有的组号补上。
 
 use super::*;
 
@@ -49,4 +49,50 @@ pub(in super::super) fn convert_organize_plans(
         DROP TABLE organize_plans;
         "#,
     )
+}
+
+/// 一组里留下来接东西的那个文件，登记时有多大、什么时候改的。重做和断电恢复先看它还在不在、变没变。
+const GROUPS_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS operation_groups (
+  operation_id TEXT NOT NULL,
+  group_number INTEGER NOT NULL,
+  asset_id TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  modified_at TEXT NOT NULL,
+  PRIMARY KEY(operation_id, group_number),
+  FOREIGN KEY(operation_id) REFERENCES operations(operation_id) ON DELETE CASCADE
+);
+"#;
+
+/// 组号那一列和 `operation_groups` 是不是都在。
+pub(in super::super) fn has_group_parts(connection: &Connection) -> Result<bool, rusqlite::Error> {
+    let table = connection
+        .prepare_cached(
+            "SELECT EXISTS (
+               SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'operation_groups'
+             )",
+        )?
+        .query_row([], |row| row.get(0))?;
+    Ok(table && has_group_column(connection)?)
+}
+
+fn has_group_column(connection: &Connection) -> Result<bool, rusqlite::Error> {
+    connection
+        .prepare_cached(
+            "SELECT EXISTS (
+               SELECT 1 FROM pragma_table_info('operation_items') WHERE name = 'group_number'
+             )",
+        )?
+        .query_row([], |row| row.get(0))
+}
+
+/// 补上分组用的。以前登记的都不分组。
+pub(in super::super) fn add_group_parts(connection: &Connection) -> Result<(), rusqlite::Error> {
+    if !has_group_column(connection)? {
+        connection.execute(
+            "ALTER TABLE operation_items ADD COLUMN group_number INTEGER",
+            [],
+        )?;
+    }
+    connection.execute_batch(GROUPS_SQL)
 }

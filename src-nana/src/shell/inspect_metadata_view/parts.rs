@@ -9,22 +9,21 @@ use std::sync::Arc;
 
 use nana_ui::icons_tabler::{CHEVRON_DOWN, CHEVRON_RIGHT};
 use nana_ui::runtime::view::fields;
-use nana_ui::runtime::view::{
-    AnyView, FieldWrite, IntoView, Signal, computed, css, each, untrack, widget,
-};
+use nana_ui::runtime::view::{AnyView, IntoView, Signal, computed, css, each, untrack, widget};
 use nana_ui::runtime::{
     Activate, AlignSpec, Chip, ChipDismissed, IconGlyph, JustifySpec, LengthSpec, ListItem,
-    NodeStyle, Popover, PopoverAlignment, PopoverToggled, SemanticColorRole, Stack, TextChanged,
-    TextInput, TextSubmitted,
+    NodeStyle, SemanticColorRole, Stack,
 };
 use nana_ui_core::{ControlSize, Icon, RadiusTier, SpacingRole, SpacingStep, TextWeight};
 
 use super::super::ShellMessage;
 use super::super::field_bind::GlyphIcon;
 use super::super::files::FilesMessage;
-use super::super::files_view::style::{self, ButtonLook, Height, Inset};
+use super::super::files_view::style::{self, ButtonLook, Height};
 use super::super::inspect::InspectMessage;
 use super::super::inspect::history::RevisionRow;
+use super::super::tags::old_name_view;
+use super::tag_entry::{TagEntry, tag_entry};
 use super::{HistoryView, MetadataSignals, TagGroupOption, inspect_message};
 use crate::theme_map::tiers;
 
@@ -266,23 +265,15 @@ fn tag_chip(
         .into_any()
 }
 
-/// 标签菜单：NanaUI 的 `Popover`，触发器是标签片末尾的「加标签」。面板里是新建标签
-/// 输入和「添加“…”」，下面是标签分组和已有标签；点外面、Escape 和再点触发器收起，焦点回到触发器，都由
-/// 框架负责。框架开合时发 [`PopoverToggled`]，换成 `TagMenuToggled` 写回 ViewModel；ViewModel 不让开
-/// （没有素材、虚拟素材、保存中）时 `open` 写回假，面板随即收起。
+/// 标签片末尾的「加标签」：点了就在原地打字，下面的浮层里是「添加“…”」、标签分组和已有标签；打的是并过的
+/// 旧名字时，浮层里换成怎么办的两个选择。点外面、Escape 收起由 NanaUI 的 `Popover` 负责，收起时发
+/// [`PopoverToggled`]；ViewModel 不让开（没有素材、虚拟素材、保存中）时 `open` 写回假，浮层随即收起。
 fn tag_menu(signals: MetadataSignals) -> AnyView {
     let tags = signals.tags;
     let draft = signals.tag_draft;
     let locked = signals.locked();
-    let mut input = TextInput::new(draft.current())
-        .placeholder("输入新标签")
-        .disabled(untrack(&locked));
-    {
-        let layout = Arc::make_mut(&mut input.style.layout);
-        layout.width = Some(LengthSpec::Fill);
-        layout.min_width = Some(LengthSpec::Px(0.0));
-        tiers::min_height(layout, style::TOOLBAR_HEIGHT);
-    }
+    // 打的是并过的旧名字时，浮层里只剩怎么办的两个选择。
+    let asking = move || tags.with(|view| view.old_name.is_some());
     let label = move || tags.with(|view| view.add_label.clone());
     let create_locked = locked.clone();
     let create_disabled = move || !tags.with(|view| view.can_create) || create_locked();
@@ -299,6 +290,7 @@ fn tag_menu(signals: MetadataSignals) -> AnyView {
     )
     .prop::<String, fields::button::label>(label)
     .prop::<bool, fields::button::disabled>(create_disabled)
+    .visible(move || !asking())
     .key("inspect-tag-create")
     .on_cx(move |_, _: &Activate, cx| {
         cx.dispatch_program_all(ShellMessage::Files(FilesMessage::SubmitTagDraft(
@@ -308,7 +300,7 @@ fn tag_menu(signals: MetadataSignals) -> AnyView {
     let groups = computed(move || tags.with(|view| view.groups.clone()));
     let group_locked = locked.clone();
     let grouped = widget(style::column(SpacingStep::Md).width(LengthSpec::Fill))
-        .visible(move || tags.with(|view| !view.groups.is_empty()))
+        .visible(move || !asking() && tags.with(|view| !view.groups.is_empty()))
         .children((
             widget(style::row_label("标签分组")).key("inspect-tag-groups-label"),
             each(groups, TagGroupOption::clone, move |group| {
@@ -323,7 +315,7 @@ fn tag_menu(signals: MetadataSignals) -> AnyView {
     });
     let option_locked = locked.clone();
     let existing = widget(style::column(SpacingStep::Md).width(LengthSpec::Fill))
-        .visible(move || tags.with(|view| !view.options.is_empty()))
+        .visible(move || !asking() && tags.with(|view| !view.options.is_empty()))
         .children((
             widget(style::row_label("已有标签")).key("inspect-tag-existing-label"),
             each(
@@ -342,83 +334,26 @@ fn tag_menu(signals: MetadataSignals) -> AnyView {
             .key("inspect-tag-existing-chips"),
         ))
         .key("inspect-tag-existing");
-    let draft_group = widget(style::column(SpacingStep::Sm).width(LengthSpec::Fill))
-        .key("inspect-tag-draft-group")
-        .children((
-            widget(style::row_label("新建标签")).key("inspect-tag-draft-label"),
-            widget(input)
-                .model(draft.signal())
-                .prop::<bool, fields::text_input::disabled>(locked)
-                .key("inspect-tag-draft")
-                .on_cx(|_, event: &TextChanged, cx| {
-                    cx.dispatch_program_all(ShellMessage::Files(FilesMessage::SetTagDraft(
-                        event.value.to_string(),
-                    )));
-                })
-                .on_cx(|_, event: &TextSubmitted, cx| {
-                    cx.dispatch_program_all(ShellMessage::Files(FilesMessage::SubmitTagDraft(
-                        event.value.clone(),
-                    )));
-                }),
-        ));
     let body = widget(style::column(SpacingStep::Lg).width(LengthSpec::Fill))
-        .children((draft_group, create, grouped, existing))
+        .children((
+            old_name_view::options(move || tags.with(|view| view.old_name.clone())),
+            create,
+            grouped,
+            existing,
+        ))
         .key("inspect-tag-menu-panel");
-    let word = style::text(
-        "加标签",
-        13.0,
-        TextWeight::Regular,
-        SemanticColorRole::Muted,
-        13.0 * style::LINE_BODY,
-    );
-    let trigger = widget(style::row(SpacingStep::Xs).align(AlignSpec::Center))
-        .children((widget(word.nowrap(true)),))
-        .key("inspect-tag-menu-trigger");
-    let popover = Popover::new()
-        .trigger("加标签")
-        .bare_trigger(true)
-        .alignment(PopoverAlignment::Start)
-        .width(300.0)
-        .trigger_style(tag_trigger_style());
-    widget(popover)
-        .prop::<bool, TagMenuOpen>(move || tags.with(|view| view.menu_open))
-        .trigger(trigger)
-        .children((body,))
-        .key("inspect-tag-menu")
-        .on_cx(|_, toggled: &PopoverToggled, cx| {
-            cx.dispatch_program_all(ShellMessage::Files(FilesMessage::TagMenuToggled(
-                toggled.open,
-            )))
-        })
-        .into_any()
-}
-
-/// 触发器：和标签片一样高的一个词，悬停 `--bg-active` 底。
-fn tag_trigger_style() -> NodeStyle {
-    let look = ButtonLook {
-        height: Height::Control(ControlSize::Small),
-        padding_x: Inset::Step(SpacingStep::Sm),
-        foreground: SemanticColorRole::Muted,
-        hover: Some(SemanticColorRole::Active),
-        radius: RadiusTier::Full,
-        ..ButtonLook::TOOLBAR
-    };
-    style::styled_button("", None, look).style
-}
-
-/// 标签菜单开没开着。
-struct TagMenuOpen;
-
-impl FieldWrite<Popover, bool> for TagMenuOpen {
-    const FIELD: &'static str = "Popover.open";
-
-    fn write(target: &mut Popover, open: bool) {
-        target.open = open;
-    }
-
-    fn differs(target: &Popover, open: &bool) -> bool {
-        target.open != *open
-    }
+    tag_entry(
+        TagEntry {
+            prefix: "inspect-tag",
+            draft,
+            toggled: |open| ShellMessage::Files(FilesMessage::TagMenuToggled(open)),
+            typed: |text| ShellMessage::Files(FilesMessage::SetTagDraft(text)),
+            submitted: |text| ShellMessage::Files(FilesMessage::SubmitTagDraft(text)),
+        },
+        move || tags.with(|view| view.menu_open),
+        locked,
+        body,
+    )
 }
 
 /// 一个仓库标签分组：11px 半粗的分组名，下面是可加的标签片；名字和标签片按「归属」关系隔 `Sm`。

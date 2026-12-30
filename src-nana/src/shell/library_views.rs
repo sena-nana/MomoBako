@@ -295,6 +295,7 @@ impl LibraryViewsState {
                 }
                 _ => Condition::default(),
             }),
+            ..EntryScope::default()
         }
     }
 
@@ -309,6 +310,7 @@ impl LibraryViewsState {
             scope: EntryScope {
                 repo_id: place.repo_id,
                 condition: within(&place.path),
+                ..EntryScope::default()
             },
             fields: vec!["libraryKind".into(), fields::EXTENSION.into()],
             limit: None,

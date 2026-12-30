@@ -35,7 +35,7 @@ fn an_interrupted_operation_is_finished_and_can_be_undone() {
                 }
                 bench
                     .state
-                    .recover_operations(&bench.repo_id)
+                    .recover_operations(&bench.repo_id, &Alone)
                     .expect("recover");
                 bench.assert_consistent(&case);
                 let listed = bench.list();
@@ -72,7 +72,7 @@ fn an_interrupted_undo_is_finished() {
             crashed += 1;
             bench
                 .state
-                .recover_operations(&bench.repo_id)
+                .recover_operations(&bench.repo_id, &Alone)
                 .expect("recover");
             assert_eq!(bench.files(), before, "{case}");
             bench.assert_consistent(&case);
@@ -109,7 +109,7 @@ fn an_interrupted_import_keeps_what_was_written() {
     }));
     bench
         .state
-        .recover_operations(&bench.repo_id)
+        .recover_operations(&bench.repo_id, &Alone)
         .expect("recover");
     let listed = bench.list();
     assert_eq!(listed[0].total, 1);
@@ -282,7 +282,7 @@ fn a_move_that_could_not_be_recorded_is_settled_next_time() {
         fs::remove_file(source).expect("让开");
         bench
             .state
-            .recover_operations(&bench.repo_id)
+            .recover_operations(&bench.repo_id, &Alone)
             .expect("recover");
         assert_eq!(state(), if undoing { "undone" } else { "done" });
         bench.assert_consistent("补记以后");

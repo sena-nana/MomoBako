@@ -1,7 +1,5 @@
 //! 取用的服务调用：备文件和导出是后台长任务，剪贴板、列软件和用软件打开是系统调用，也放到任务线程里。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::EntryTake;
 use crate::backend::services::repository::{TakeRequest, TakeResponse};
@@ -14,10 +12,7 @@ use crate::shell::take::{
 };
 
 /// 执行取用归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.take.take_effects() {
         match effect {
             TakeEffect::Prepare {
@@ -126,7 +121,7 @@ pub(crate) fn effects(
 
 /// 交给系统，成不成都送回归约。
 fn deliver(
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     what: &'static str,
     work: impl FnOnce() -> Result<Written, String> + Send + 'static,
 ) {
@@ -193,7 +188,7 @@ pub(super) fn copy_text(
 #[allow(clippy::too_many_arguments)]
 fn run(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     what: &str,
     ticket: u64,
     mut request: TakeRequest,
@@ -207,7 +202,7 @@ fn run(
     spawn_service(app.services.as_ref(), context, what, failed, |services| {
         // 当场占好编号，任务线程还没轮到它时也能取消。
         let reserved = services.tasks.reserve(task_id(ticket));
-        let host = context.clone();
+        let send_back = context.from_threads();
         let interaction = services.repository_interaction.clone();
         move || {
             let task = match reserved {
@@ -220,14 +215,16 @@ fn run(
                     &mut request,
                     || task.cancelled(),
                     |asset_ids| {
-                        let page = load_content(&interaction, &repo_id, &online.folder, asset_ids);
+                        let (folder, collection) = (&online.folder, online.collection.as_deref());
+                        let page =
+                            load_content(&interaction, &repo_id, folder, collection, asset_ids);
                         page.map(|page| page.rows)
                     },
                 );
             }
             task.submit::<EntryTake>(request, move |result| {
                 let result = result.map(|output| output.result);
-                host.dispatch(ShellMessage::Take(done(result)));
+                send_back(ShellMessage::Take(done(result)));
             });
             ShellMessage::Take(TakeMessage::Queued)
         }

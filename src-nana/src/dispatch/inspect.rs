@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use nana_ui::RuntimeProgramContext;
 use serde_json::Value;
 
 use crate::backend::app::RepositoryQueryService;
@@ -17,7 +16,7 @@ use crate::backend::services::repository::{
 use crate::dispatch::playback_source::{
     MediaRequest as OpenRequest, Opened, Requester, open_media,
 };
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::SourcePrep;
 use crate::shell::inspect_lyrics::{self, LyricHint};
 use crate::shell::media_formats::is_video;
@@ -29,10 +28,7 @@ use crate::shell::{
 use crate::{MomoBakoApplication, decode_preview_pixels, prepare_preview_text};
 
 /// 执行预览和搜索归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.inspect.take_effects() {
         match effect {
             InspectEffect::LoadImage { repo_id, path } => {
@@ -166,7 +162,7 @@ impl ImagePreviewSource for QueryImageSource {
 
 fn dispatch_image(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
 ) {
@@ -253,11 +249,7 @@ struct MediaRequest {
 
 /// 打开音视频：先试流式会话，打不开时整段解码。在线条目先经 `momobako.playback.prepare` 准备播放源，准备失败时
 /// 标成可以重试，预览框给「重试」（`dispatch/playback_source.rs`）。
-fn dispatch_media(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    request: MediaRequest,
-) {
+fn dispatch_media(app: &MomoBakoApplication, context: &impl TaskHost, request: MediaRequest) {
     let MediaRequest {
         repo_id,
         path,
@@ -323,7 +315,7 @@ fn dispatch_media(
 
 fn dispatch_text(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
     markdown: bool,
@@ -361,7 +353,7 @@ fn dispatch_text(
 
 fn dispatch_native(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
     view_id: String,
@@ -391,7 +383,7 @@ fn dispatch_native(
 
 fn dispatch_save(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     asset_id: String,
     expected_version: i64,
@@ -426,7 +418,7 @@ fn dispatch_save(
 /// 恢复到某次修订，结果按保存结果归约。
 fn dispatch_history(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     asset_id: String,
     step: HistoryStep,
@@ -457,7 +449,7 @@ fn dispatch_history(
 /// 刷新重读素材详情。和单击的 `LoadAsset` 分开：结果不改选中路径，也不打开预览。
 fn dispatch_refresh_asset(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     asset_id: String,
 ) {
@@ -476,7 +468,7 @@ fn dispatch_refresh_asset(
 
 fn dispatch_asset(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     asset_id: String,
     ask: u64,
@@ -502,7 +494,7 @@ fn dispatch_asset(
 
 fn dispatch_search(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     generation: u64,
     request: SearchRequest,
 ) {
@@ -534,7 +526,7 @@ fn dispatch_search(
 /// 统计更多条件里各字段的取值。
 fn dispatch_facets(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     generation: u64,
     job: FacetJob,
 ) {
@@ -555,7 +547,7 @@ fn dispatch_facets(
 /// 统计正在改的字段有哪些取值、数值怎么分布。
 fn dispatch_field_profile(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     generation: u64,
     request: FieldProfileRequest,
 ) {
@@ -576,7 +568,7 @@ fn dispatch_field_profile(
 /// 数满足条件的文件，不要取值。
 fn dispatch_text_count(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     generation: u64,
     request: SearchRequest,
 ) {
@@ -598,6 +590,7 @@ fn dispatch_text_count(
                             scope: EntryScope {
                                 repo_id,
                                 condition: request.query.condition,
+                                collection_id: request.query.collection_id,
                             },
                             fields: Vec::new(),
                             limit: None,
@@ -613,7 +606,7 @@ fn dispatch_text_count(
 /// 读失败或服务没起来交回空正文，舞台从「读取歌词...」换成「暂无歌词」，不把预览打成失败。
 fn dispatch_lyrics(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     audio_path: String,
     generation: u64,

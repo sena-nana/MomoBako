@@ -1,8 +1,9 @@
-//! Eagle 资源库里文件以外的东西写进资源库：文件夹保护、快捷入口、动作、标签组、智能文件夹、一件素材的几处位置，
+//! Eagle 资源库里文件以外的东西写进资源库：文件夹保护、快捷入口、动作、标签组、智能文件夹，
 //! 还有 Eagle 做好的缩略图。
 
 use super::super::*;
 use super::plan::*;
+use super::source_adapter::{build_repository_actions, build_tag_groups};
 
 pub(super) const EAGLE_IMPORTER_PLUGIN_SOURCE: &str = "eagle-importer";
 
@@ -73,7 +74,9 @@ pub(super) fn write_repository_actions(
     actions: &[RepositoryActionPlan],
     now: &str,
 ) -> Result<(), String> {
-    for action in actions {
+    let renames = tags::pointers(tx, repo_id).map_err(db_error)?;
+    for mut action in build_repository_actions(actions, now) {
+        renames.action(&mut action);
         tx.execute(
             r#"
             INSERT OR REPLACE INTO repository_actions (
@@ -131,16 +134,19 @@ pub(super) fn write_repository_actions(
 pub(super) fn write_tag_groups(
     tx: &Transaction<'_>,
     repo_id: &LibraryKey,
-    groups: &[TagGroupPlan],
+    plans: &[TagGroupPlan],
     now: &str,
 ) -> Result<(), String> {
-    for group in groups {
+    let mut groups = build_tag_groups(plans);
+    let renames = tags::pointers(tx, repo_id).map_err(db_error)?;
+    renames.groups(&mut groups);
+    for (group, plan) in groups.iter().zip(plans) {
         tx.execute(
             r#"
             INSERT OR REPLACE INTO tag_groups (tag_group_id, repo_id, name, sort_order, created_at, updated_at)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             "#,
-            params![group.tag_group_id, repo_id, group.name, group.sort_order, now, now],
+            params![group.tag_group_id, repo_id, group.name, plan.sort_order, now, now],
         )
         .map_err(db_error)?;
         for (index, tag) in group.tags.iter().enumerate() {
@@ -172,50 +178,13 @@ pub(super) fn write_smart_folders(
     smart_folders: &[SmartFolderPlan],
     now: &str,
 ) -> Result<(), String> {
-    let folders = smart_folders
-        .iter()
-        .map(|plan| plan.record(repo_id.repo_id(), now));
+    let renames = tags::pointers(tx, repo_id).map_err(db_error)?;
+    let folders = smart_folders.iter().map(|plan| {
+        let mut folder = plan.record(repo_id.repo_id(), now);
+        renames.condition(&mut folder.query.condition);
+        folder
+    });
     save_smart_folders(tx, repo_id, folders.collect()).map_err(db_error)
-}
-
-/// 同一件素材放在几个文件夹里的，记成一组：主要的那处和另外几处。
-pub(super) fn write_alias_group(
-    tx: &Transaction<'_>,
-    repo_id: &LibraryKey,
-    eagle_asset_id: &str,
-    primary: (&str, &str),
-    aliases: &[(String, Option<String>)],
-    now: &str,
-) -> Result<(), String> {
-    let group_id = format!(
-        "alias-{}",
-        sha256_hex(&[repo_id.as_bytes(), eagle_asset_id.as_bytes()])
-    );
-    tx.execute(
-        r#"
-        INSERT OR REPLACE INTO asset_alias_groups (alias_group_id, repo_id, source, created_at, updated_at)
-        VALUES (?1, ?2, ?3, ?4, ?4)
-        "#,
-        params![group_id, repo_id, EAGLE_IMPORTER_PLUGIN_SOURCE, now],
-    )
-    .map_err(db_error)?;
-    let aliases = aliases
-        .iter()
-        .filter_map(|(path, asset_id)| Some((path.as_str(), asset_id.as_deref()?, "alias")));
-    for (path, asset_id, role) in std::iter::once((primary.0, primary.1, "primary")).chain(aliases)
-    {
-        tx.execute(
-            r#"
-            INSERT OR REPLACE INTO asset_alias_members (
-              alias_group_id, repo_id, asset_id, path, role, created_at
-            )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-            "#,
-            params![group_id, repo_id, asset_id, path, role, now],
-        )
-        .map_err(db_error)?;
-    }
-    Ok(())
 }
 
 /// 用 Eagle 做好的缩略图，不用再生成一遍。没有也不要紧，用到时会自己生成。

@@ -39,6 +39,56 @@ fn listed(method: &str, answer: serde_json::Value) -> Result<serde_json::Value, 
     answer
 }
 
+/// 挂载用的假来源插件。
+pub(super) const TEST_SOURCE: &str = "user.test-source";
+
+/// 假来源怎么答复：方法名和请求。
+type Answer = Box<dyn FnMut(&str, &serde_json::Value) -> Result<serde_json::Value, String>>;
+
+thread_local! {
+    static TEST_SOURCE_ANSWER: std::cell::RefCell<Option<Answer>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 装上假来源，这个线程上发给它的请求都由 `answer` 答复。它不给本地目录，和挂载的 Eagle 库一样。
+pub(super) fn install_test_source(
+    service_root: &Path,
+    answer: impl FnMut(&str, &serde_json::Value) -> Result<serde_json::Value, String> + 'static,
+) {
+    TEST_SOURCE_ANSWER.with(|slot| *slot.borrow_mut() = Some(Box::new(answer)));
+    let folder = runtime_plugins_dir(service_root).join("test-source");
+    fs::create_dir_all(&folder).expect("plugin folder");
+    let manifest = serde_json::json!({
+        "pluginId": TEST_SOURCE, "name": "Test Source", "version": "1.0.0",
+        "type": { "layer": "source", "kind": "filesystem" },
+        "kind": "filesystem", "category": "source", "description": "Test source.",
+        "capabilities": ["browse", "read", "sync"], "enabled": true, "sdk": "backend",
+        "entry": {}, "source": "system", "runtime": "manifest-only",
+        "permissions": ["filesystem:read", "filesystem:write"], "contributes": {},
+        "compat": { "sdkVersion": "1" }, "status": "ready"
+    });
+    fs::write(folder.join("manifest.json"), manifest.to_string()).expect("manifest");
+    let catalog = plugin_catalog(service_root);
+    let known = catalog.registrations.values().map(|entry| &entry.manifest);
+    let known = known.collect::<Vec<_>>();
+    assert!(catalog.manifest(TEST_SOURCE).is_some(), "{known:?}");
+}
+
+pub(super) fn test_source_answers(plugin_id: &str) -> bool {
+    plugin_id == TEST_SOURCE && TEST_SOURCE_ANSWER.with(|slot| slot.borrow().is_some())
+}
+
+pub(crate) fn call_test_source(
+    plugin_id: &str,
+    method: &str,
+    payload: &serde_json::Value,
+) -> Option<Result<serde_json::Value, String>> {
+    if plugin_id != TEST_SOURCE {
+        return None;
+    }
+    TEST_SOURCE_ANSWER.with(|slot| Some(slot.borrow_mut().as_mut()?(method, payload)))
+}
+
 /// 这个线程上，直接放进插件目录的包也查官方前缀，和正式版一样。
 pub(super) fn check_loose_plugin_ids() {
     CHECKS_LOOSE_PLUGIN_IDS.with(|on| on.set(true));
@@ -58,6 +108,28 @@ pub(crate) fn disable_local_filesystem_adapter() {
 
 pub(crate) fn local_filesystem_adapter_enabled() -> bool {
     LOCAL_FILESYSTEM_ADAPTER_ENABLED.with(Cell::get)
+}
+
+/// 挂载的 Eagle 资源库，和真的插件一样从 Eagle 的 JSON 读，只读不写。
+pub(crate) fn call_eagle_library(
+    method: &str,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let root = PathBuf::from(payload_str(&payload, "repoRoot"));
+    if matches!(
+        method,
+        "filesystem.ensureAttachable" | "filesystem.prepareRepositoryRoot"
+    ) {
+        return Ok(serde_json::json!({}));
+    }
+    let snapshot = eagle_import::source_adapter::build_eagle_source_snapshot(&root)?;
+    match method {
+        "filesystem.listFiles" => serde_json::to_value(snapshot.files),
+        "filesystem.listTree" => serde_json::to_value(snapshot.tree),
+        "filesystem.describeRepositoryState" => serde_json::to_value(snapshot.repository_state),
+        _ => return Err(format!("unsupported filesystem plugin method: {method}")),
+    }
+    .map_err(json_error)
 }
 
 pub(crate) fn call_local_filesystem(

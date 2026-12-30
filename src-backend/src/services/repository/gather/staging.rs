@@ -42,7 +42,6 @@ pub(super) struct Parcel {
     #[serde(default)]
     pub(super) origins: Origins,
     pub(super) tags: Vec<String>,
-    pub(super) companions: Vec<Companion>,
     /// 和不和库里的比。
     pub(super) compare: bool,
     pub(super) trashed: bool,
@@ -50,16 +49,6 @@ pub(super) struct Parcel {
     /// 是从库里哪儿复制来的。
     pub(super) copied_from: Option<String>,
     /// 定下来放在哪，进库以前写好；断电以后靠它知道放没放。
-    pub(super) target: Option<String>,
-}
-
-/// 同一份内容的另一处。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct Companion {
-    pub(super) staged: String,
-    pub(super) parent: String,
-    pub(super) name: String,
-    pub(super) linked: bool,
     pub(super) target: Option<String>,
 }
 

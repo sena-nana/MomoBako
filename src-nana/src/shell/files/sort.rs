@@ -3,11 +3,14 @@
 //! 排序由后端在分页以前做（`docs/api-design.md` 的 `sort`），这里不重排已经读回的行。默认顺序（名称升序）
 //! 不带 `sort`，和一直以来的请求一样。按来源顺序分页的资源库不能排，见 `FileContext::sortable`。
 
+use std::collections::HashMap;
+
 use crate::backend::services::repository::{FileBrowserSnapshot, SearchSort};
 
+use super::super::collections::{Place, Unrecorded};
 use super::super::field_labels::field_label;
 use super::browse::{BrowsePending, INITIAL_PAGE_SIZE};
-use super::{DisplayMode, FileContext, FilesEffect, FilesState};
+use super::{DisplayMode, FileContext, FileRow, FilesEffect, FilesState};
 
 /// 请求里元数据字段的前缀。
 const METADATA_PREFIX: &str = "metadata.";
@@ -25,6 +28,8 @@ pub enum SortField {
     Rating,
     Path,
     Random,
+    /// 用户自己排的先后，只有合集和文件夹里有（`collections/order.rs`）。
+    Manual,
     /// 元数据里的一个键，由资源库类型插件声明（`shell/library_fields.rs`）。
     Metadata(String),
 }
@@ -60,6 +65,7 @@ impl SortField {
             Self::Rating => "评分",
             Self::Path => "位置",
             Self::Random => "随机",
+            Self::Manual => "我排的顺序",
             Self::Metadata(key) => field_label(key),
         }
     }
@@ -75,6 +81,7 @@ impl SortField {
             Self::Rating => "rating".into(),
             Self::Path => "path".into(),
             Self::Random => "random".into(),
+            Self::Manual => "manual".into(),
             Self::Metadata(key) => format!("{METADATA_PREFIX}{key}"),
         }
     }
@@ -83,7 +90,10 @@ impl SortField {
         match raw.strip_prefix(METADATA_PREFIX) {
             Some("") => None,
             Some(key) => Some(Self::Metadata(key.to_string())),
-            None => Self::FOUND.into_iter().find(|field| field.value() == raw),
+            None => {
+                let mut fields = Self::FOUND.into_iter().chain([Self::Manual]);
+                fields.find(|field| field.value() == raw)
+            }
         }
     }
 }
@@ -154,7 +164,7 @@ impl FileSort {
     /// 方向在句子里怎么说：「从高到低」。
     pub fn direction_text(&self) -> &'static str {
         match (&self.field, self.descending) {
-            (SortField::Random, _) => "",
+            (SortField::Random | SortField::Manual, _) => "",
             (SortField::Rating, true) => "从高到低",
             (SortField::Rating, false) => "从低到高",
             (SortField::SizeBytes, true) => "从大到小",
@@ -173,16 +183,118 @@ impl FileSort {
 }
 
 impl FilesState {
-    /// 列表实际用的排序。段落按收集时间倒序分段，不看用户选的排序；换回别的展示方式时照旧。
+    /// 正在看的目录实际用的排序，见 [`Self::order_at`]。
     pub(in crate::shell) fn order(&self) -> FileSort {
+        self.order_at(&self.current_path, self.trash)
+    }
+
+    /// 读 `path` 用的排序。段落按收集时间倒序分段，不看用户选的排序，换回别的展示方式时照旧；手动排过的文件夹
+    /// 照自己的次序，别的都用同一个。
+    pub(in crate::shell) fn order_at(&self, path: &str, trash: bool) -> FileSort {
         if self.display_mode == DisplayMode::Timeline {
             FileSort {
                 field: SortField::Metadata("addedToLibraryAt".into()),
                 descending: true,
             }
+        } else if !trash && self.manual_folders.contains(path) {
+            FileSort {
+                field: SortField::Manual,
+                descending: false,
+            }
         } else {
             self.sort.clone()
         }
+    }
+
+    /// 照手动次序看的文件夹换成这些。变了返回真。
+    /// 每条消息归约完都来问，先比再抄。`folders` 要排好先后。
+    pub(in crate::shell) fn set_manual_folders<'a>(
+        &mut self,
+        folders: impl Iterator<Item = &'a String> + Clone,
+    ) -> bool {
+        let changed = !self.manual_folders.iter().eq(folders.clone());
+        if changed {
+            self.manual_folders = folders.cloned().collect();
+        }
+        changed
+    }
+
+    /// 眼前的列表当场排好了，后端还在记：这一处先不重读，在途的读取也不用。别处没记好的照样挡着，
+    /// 各自定下来才放开（[`Self::release_order`]）。
+    pub(in crate::shell) fn hold_order(&mut self, at: Unrecorded) {
+        self.order_held.insert(at);
+        self.shown_sort = self.order().request();
+        self.pending = None;
+        self.loading_more = false;
+    }
+
+    /// 这一处定下来了，不管现在看着哪里都不再挡。
+    pub(in crate::shell) fn release_order(&mut self, at: &Unrecorded) {
+        self.order_held.remove(at);
+    }
+
+    /// 这个文件夹的次序还没记好，静默读回来的不全。回收站没有自己的次序；眼前列着的不是照手动排的（换成了
+    /// 时间线、刚换回来）时没有要护着的，照常读。
+    pub(super) fn holds_order(&self, repo_id: Option<&str>, path: &str, trash: bool) -> bool {
+        let order = self.order_at(path, trash);
+        !trash
+            && order.field == SortField::Manual
+            && self.shown_sort == order.request()
+            && self.order_held.iter().any(|held| {
+                repo_id == Some(held.repo_id.as_str())
+                    && matches!(&held.place, Place::Folder(folder) if folder == path)
+            })
+    }
+
+    /// `place` 的次序变了，眼前看的不是它：列着的正是这个文件夹的，露出来时要重读。
+    pub(in crate::shell) fn note_order_changed(&mut self, place: &Place) {
+        if matches!(place, Place::Folder(folder) if *folder == self.current_path) {
+            self.note_rows_stale();
+        }
+    }
+
+    /// 眼前的列表里把 `moved` 照给的先后挪到 `before` 前面；没有 `before` 时排到最后一个 `ours` 后面。
+    ///
+    /// 每行最多挪两次：先取出要挪的、别的往前靠，再整段插进去。十万行时也只走一遍。
+    pub(in crate::shell) fn rearrange(
+        &mut self,
+        ctx: &FileContext,
+        moved: &[String],
+        before: Option<&str>,
+        ours: impl Fn(&FileRow) -> bool,
+    ) {
+        let ranks = moved.iter().enumerate();
+        let ranks = ranks
+            .map(|(rank, id)| (id.as_str(), rank))
+            .collect::<HashMap<_, _>>();
+        let rows: &mut Vec<FileRow> = if ctx.is_virtual() {
+            &mut self.virtual_rows
+        } else {
+            &mut self.rows
+        };
+        let mut taken = Vec::with_capacity(moved.len());
+        rows.retain_mut(|row| {
+            let rank = row.asset_id.as_deref().and_then(|id| ranks.get(id));
+            if let Some(rank) = rank {
+                taken.push((*rank, std::mem::take(row)));
+            }
+            rank.is_none()
+        });
+        taken.sort_by_key(|(rank, _)| *rank);
+        let at = match before {
+            Some(id) => rows
+                .iter()
+                .position(|row| row.asset_id.as_deref() == Some(id)),
+            None => rows.iter().rposition(ours).map(|last| last + 1),
+        };
+        let at = at.unwrap_or(rows.len());
+        rows.splice(at..at, taken.into_iter().map(|(_, row)| row));
+    }
+
+    /// 只记下选了什么排序并存盘，列表先不动。
+    pub(in crate::shell) fn keep_sort(&mut self, sort: FileSort) {
+        self.sort = sort;
+        self.effects.push(FilesEffect::PersistDisplayMode);
     }
 
     /// 换展示方式并存盘。进出段落时排序跟着变，重读当前目录。
@@ -272,13 +384,16 @@ impl FilesState {
 
     /// 快照是不是换排序以前请求的。
     ///
-    /// 换排序总会重读，所以过期的那一份丢掉就行，在途的读取照旧等着。不能排的资源库没有顺序可比，
-    /// 从不过期。
+    /// 换排序总会重读，次序记好以后也会，所以过期的那一份丢掉就行，在途的读取照旧等着。不能排的资源库没有顺序可比，
+    /// 从不过期。次序没记好的那一处也不用静默读回来的；离开以后又打开它时列表空着，先看读到的。
     pub(in crate::shell) fn stale_order(
         &self,
         ctx: &FileContext,
         snapshot: &FileBrowserSnapshot,
     ) -> bool {
-        ctx.sortable && !ctx.is_virtual() && snapshot.sort != self.order().request()
+        let order = self.order_at(&snapshot.current_path, ctx.trash);
+        let held = !self.loading
+            && self.holds_order(Some(&snapshot.repo_id), &snapshot.current_path, ctx.trash);
+        ctx.sortable && !ctx.is_virtual() && (held || snapshot.sort != order.request())
     }
 }

@@ -77,6 +77,7 @@ pub(super) fn scope(repo_id: &str, folder: &str, facets: &[(&str, &str)]) -> Ent
     EntryScope {
         repo_id: repo_id.to_string(),
         condition: Condition::all(std::iter::once(folder).chain(facets)),
+        ..EntryScope::default()
     }
 }
 

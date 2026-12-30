@@ -1,7 +1,7 @@
 //! 文件页对话框投影的单测：取值、同一状态两次投影相等，以及哪些消息改投影、哪些不改。
 
-use super::{HardlinkView, TextDialogView};
-use crate::shell::files::{FileDialog, FilesMessage, HardlinkPrompt};
+use super::TextDialogView;
+use crate::shell::files::FileDialog;
 use crate::shell::{ShellMessage, ShellViewModel};
 
 fn scene(name: &str) -> ShellViewModel {
@@ -49,35 +49,10 @@ fn text_dialog_projection_follows_the_dialog_kind_and_the_file_service() {
         TextDialogView::project(&model).map(|view| view.title),
         Some("从 Eagle 剪切导入".to_string())
     );
-    model.files.dialog = FileDialog::Hardlink;
+    model.files.dialog = FileDialog::OrganizePlan;
     assert_eq!(
         TextDialogView::project(&model),
         None,
-        "硬链接确认不是文本对话框"
-    );
-}
-
-#[test]
-fn hardlink_projection_moves_to_the_next_prompt() {
-    let mut model = scene("hardlink-dialog");
-    let view = HardlinkView::project(&model).expect("硬链接确认开着");
-    assert_eq!(
-        (view.existing_path.as_str(), view.new_path.as_str()),
-        ("cover.png", "inbox/cover.png")
-    );
-    assert_eq!(view.confirm, "加入关联");
-    model.files.present_hardlink(HardlinkPrompt {
-        id: "link-2".into(),
-        new_path: "inbox/page.pdf".into(),
-        existing_path: "notes/page.pdf".into(),
-        size_label: "1.8 KB".into(),
-    });
-    let next = HardlinkView::project(&model).expect("硬链接确认开着");
-    assert_eq!(next.new_path, "inbox/page.pdf", "队列换了一条，投影跟着换");
-    model.reduce(ShellMessage::Files(FilesMessage::SkipHardlink));
-    assert_eq!(
-        HardlinkView::project(&model),
-        None,
-        "跳过最后一条后对话框关掉"
+        "整理的对话框不是文本对话框"
     );
 }

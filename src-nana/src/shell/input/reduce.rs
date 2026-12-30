@@ -6,6 +6,7 @@ use crate::backend::services::repository::GatherMethod;
 use crate::host_api::openable_url;
 use crate::shell::admin::AdminMessage;
 use crate::shell::archive_page;
+use crate::shell::collections;
 use crate::shell::files::FileContext;
 use crate::shell::gather::{self, Offered};
 use crate::shell::launch_page;
@@ -17,9 +18,9 @@ use super::support::{
     DIALOG_SOURCE_CACHE_ID, DIALOG_TAKE_ARCHIVE_ID, DIALOG_TAKE_FOLDER_ID, DIALOG_TAKE_PROGRAM_ID,
     DIALOG_THUMBNAIL_ID, DIALOG_WATCH_ID, EXTERNAL_DRAG_SWITCH_DISTANCE, can_drag_entries,
     dropped_source_paths, filter_external_import_paths, internal_drag_distance,
-    normalize_move_paths, resolve_drop_target, should_delegate_to_external_drag,
+    normalize_move_paths, should_delegate_to_external_drag,
 };
-use super::{HostDragPhase, InputMessage, InternalSession, groups};
+use super::{HostDragPhase, InputMessage, InternalSession, groups, placing};
 use crate::shell::take::{self, Exit, ExportMessage, OpenMessage, TakeMessage};
 use crate::shell::{ShellMessage, ShellViewModel, WorkspacePanel};
 
@@ -70,7 +71,6 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: InputMessage) {
             y,
             writable,
             trash,
-            smart_folder,
             backend_kind,
             hover_folder,
             over_browser,
@@ -82,7 +82,6 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: InputMessage) {
             y,
             writable,
             trash,
-            smart_folder,
             &backend_kind,
             hover_folder,
             over_browser,
@@ -94,7 +93,9 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: InputMessage) {
             bounds_height,
             hover_folder,
             over_browser,
+            spot,
         } => {
+            placing::update(model, spot, hover_folder.as_deref());
             drag_move(
                 model,
                 x,
@@ -104,12 +105,17 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: InputMessage) {
                 hover_folder,
                 over_browser,
             );
+            if model.input.internal_active {
+                placing::look(model, (x, y));
+            }
         }
         InputMessage::EntryDragEnd {
             hover_folder,
             over_browser,
+            spot,
             has_pointer,
         } => {
+            placing::update(model, spot, hover_folder.as_deref());
             drag_end(model, hover_folder, over_browser, has_pointer);
         }
         InputMessage::WindowPointerLeave { x, y } => pointer_leave(model, x, y),
@@ -268,7 +274,6 @@ fn begin_drag(
     y: f32,
     writable: bool,
     trash: bool,
-    smart_folder: bool,
     backend_kind: &str,
     hover_folder: Option<String>,
     over_browser: bool,
@@ -292,6 +297,7 @@ fn begin_drag(
         model.files.complete_groups(&context);
         model.files.selected_paths().to_vec()
     };
+    let assets = collections::members::assets_of(model, &drag_paths);
     model.input.dragged_paths = drag_paths.clone();
     model.input.internal_active = true;
     model.input.session = Some(InternalSession {
@@ -299,22 +305,23 @@ fn begin_drag(
         start_y: y,
         last_x: x,
         last_y: y,
-        paths: drag_paths,
+        paths: drag_paths.into(),
+        assets: assets.into(),
+        cards: Default::default(),
         delegated: false,
-        movable: can_drag_entries(writable, trash, smart_folder, backend_kind),
+        movable: can_drag_entries(writable, trash, backend_kind),
         groups: None,
     });
     store_hover(model, hover_folder, over_browser);
 }
 
 fn store_hover(model: &mut ShellViewModel, hover_folder: Option<String>, over_browser: bool) {
-    // 改不了的资源库和智能文件夹里的只能拖出去，库里没有能放的地方。
+    // 改不了的资源库只能拖出去，库里没有能放的地方。
     let session = model.input.session.as_ref();
     if !session.is_some_and(|session| session.movable) {
         return;
     }
-    let current = model.files.current_path.clone();
-    let next = resolve_drop_target(hover_folder.as_deref(), over_browser, &current);
+    let next = placing::folder_under(model, hover_folder.as_deref(), over_browser);
     if model.input.hover_folder != next {
         model.input.hover_folder = next;
         model.mark_surface_dirty();
@@ -380,13 +387,16 @@ fn drag_end(
         model.input.finish_internal();
         return;
     };
-    if session.delegated || !session.movable {
+    if session.delegated {
+        model.input.finish_internal();
+        return;
+    }
+    if placing::finish(model) || !session.movable {
         model.input.finish_internal();
         return;
     }
     let target = if has_pointer {
-        let current = model.files.current_path.clone();
-        resolve_drop_target(hover_folder.as_deref(), over_browser, &current)
+        placing::folder_under(model, hover_folder.as_deref(), over_browser)
     } else {
         model.input.hover_folder.clone()
     };

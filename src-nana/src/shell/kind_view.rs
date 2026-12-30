@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::ShellViewModel;
 use super::conditions::{items_of, only_kind};
-use super::files::{FileContext, fold};
+use super::files::{FileContext, FileRow, fold};
 use super::plugin_ui::{KindSource, LoadedUi};
 use super::workspace::WorkspacePanel;
 use crate::backend::services::repository::PluginManifest;
@@ -120,6 +120,18 @@ fn chosen<'a>(model: &'a ShellViewModel, kind: &str) -> Option<&'a KindSource> {
     sources.iter().find(|source| source.official)
 }
 
+/// 在合集里看的一句话：「42 项，来自 5 个文件夹」。合集里的素材分散在各处，写出来才知道文件没动过地方。
+fn collection_subline(rows: &[&FileRow]) -> String {
+    let folders = rows
+        .iter()
+        .map(|row| row.path.rsplit_once('/').map_or("", |(folder, _)| folder))
+        .collect::<std::collections::HashSet<_>>();
+    match folders.len() {
+        0 => "0 项".into(),
+        count => format!("{} 项，来自 {count} 个文件夹", rows.len()),
+    }
+}
+
 /// 按条件看网格时的一句话：「38 个系列」，几种类型混在一起时写「214 项，各种类型都在」。条件写在标题里，
 /// 这里不重复。查询还没回来时为空。
 pub(super) fn filter_subline(model: &ShellViewModel) -> String {
@@ -128,6 +140,9 @@ pub(super) fn filter_subline(model: &ShellViewModel) -> String {
     }
     let ctx = FileContext::from_model(model);
     let rows = model.files.listed_rows(&ctx);
+    if super::collections::shown(model).is_some() {
+        return collection_subline(&rows);
+    }
     // 只看一种类型时，没凑成组的单个文件也算一个系列。
     let label = rows
         .iter()

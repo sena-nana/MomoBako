@@ -65,7 +65,7 @@ fn restore_displaced_record(
     }
 }
 
-/// 文件改名或换位置以后，把它的素材记录、缩略图、硬链接关联和待确认的硬链接都换到新路径。
+/// 文件改名或换位置以后，把它的素材记录、缩略图和硬链接关联都换到新路径。
 /// `moved` 是这次整个动了的那个文件或文件夹。
 pub(super) fn rename_file_asset_record(
     tx: &Transaction<'_>,
@@ -90,15 +90,6 @@ pub(super) fn rename_file_asset_record(
         r#"
         UPDATE entry_thumbnails SET path = ?3
         WHERE repo_id = ?1 AND path = ?2 AND kind = 'file'
-        "#,
-        params![repo_id, source_path, target_path],
-    )?;
-    tx.execute(
-        r#"
-        UPDATE hardlink_candidates
-        SET new_path = CASE new_path WHEN ?2 THEN ?3 ELSE new_path END,
-            existing_path = CASE existing_path WHEN ?2 THEN ?3 ELSE existing_path END
-        WHERE repo_id = ?1 AND (new_path = ?2 OR existing_path = ?2)
         "#,
         params![repo_id, source_path, target_path],
     )?;

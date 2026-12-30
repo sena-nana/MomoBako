@@ -6,6 +6,7 @@
 
 use super::super::archive_page;
 use super::super::asset_key::AssetKey;
+use super::super::collections;
 use super::super::files_view;
 use super::super::gather;
 use super::super::input;
@@ -15,19 +16,13 @@ use super::super::player::PlayerMessage;
 use super::super::player::yield_files;
 use super::super::sidebar::{GapMessage, SidebarMessage};
 use super::super::status::FailureSource;
+use super::super::tags::old_name;
 use super::super::workspace::{WorkspaceEffect, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
 use super::{
     FileContext, FileDialog, FileRow, FilesEffect, FilesMessage, FilesState, SelectionMode,
 };
 use crate::backend::services::repository::AssetDetail;
-
-/// 文件页里 Escape 能关掉的一层。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FilesLayer {
-    Hardlink,
-    Dialog,
-}
 
 impl FilesState {
     pub(in crate::shell) fn reduce(&mut self, ctx: &FileContext, message: FilesMessage) {
@@ -59,7 +54,10 @@ impl FilesState {
             // 要按列表排法找目标行，在 `reduce` 里算。
             FilesMessage::MoveSelection(_) => {}
             // 结果要连带重读检视和摘要，在 `reduce` 里处理。
-            FilesMessage::Batch(_) | FilesMessage::RenameBatch(_) | FilesMessage::Organize(_) => {}
+            FilesMessage::Batch(_)
+            | FilesMessage::SourceEdit(_)
+            | FilesMessage::RenameBatch(_)
+            | FilesMessage::Organize(_) => {}
             FilesMessage::OpenRow(path) => self.open_row_message(ctx, &path),
             FilesMessage::OpenEntryMenu { path, x, y } => self.open_entry_menu(ctx, &path, x, y),
             FilesMessage::CloseEntryMenu => self.close_entry_menu(),
@@ -75,9 +73,9 @@ impl FilesState {
             FilesMessage::ExitPreview => {
                 eprintln!("Nana 预览返回要由壳层按正在看的文件收起");
             }
-            FilesMessage::SetTagDraft(value) => self.tag_draft = value,
-            // 这两条要改检视草稿，在 `reduce` 里转成检视消息。
-            FilesMessage::ToggleTagMenu
+            // 打的标签名按素材记，在 `reduce` 里交给 `tags/old_name.rs`。
+            FilesMessage::SetTagDraft(_)
+            | FilesMessage::ToggleTagMenu
             | FilesMessage::TagMenuToggled(_)
             | FilesMessage::SubmitTagDraft(_) => {}
             // 选中以后还要打开检视的标签菜单，播放归播放器管，都在 `reduce` 里处理。
@@ -127,12 +125,6 @@ impl FilesState {
             FilesMessage::EmptyTrash => {
                 self.mutate_trash(ctx, "empty", Vec::new(), None);
             }
-            FilesMessage::SkipHardlink => {
-                self.skip_hardlink();
-            }
-            FilesMessage::ConfirmHardlink => {
-                self.confirm_hardlink(ctx);
-            }
             FilesMessage::MutationSnapshot {
                 result,
                 created_name,
@@ -144,7 +136,6 @@ impl FilesState {
             FilesMessage::ProtocolFinished {
                 result,
                 reload,
-                hardlinks,
                 folder_tree,
                 ..
             } => {
@@ -154,23 +145,10 @@ impl FilesState {
                 } else if folder_tree.is_some() {
                     eprintln!("Nana 协议失败，不把文件夹树写入侧栏");
                 }
-                self.note_protocol_finished(ctx, result, reload, hardlinks);
+                self.note_protocol_finished(ctx, result, reload);
             }
             // 结果要写进工具页，由壳层入口处理。
             FilesMessage::EagleImportSettled { .. } => {}
-            FilesMessage::HardlinksLoaded { epoch, result } => self.note_hardlinks(epoch, result),
-            FilesMessage::HardlinksRefreshed { epoch, result } => {
-                self.note_hardlinks_silent(epoch, result)
-            }
-            FilesMessage::HardlinksChecked {
-                epoch,
-                result: Ok(prompts),
-            } => self.note_hardlinks_synced(epoch, prompts),
-            FilesMessage::HardlinksChecked {
-                epoch,
-                result: Err(error),
-            } => self.note_hardlinks_check_failed(epoch, &error),
-            FilesMessage::HardlinkConfirmed { result, .. } => self.note_hardlink_confirmed(result),
             FilesMessage::NoteError(error) => self.note_error(error),
             FilesMessage::ThumbnailSaved { repo_id, path, .. }
                 if ctx.repo_id.as_ref() != Some(&repo_id) =>
@@ -195,17 +173,9 @@ impl FilesState {
         }
     }
 
-    /// Escape 现在能关掉文件页的哪一层：硬链接确认、文件对话框（右键菜单开着时 Escape 由
-    /// 框架交给菜单）。变更进行中的对话框和处理中的硬链接确认（含确认以后等候选重读）不关，
-    /// 没有可关的为 `None`。
-    pub(crate) fn escape_layer(&self) -> Option<FilesLayer> {
-        if self.dialog == FileDialog::Hardlink {
-            (!self.hardlink_busy()).then_some(FilesLayer::Hardlink)
-        } else if self.dialog != FileDialog::Closed && !self.mutating {
-            Some(FilesLayer::Dialog)
-        } else {
-            None
-        }
+    /// Escape 现在能不能关掉文件页的对话框（右键菜单开着时 Escape 由框架交给菜单）。变更进行中的不关。
+    pub(crate) fn dialog_escapes(&self) -> bool {
+        self.dialog != FileDialog::Closed && !self.mutating
     }
 
     /// 元数据保存读回的素材：同一素材的文件行（当前目录和智能文件夹结果里的）换上读回的元数据和索引标签。
@@ -225,13 +195,9 @@ impl FilesState {
         self.edit_assets(|id| id == asset_id, edit);
     }
 
-    /// Escape 关掉文件页最上面的一层，顺序见 [`Self::escape_layer`]。没有可关的返回 false，交给壳层继续处理。
+    /// Escape 关掉文件页的对话框。没有可关的返回 false，交给壳层继续处理。
     pub(crate) fn dismiss_overlay(&mut self) -> bool {
-        match self.escape_layer() {
-            Some(FilesLayer::Hardlink) => self.skip_hardlink(),
-            Some(FilesLayer::Dialog) => self.close_dialog(),
-            None => false,
-        }
+        self.dialog_escapes() && self.close_dialog()
     }
 }
 
@@ -283,7 +249,9 @@ fn by_library_view(
 ) -> Option<Option<ShellMessage>> {
     let taken = match message {
         FilesMessage::SetSort(sort) => {
-            let taken = model.set_found_sort(sort) || model.library_views.set_sort(sort.clone());
+            let taken = collections::order::choose(model, sort)
+                || model.set_found_sort(sort)
+                || model.library_views.set_sort(sort.clone());
             return taken.then_some(None);
         }
         FilesMessage::RetryLibraryView => LibraryViewMessage::Retry,
@@ -388,12 +356,12 @@ pub(in crate::shell) fn reduce(
             return None;
         }
     }
-    if let FilesMessage::HardlinkConfirmed { repo_id, result } = message {
-        super::hardlink::finish_confirm(model, &repo_id, result);
-        return None;
-    }
     if let FilesMessage::Batch(message) = message {
         super::batch::reduce(model, message);
+        return None;
+    }
+    if let FilesMessage::SourceEdit(message) = message {
+        super::source_edit::reduce(model, message);
         return None;
     }
     if let FilesMessage::ContentLoaded { repo_id, result } = message {
@@ -436,12 +404,9 @@ pub(in crate::shell) fn reduce(
             Ok(_) => Ok(()),
             Err(error) => Err(error),
         };
-        model.files.note_protocol_finished(
-            &FileContext::from_model(model),
-            protocol,
-            reload,
-            false,
-        );
+        model
+            .files
+            .note_protocol_finished(&FileContext::from_model(model), protocol, reload);
         if reload {
             // Eagle 导入成功后同样重读摘要。
             queue_snapshot_after_file_change(model, false);
@@ -455,7 +420,6 @@ pub(in crate::shell) fn reduce(
     }
     match &message {
         FilesMessage::ToggleTagMenu => {
-            model.files.tag_draft.clear();
             let next = if model.inspect.tag_menu_open() {
                 InspectMessage::CloseTagMenu
             } else {
@@ -467,7 +431,6 @@ pub(in crate::shell) fn reduce(
             if *open == model.inspect.tag_menu_open() {
                 return None;
             }
-            model.files.tag_draft.clear();
             let next = if *open {
                 InspectMessage::OpenTagMenu
             } else {
@@ -476,17 +439,16 @@ pub(in crate::shell) fn reduce(
             return Some(ShellMessage::Inspect(next));
         }
         FilesMessage::PlayEntry(path) => return play_entry(model, path),
+        FilesMessage::SetTagDraft(value) => {
+            old_name::set_asset_draft(model, value.clone());
+            return None;
+        }
         FilesMessage::SubmitTagDraft(value) => {
-            let tag = value.trim().to_string();
-            if tag.is_empty() {
-                return None;
+            match model.inspect.current_asset() {
+                Some(asset) => old_name::ask(model, old_name::Place::Asset(asset), value.clone()),
+                None => eprintln!("Nana 没有正在看的素材，不加标签：{value}"),
             }
-            if model.inspect.held() {
-                eprintln!("Nana 正在写整组，写完再加标签");
-                return None;
-            }
-            model.files.tag_draft.clear();
-            return Some(ShellMessage::Inspect(InspectMessage::AddTag(tag)));
+            return None;
         }
         FilesMessage::CreateFolderHere => {
             let context = FileContext::from_model(model);
@@ -554,7 +516,6 @@ pub(in crate::shell) fn reduce(
                 row.asset_id.clone()
             });
             model.files.detail_hidden = false;
-            model.files.tag_draft.clear();
             match context.repo_id.as_ref().zip(asset_id) {
                 Some((repo_id, asset_id)) => {
                     let asset = AssetKey::new(repo_id, asset_id);

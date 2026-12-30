@@ -1,17 +1,11 @@
 //! 把「连着的程序」的请求交给系统服务：读名单、出配对码、断开。回答都是整份名单，回到 `shell/clients.rs`。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
-use crate::dispatch::task_guard::spawn_service;
-use crate::shell::ShellMessage;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::clients::{ClientsMessage, ClientsRequest, clients_message};
 
 /// 执行归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for (generation, request) in app.shell.clients.take_effects() {
         let loaded = move |result| clients_message(ClientsMessage::Loaded { generation, result });
         spawn_service(

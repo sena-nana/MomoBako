@@ -427,13 +427,17 @@ pub(crate) fn word_action(
     state: impl Fn() -> Option<bool> + Send + Clone + 'static,
     message: impl Fn() -> Option<crate::shell::ShellMessage> + Send + 'static,
 ) -> AnyView {
-    action(
-        word_button(label),
-        key,
-        move || label.into(),
-        state,
-        message,
-    )
+    counted_action(key, move || label.into(), state, message)
+}
+
+/// 同 [`word_action`]，字会变，例如带着数目。
+pub(crate) fn counted_action(
+    key: impl Into<String>,
+    label: impl Fn() -> String + Send + Clone + 'static,
+    state: impl Fn() -> Option<bool> + Send + Clone + 'static,
+    message: impl Fn() -> Option<crate::shell::ShellMessage> + Send + 'static,
+) -> AnyView {
+    action(word_button(untrack(&label)), key, label, state, message)
 }
 
 /// 句子里或段落末尾的一个动作，像链接一样只有字。`state` 是 `None` 时不占位，否则是能不能点。
@@ -444,15 +448,34 @@ pub(crate) fn text_action(
     state: impl Fn() -> Option<bool> + Send + Clone + 'static,
     message: impl Fn() -> Option<crate::shell::ShellMessage> + Send + 'static,
 ) -> AnyView {
-    let look = ButtonLook {
+    let button = styled_button(untrack(&label), None, text_look(role));
+    action(button, key, label, state, message)
+}
+
+/// 几个动作里最要紧的那个，字加粗，其余同 [`text_action`]。
+pub(crate) fn strong_action(
+    key: impl Into<String>,
+    label: &'static str,
+    role: SemanticColorRole,
+    state: impl Fn() -> Option<bool> + Send + Clone + 'static,
+    message: impl Fn() -> Option<crate::shell::ShellMessage> + Send + 'static,
+) -> AnyView {
+    let mut button = styled_button(label, None, text_look(role));
+    crate::theme_map::control_weight(
+        std::sync::Arc::make_mut(&mut button.style.layout),
+        TextWeight::Semibold,
+    );
+    action(button, key, move || label.into(), state, message)
+}
+
+fn text_look(role: SemanticColorRole) -> ButtonLook {
+    ButtonLook {
         height: Height::Px(WORD_HEIGHT),
         padding_x: Inset::None,
         foreground: role,
         radius: RadiusTier::Xs,
         ..ButtonLook::TOOLBAR
-    };
-    let button = styled_button(untrack(&label), None, look);
-    action(button, key, label, state, message)
+    }
 }
 
 fn action(

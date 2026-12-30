@@ -6,7 +6,7 @@
 
 use super::super::repo_operation::{OperationPatch, OperationStart};
 use super::{FileContext, FileDialog, FilesEffect, FilesState};
-use crate::backend::services::repository::OperationRequest;
+use crate::backend::services::repository::{DuplicateMergeRequest, OperationRequest};
 
 /// 文件变更在任务弹层里的进度行：开始时的种类、阶段和百分比，以及协议完成以后那一步。
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +130,17 @@ impl FilesState {
         });
     }
 
+    /// 交出一次合并，有结果以前锁住别的变更。`paths` 是要进回收站的。它在任务弹层里自己有一行。
+    pub(in crate::shell) fn merge_duplicates(
+        &mut self,
+        request: DuplicateMergeRequest,
+        paths: Vec<String>,
+    ) {
+        self.begin(None);
+        self.effects
+            .push(FilesEffect::MergeDuplicates { request, paths });
+    }
+
     /// 撤销或重做有结果了：解锁，换了位置的行和选择跟到新路径。
     pub(in crate::shell) fn finish_operation(
         &mut self,
@@ -213,10 +224,6 @@ impl FilesState {
         self.copy_reselect = None;
         self.move_reselect = None;
         self.import_followup = None;
-        self.hardlinks.clear();
-        self.skipped_hardlinks.clear();
-        self.forget_hardlink_reads();
-        self.tag_draft.clear();
         self.detail_asset_id.clear();
         self.detail_metadata.clear();
         if self.operation_kind.take().is_some() {

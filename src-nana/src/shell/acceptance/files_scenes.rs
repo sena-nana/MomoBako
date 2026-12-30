@@ -18,7 +18,7 @@ use crate::backend::services::repository::{
 
 use super::super::admin::AdminMessage;
 use super::super::files::{
-    DisplayMode, EntryMenu, FileDialog, FileRow, FileSort, FilesMessage, HardlinkPrompt, SortField,
+    DisplayMode, EntryMenu, FileDialog, FileRow, FileSort, FilesMessage, SortField,
 };
 use super::super::input::{HeldModifiers, InputMessage};
 use super::super::inspect::InspectMessage;
@@ -57,7 +57,6 @@ pub(super) const SCENES: &[Scene] = &[
     ("import-zip-dialog", import_zip_dialog_scene),
     ("import-eagle-dialog", import_eagle_dialog_scene),
     ("import-eagle-move-dialog", import_eagle_move_dialog_scene),
-    ("hardlink-dialog", hardlink_dialog_scene),
     ("files-list-mode", || mode_scene(DisplayMode::List)),
     ("files-list-music", music_list_scene),
     ("files-adaptive", || mode_scene(DisplayMode::Adaptive)),
@@ -155,7 +154,7 @@ fn selected_scene(path: &str) -> ShellViewModel {
 
 /// 带完整元数据的 cover.png：色板、注释、链接、评分、标签组、尺寸、时间和索引标签。
 /// cover.png 有标签「封面」，仓库摘要里它不算未标签。
-fn metadata_scene() -> ShellViewModel {
+pub(super) fn metadata_scene() -> ShellViewModel {
     let mut base = Base::default();
     for entry in base
         .entries
@@ -376,18 +375,6 @@ fn finish_empty_import(model: &mut ShellViewModel, dialog: FileDialog, name: &st
     settle(model);
 }
 
-/// 启动后读到一条硬链接候选：inbox/cover.png 与 cover.png 哈希一致。
-fn hardlink_dialog_scene() -> ShellViewModel {
-    let mut model = files_base_scene();
-    model.files.present_hardlink(HardlinkPrompt {
-        id: "link-1".into(),
-        new_path: "inbox/cover.png".into(),
-        existing_path: "cover.png".into(),
-        size_label: "2.3 MB".into(),
-    });
-    model
-}
-
 fn mode_scene(mode: DisplayMode) -> ShellViewModel {
     let mut model = files_base_scene();
     model.files.display_mode = mode;
@@ -479,7 +466,6 @@ fn file_operation_progress_scene() -> ShellViewModel {
         y: 280.0,
         writable: true,
         trash: false,
-        smart_folder: false,
         backend_kind: "filesystem".into(),
         hover_folder: None,
         over_browser: true,
@@ -487,6 +473,7 @@ fn file_operation_progress_scene() -> ShellViewModel {
     model.reduce(ShellMessage::Input(InputMessage::EntryDragEnd {
         hover_folder: Some("assets".into()),
         over_browser: false,
+        spot: None,
         has_pointer: true,
     }));
     // 移动请求排下了，宿主不答，变更一直在进行中。
@@ -499,7 +486,7 @@ fn file_operation_progress_scene() -> ShellViewModel {
 
 /// 单击 cover.png，Shift 单击 clip-01.png 选出一段，再 Ctrl 单击 clip-03.png 加进来。修饰键照产品由宿主在
 /// 单击前记下；右侧详情跟着主选中项 clip-03.png，读回它的素材详情。
-fn multi_select_scene() -> ShellViewModel {
+pub(super) fn multi_select_scene() -> ShellViewModel {
     let mut base = Base::default();
     base.entries.extend([
         tagged_file("clip-01.png", 1024, &["参考", "封面"], BTreeMap::new()),

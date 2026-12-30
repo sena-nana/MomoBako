@@ -265,6 +265,15 @@ impl PluginCatalog {
             .find(|player| player.player_type_id == normalized)
     }
 
+    /// 启用的插件里，哪些格式会用到旁边的文件、引用怎么读。写错的读清单时就不收了。
+    pub(super) fn nearby_files(&self) -> Vec<plugin::NearbyFiles> {
+        let manifests = self.registrations.values().map(|entry| &entry.manifest);
+        manifests
+            .filter(|manifest| manifest.enabled)
+            .filter_map(|manifest| nearby_files_of(manifest).ok())
+            .collect()
+    }
+
     /// 同步时补默认字段的解析器。没有声明读取资源库的不在里面，拿不到任何路径。
     pub(super) fn metadata_default_providers(&self) -> Vec<(String, String)> {
         let mut providers = Vec::new();

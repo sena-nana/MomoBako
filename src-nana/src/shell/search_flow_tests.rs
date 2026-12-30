@@ -13,16 +13,20 @@ use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
 
 use nana_ui::runtime::Task;
 
 use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::{RepositoryCreate, RepositorySync};
 use crate::backend::services::repository::{
-    EntryQuery, RepositoryMutationRequest, SearchSort, SmartFolderMutationRequest, SyncRequest,
+    CollectionSaveRequest, EntryQuery, RepositoryMutationRequest, SearchSort,
+    SmartFolderMutationRequest, SyncRequest,
 };
 use crate::dispatch::task_guard::TaskHost;
 use crate::services::NativeServices;
+use crate::shell::collections::heading::HeadingMessage;
+use crate::shell::collections::{CollectionMessage, Place, Shelf, collection_message};
 use crate::shell::{
     BatchMessage, FileRow, FilesMessage, MainRegion, ShellMessage, SidebarMessage, WorkspaceEffect,
 };
@@ -44,6 +48,14 @@ impl TaskHost for WaitingHost {
 
     fn deliver(&self, message: ShellMessage) {
         self.messages.borrow_mut().push_back(message);
+    }
+
+    fn from_threads(&self) -> Box<dyn Fn(ShellMessage) + Send + Sync> {
+        unreachable!("服务没起来时不会另开线程")
+    }
+
+    fn scale_factor(&self) -> f32 {
+        1.0
     }
 }
 
@@ -229,8 +241,136 @@ impl Flow {
 fn search_results_follow_the_library() {
     let mut flow = Flow::start("search-flow");
     follows_scrolling_edits_and_deletes(&mut flow);
+    // 眼前开着 `first`，两处的字都记在它名下。
+    closing_does_not_wait_for_a_busy_library(&mut flow);
     drops_late_answers_of_another_library(&mut flow);
     shows_the_last_contents_and_catches_up(&mut flow);
+    saves_what_is_being_typed_before_closing(&mut flow);
+}
+
+/// 正在写合集说明时关窗口：关掉以前写进资源库；写不成就先不关。
+fn saves_what_is_being_typed_before_closing(flow: &mut Flow) {
+    let collections = flow.services().collections.clone();
+    let saved = collections.save_collection(CollectionSaveRequest {
+        repo_id: "first".into(),
+        name: Some("夏日企划".into()),
+        ..CollectionSaveRequest::default()
+    });
+    let id = saved.expect("建合集").collection_id;
+    let list = || collections.list_collections("first".into()).expect("合集");
+    let shelf = Shelf {
+        collections: list(),
+        ..Shelf::default()
+    };
+    flow.app.shell.collections.show("first", shelf);
+    let write = |flow: &mut Flow, text: &str| {
+        let words = HeadingMessage::SetNote(Place::Collection(id.clone()), text.into());
+        flow.app
+            .shell
+            .reduce(collection_message(CollectionMessage::Heading(words)));
+    };
+    write(flow, "过稿都在这");
+    assert!(crate::window_host::save_before_close(&mut flow.app));
+    let note = || {
+        let list = list();
+        let item = list.iter().find(|item| item.collection_id == id);
+        item.and_then(|item| item.note.clone())
+    };
+    assert_eq!(note().as_deref(), Some("过稿都在这"));
+
+    collections
+        .delete_collection("first".into(), id.clone())
+        .expect("别处删了");
+    write(flow, "写到没有的地方");
+    assert!(!crate::window_host::save_before_close(&mut flow.app));
+    assert!(flow.app.shell.input.pending_close, "先问一句");
+}
+
+/// 别的事占着资源库时关窗口：等上约一秒就问一句，不把界面卡住；确认以后不再等。
+fn closing_does_not_wait_for_a_busy_library(flow: &mut Flow) {
+    let services = flow.services();
+    let (collections, runtime) = (services.collections.clone(), services.runtime.clone());
+    let make = |name: &str| {
+        let request = CollectionSaveRequest {
+            repo_id: "first".into(),
+            name: Some(name.into()),
+            ..CollectionSaveRequest::default()
+        };
+        let made = collections.save_collection(request);
+        made.expect("建合集").collection_id
+    };
+    let ids = [make("甲"), make("乙")];
+    let list = || collections.list_collections("first".into()).expect("合集");
+    let shelf = Shelf {
+        collections: list(),
+        ..Shelf::default()
+    };
+    flow.app.shell.collections.show("first", shelf);
+    let write_notes = |flow: &mut Flow, text: &str| {
+        for id in &ids {
+            let words = HeadingMessage::SetNote(Place::Collection(id.clone()), text.into());
+            let words = collection_message(CollectionMessage::Heading(words));
+            flow.app.shell.reduce(words);
+        }
+    };
+    let quit = |flow: &mut Flow| {
+        flow.app.shell.input.pending_close = false;
+        let started = Instant::now();
+        let quits = crate::window_host::may_quit(&mut flow.app);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(2), "两处一共只等一秒：{took:?}");
+        assert!(took > Duration::from_millis(800), "先等一会儿：{took:?}");
+        assert!(!quits, "先问一句");
+        let input = &flow.app.shell.input;
+        assert!(input.pending_close && input.notice.contains("没存上"));
+    };
+
+    // 另一个进程拿着这个资源库的恢复锁。
+    let library = &flow.app.shell.workspace.repositories;
+    let library = library.iter().find(|repo| repo.repo_id == "first");
+    let locks = Path::new(&library.expect("资源库").path).join(".momo/operations.lock");
+    let lock = std::fs::File::open(locks).expect("恢复锁");
+    lock.try_lock().expect("别的进程拿着");
+    write_notes(flow, "没写");
+    quit(flow);
+    flow.app.shell.input.answer_close(false);
+    drop(lock);
+    // 没存上的不自己重试；放开以后再写一遍就存得进去。
+    write_notes(flow, "没写");
+    assert!(crate::window_host::save_before_close(&mut flow.app));
+    let noted = |text: &str| {
+        let list = list();
+        let ours = list.iter().filter(|item| ids.contains(&item.collection_id));
+        assert_eq!(
+            ours.filter(|item| item.note.as_deref() == Some(text))
+                .count(),
+            2
+        );
+    };
+    noted("没写");
+
+    // 自己这边正占着写锁。
+    let (held, holding) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let busy = std::thread::spawn(move || {
+        runtime.write(|_| {
+            held.send(()).expect("占上了");
+            // 界面真的一直等着时也要能结束，好看出是失败。
+            let _ = released.recv_timeout(Duration::from_secs(10));
+            Ok(())
+        })
+    });
+    holding.recv().expect("占上了");
+    write_notes(flow, "没写完");
+    quit(flow);
+    flow.app.shell.input.answer_close(true);
+    let started = Instant::now();
+    assert!(crate::window_host::save_before_close(&mut flow.app));
+    assert!(started.elapsed() < Duration::from_millis(500), "确认过了");
+    release.send(()).expect("放开");
+    busy.join().expect("线程").expect("写完");
+    // 没有悄悄写进去。
+    noted("没写");
 }
 
 /// 打开、滚动取内容、改评分后重查、别处删了文件。

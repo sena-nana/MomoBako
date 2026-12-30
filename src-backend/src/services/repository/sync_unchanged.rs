@@ -12,6 +12,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use super::tags::Renames;
 use super::*;
 
 /// 宿主自己的默认值种好了。宿主种的东西多了时加版本号，旧素材会再走一遍。
@@ -198,6 +199,8 @@ pub(super) struct Known {
     members: HashMap<String, Member>,
     /// 来源会报标签的资源库才读；别的资源库的标签是用户的，同步不碰。
     tags: Option<HashMap<String, BTreeSet<String>>>,
+    /// 并过、改过名的标签，来源里可能还是旧名字。
+    renames: Renames,
     /// 来源镜像的字段：值和是谁填的。
     mirrored: HashMap<String, BTreeMap<String, (serde_json::Value, Option<String>)>>,
     mirror: String,
@@ -220,6 +223,7 @@ impl Known {
             owed: load_owed(tx)?,
             members: load_members(tx, &repo.library)?,
             tags: reports_tags.then(|| load_tags(tx)).transpose()?,
+            renames: tags::pointers(tx, &repo.library)?,
             mirrored: load_mirrored(tx, mirror_keys)?,
             mirror: repo.backend_record.plugin_id.clone(),
             mirror_keys: mirror_keys.to_vec(),
@@ -313,6 +317,8 @@ impl Known {
         let Some(known) = &self.tags else {
             return false;
         };
+        let renamed = self.renames.tags(tags);
+        let tags = renamed.as_ref().unwrap_or(tags);
         let known = known.get(&record.asset_id);
         tags.iter()
             .all(|tag| known.is_some_and(|known| known.contains(tag)))

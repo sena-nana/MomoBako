@@ -2,7 +2,7 @@
 //!
 //! 日志、资源库结构更新和外部程序的变化走 `host_event_channel`。
 //! 启动中的 `repository.sync` 追加到启动日志。就绪后的结构更新静默刷新当前面板。
-//! 列表、摘要和硬链接候选现在会静默重拉。失败不改页面，也不弹出硬链接对话框。
+//! 列表和摘要现在会静默重拉。失败不改页面。
 
 use crate::backend::services::host_events::HostEvent;
 use crate::backend::services::repository::SystemLogRecord;
@@ -108,8 +108,8 @@ pub(super) fn refresh_structure(model: &mut ShellViewModel, repo_id: &str, reaso
         let context = FileContext::from_model(model);
         model.files.reload_silent(&context);
     }
-    model.files.refresh_hardlinks_silent(repo_id);
     model.watch.reload();
+    model.collections.reload();
     model
         .workspace
         .effects
@@ -388,10 +388,8 @@ mod tests {
         let browse = files.files.take_effects();
         assert!(matches!(
             browse.as_slice(),
-            [
-                crate::shell::FilesEffect::Browse { path, trash: false, append: false, .. },
-                crate::shell::FilesEffect::RefreshHardlinks { repo_id, .. },
-            ] if path == "photos" && repo_id == "repo"
+            [crate::shell::FilesEffect::Browse { path, trash: false, append: false, .. }]
+                if path == "photos"
         ));
         assert!(!files.files.loading);
         assert_eq!(files.files.selected, vec!["photos/a".to_string()]);
@@ -427,10 +425,7 @@ mod tests {
         );
         assert!(matches!(
             trash.files.take_effects().as_slice(),
-            [
-                crate::shell::FilesEffect::Browse { path, trash: true, .. },
-                crate::shell::FilesEffect::RefreshHardlinks { repo_id, .. },
-            ] if path == "bin" && repo_id == "repo"
+            [crate::shell::FilesEffect::Browse { path, trash: true, .. }] if path == "bin"
         ));
 
         let mut category = ready(WorkspacePanel::Files);
@@ -442,10 +437,7 @@ mod tests {
                 reason: "watcher".into(),
             },
         );
-        assert!(matches!(
-            category.files.take_effects().as_slice(),
-            [crate::shell::FilesEffect::RefreshHardlinks { repo_id, .. }] if repo_id == "repo"
-        ));
+        assert!(category.files.take_effects().is_empty());
 
         let mut playlist = ready(WorkspacePanel::Playlist);
         playlist.sidebar.active_playlist_id = Some("list".into());
@@ -459,10 +451,7 @@ mod tests {
         assert!(playlist.sidebar.take_effects().iter().any(|effect| {
             matches!(effect, crate::shell::SidebarEffect::LoadPlaylistDetail { playlist_id, .. } if playlist_id == "list")
         }));
-        assert!(matches!(
-            playlist.files.take_effects().as_slice(),
-            [crate::shell::FilesEffect::RefreshHardlinks { repo_id, .. }] if repo_id == "repo"
-        ));
+        assert!(playlist.files.take_effects().is_empty());
 
         let mut busy = ready(WorkspacePanel::Files);
         busy.sidebar.tree_loading = true;

@@ -19,7 +19,6 @@ pub(super) use build::{catch_up, log_failure, revisions, Revisions};
 pub(super) use lookup::{candidates, narrow_list};
 pub(super) use order::field_order;
 pub(super) use rows::{scan_rows, Scanned};
-pub(super) use worker::pause;
 
 /// 索引写法的版本，改了取值或存法就加一，旧的会自动重建。
 const INDEX_FORMAT: u32 = 4;
@@ -93,6 +92,22 @@ CREATE TABLE IF NOT EXISTS asset_index_queue (
 CREATE TABLE IF NOT EXISTS asset_progress_queue (
   asset_id TEXT PRIMARY KEY
 ) WITHOUT ROWID;
+-- 合集的名单和手动次序变了也算换了内容，数在 asset_index_info 的 placed 里。
+CREATE TRIGGER IF NOT EXISTS count_placement_insert AFTER INSERT ON placements
+BEGIN
+  INSERT INTO asset_index_info VALUES ('placed', '1')
+  ON CONFLICT(key) DO UPDATE SET value = value + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS count_placement_update AFTER UPDATE ON placements
+BEGIN
+  INSERT INTO asset_index_info VALUES ('placed', '1')
+  ON CONFLICT(key) DO UPDATE SET value = value + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS count_placement_delete AFTER DELETE ON placements
+BEGIN
+  INSERT INTO asset_index_info VALUES ('placed', '1')
+  ON CONFLICT(key) DO UPDATE SET value = value + 1;
+END;
 DROP TRIGGER IF EXISTS index_progress_insert;
 DROP TRIGGER IF EXISTS index_progress_update;
 DROP TRIGGER IF EXISTS index_progress_delete;

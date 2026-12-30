@@ -255,6 +255,7 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
     // 建表语句会改写版本号，先记下升级前是几。
     let previous_version = repository_schema_version(connection)?;
     connection.execute_batch(REPOSITORY_SCHEMA_SQL)?;
+    connection.execute_batch(LATER_TABLES_SQL)?;
     connection.execute_batch(ASSET_CONTENT_INDEX_SQL)?;
     let mut stmt = connection.prepare("PRAGMA table_info(assets)")?;
     let columns = stmt
@@ -383,22 +384,6 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
 
         CREATE INDEX IF NOT EXISTS idx_hardlink_members_repo_path
         ON hardlink_members(repo_id, path);
-
-        CREATE TABLE IF NOT EXISTS hardlink_candidates (
-          candidate_id TEXT PRIMARY KEY,
-          repo_id TEXT NOT NULL,
-          new_asset_id TEXT NOT NULL,
-          new_path TEXT NOT NULL,
-          existing_asset_id TEXT NOT NULL,
-          existing_path TEXT NOT NULL,
-          content_hash TEXT NOT NULL,
-          size_bytes INTEGER NOT NULL,
-          created_at TEXT NOT NULL,
-          FOREIGN KEY(repo_id) REFERENCES repositories(repo_id)
-        );
-
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_hardlink_candidates_unique
-        ON hardlink_candidates(repo_id, new_asset_id, existing_asset_id);
 
         CREATE TABLE IF NOT EXISTS asset_alias_groups (
           alias_group_id TEXT PRIMARY KEY,
@@ -589,6 +574,7 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
         params![AUDIO_PLAYER_PLUGIN_ID, LEGACY_AUDIO_PLAYER_PLUGIN_ID],
     )?;
     add_sync_columns(connection)?;
+    operation::add_group_parts(connection)?;
     if previous_version < 5 {
         migrate_listening_progress(connection)?;
     }
@@ -604,6 +590,10 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
         operation::convert_organize_plans(connection)?;
         // 撤销和重做改由操作记录管，不再逐个素材记走到哪次修订。
         connection.execute_batch("DROP TABLE IF EXISTS revision_cursors;")?;
+    }
+    if previous_version < 7 {
+        // 重复的改在「重复的」页里处理，不再登记哪两件等着问要不要合成硬链接。
+        connection.execute_batch("DROP TABLE IF EXISTS hardlink_candidates;")?;
     }
     super::super::search_index::create_tables(connection)?;
     connection.execute(

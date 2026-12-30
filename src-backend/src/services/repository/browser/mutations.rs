@@ -1,6 +1,7 @@
 //! 新建、导入、复制、移动、重命名、删除条目与回收站操作。动文件的都登记成一件操作（见 `operation`）。
 
 use super::*;
+use crate::services::repository::collections::TrashContents;
 use crate::services::repository::gather::{Collector, Gather, Job, Sentence, Source, Wanted};
 use crate::services::repository::operation::{self, occupied};
 
@@ -428,7 +429,11 @@ fn delete_from_trash(
         let trash_path = normalize_trash_relative_path(path, false)?;
         parent_path = parent_relative_path(&trash_path);
         if local {
+            let library = &repo.library;
+            let gone = TrashContents::read(&connection, library, &repo_root, Some(&trash_path))?;
+            let purge = gone.register(&connection, library)?;
             delete_trash_entry(&repo_root, &trash_path)?;
+            purge.finish(&connection, library, &repo_root)?;
             continue;
         }
         let record = load_source_trash_entry(&connection, &repo.library, &trash_path)
@@ -513,7 +518,10 @@ pub(in super::super) fn mutate_trash(
                 return reload(state, request.repo_id, String::new(), false, Some("trash"));
             }
             "empty" => {
+                let gone = TrashContents::read(&connection, &repo.library, &repo_root, None)?;
+                let purge = gone.register(&connection, &repo.library)?;
                 empty_trash(&repo_root)?;
+                purge.finish(&connection, &repo.library, &repo_root)?;
             }
             value => return Err(format!("unsupported trash action: {value}")),
         }

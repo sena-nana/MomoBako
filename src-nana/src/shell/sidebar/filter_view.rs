@@ -51,6 +51,15 @@ impl SidebarState {
         self.query_active(&repo_id);
     }
 
+    /// 正看着的结果改成按这个请求看，编号不变，不查。以后重查用它。
+    pub(in crate::shell) fn adopt(&mut self, request: SearchRequest) {
+        if self.filter_view().is_some()
+            && let Some(view) = &mut self.filter
+        {
+            view.request = request;
+        }
+    }
+
     /// 查正在看的智能文件夹或条件。随机排时重新洗一遍。
     pub(super) fn query_active(&mut self, repo_id: &str) {
         self.query_with(repo_id, None);
@@ -83,7 +92,7 @@ impl SidebarState {
     }
 }
 
-/// 条件变了以后该看哪里：有条件就看文件网格，在全部资源库里找时看命中列表，没有资源库时看搜索面板的
+/// 条件变了以后该看哪里：有条件或者看着合集就看文件网格，在全部资源库里找时看命中列表，没有资源库时看搜索面板的
 /// 说明，去掉了最后一个条件就回到文件面板。开着的预览会盖住结果，先收起来。
 pub(in crate::shell) fn reveal(model: &mut ShellViewModel) {
     let request = model
@@ -94,7 +103,9 @@ pub(in crate::shell) fn reveal(model: &mut ShellViewModel) {
         leave_preview(model);
     }
     let in_repository = model.workspace.active_repo_id.is_some();
-    if has_conditions && in_repository && !model.inspect.search_ui.everywhere {
+    // 合集没有条件时也是这样看的。
+    let narrowed = has_conditions || model.inspect.searched_collection().is_some();
+    if narrowed && in_repository && !model.inspect.search_ui.everywhere {
         model.sidebar.show_filter(&mut model.workspace, request);
         return;
     }

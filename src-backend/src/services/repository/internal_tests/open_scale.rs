@@ -77,6 +77,7 @@ fn opening_a_large_library_step_by_step() {
         let scope = EntryScope {
             repo_id: repo_id.clone(),
             condition: Condition::default(),
+            ..EntryScope::default()
         };
         let request = FacetRequest {
             scope,

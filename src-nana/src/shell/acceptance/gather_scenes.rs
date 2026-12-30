@@ -2,8 +2,8 @@
 
 use serde_json::json;
 
+use super::super::drag_look::DropTip;
 use super::super::files::DisplayMode;
-use super::super::files_view::DropTip;
 use super::super::gather::{GatherMessage, gather_message, path_items};
 use super::super::watch::{Editing, WatchMessage, watch_message};
 use super::super::{ShellMessage, ShellViewModel};
@@ -70,7 +70,7 @@ fn folder(mode: DisplayMode) -> ShellViewModel {
 fn drop_scene() -> ShellViewModel {
     let mut model = folder(DisplayMode::Masonry);
     model.input.dragging_files = true;
-    model.input.drop_tip = DropTip::over(&model, (330.0, 260.0), true);
+    model.input.drop_tip = DropTip::over(&model, (590.0, 420.0), true);
     model
 }
 

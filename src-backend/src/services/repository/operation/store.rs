@@ -17,6 +17,8 @@ pub(in super::super) enum What {
     EmptyFolder,
     /// 一个素材的元数据；`before`、`after` 是第一次和最后一次修订。
     Metadata,
+    /// 库里素材以外的一行；`target` 是 `<种类>/<编号>`，见 `records`。
+    Record,
 }
 
 /// 一项走到哪了。动手之前先记「在做」「在退」，动完再记结果，所以停在这两种状态的要看磁盘才知道做没做成。
@@ -54,7 +56,8 @@ macro_rules! stored_text {
 
 stored_text!(What, "对象",
     "file" => Self::File, "folder" => Self::Folder,
-    "emptyFolder" => Self::EmptyFolder, "metadata" => Self::Metadata);
+    "emptyFolder" => Self::EmptyFolder, "metadata" => Self::Metadata,
+    "record" => Self::Record);
 stored_text!(ItemState, "步骤状态",
     "pending" => Self::Pending, "moving" => Self::Moving, "done" => Self::Done,
     "failed" => Self::Failed, "undoing" => Self::Undoing, "undone" => Self::Undone,
@@ -66,10 +69,11 @@ stored_text!(OperationKind, "种类",
     "move" => Self::Move, "rename" => Self::Rename, "trash" => Self::Trash,
     "restore" => Self::Restore, "create" => Self::Create, "import" => Self::Import,
     "copy" => Self::Copy, "metadata" => Self::Metadata, "organize" => Self::Organize,
-    "plugin" => Self::Plugin);
+    "plugin" => Self::Plugin, "collection" => Self::Collection, "arrange" => Self::Arrange,
+    "folderInfo" => Self::FolderInfo, "tag" => Self::Tag, "duplicate" => Self::Duplicate);
 
 /// 文件的大小和修改时间。
-pub(super) type Stamp = (i64, String);
+pub(in super::super) type Stamp = (i64, String);
 
 /// 文件在哪，或者元数据是哪一次修订。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +96,8 @@ pub(in super::super) enum Place {
     },
     /// 修订号。
     Revision { id: String },
+    /// 库里一行改过的几列；那一行没有时是空的。
+    Record { value: Option<Row> },
 }
 
 impl Place {
@@ -133,6 +139,8 @@ pub(in super::super) struct Item {
     pub after: Option<Place>,
     pub state: ItemState,
     pub error: Option<String>,
+    /// 同一组的几项要么都做、要么都不做，见 `group`。
+    pub group: Option<i64>,
 }
 
 impl Item {
@@ -151,6 +159,7 @@ impl Item {
             after,
             state: ItemState::Pending,
             error: None,
+            group: None,
         }
     }
 
@@ -180,7 +189,7 @@ impl Item {
         matches!(self.state, ItemState::Moving | ItemState::Undoing)
     }
 
-    /// 动的是文件或整个文件夹，不是元数据，也不是路上顺手建的空文件夹。
+    /// 动的是文件或整个文件夹，不是元数据和库里的记录，也不是路上顺手建的空文件夹。
     pub(super) fn is_entry(&self) -> bool {
         matches!(self.what, What::File | What::Folder)
     }
@@ -306,14 +315,47 @@ pub(super) fn insert_header(tx: &Transaction<'_>, header: &Header) -> Result<(),
             header.created_at
         ],
     )?;
+    void_redo(tx, header)
+}
+
+/// 用户又做了 `header` 这件新的事，这个窗口里撤了没重做的作废。
+fn void_redo(connection: &Connection, header: &Header) -> Result<(), rusqlite::Error> {
     if header.actor == Origin::UI {
-        tx.execute(
+        connection.execute(
             "UPDATE operations SET undone_sequence = 0
              WHERE repo_id = ?1 AND session_id IS ?2 AND actor = 'ui' AND undone_sequence > 0",
             params![header.library_id, header.session_id],
         )?;
     }
     Ok(())
+}
+
+/// 做到一半让别人先做了几件：这件要接着做，算最近的，Ctrl+Z 先撤它。
+pub(super) fn keep_newest(
+    connection: &mut Connection,
+    header: &Header,
+) -> Result<(), rusqlite::Error> {
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let overtaken = tx.execute(
+        "UPDATE operations SET sequence = (SELECT MAX(sequence) + 1 FROM operations)
+         WHERE operation_id = ?1 AND sequence < (SELECT MAX(sequence) FROM operations)",
+        [&header.operation_id],
+    )?;
+    if overtaken > 0 {
+        void_redo(&tx, header)?;
+    }
+    tx.commit()
+}
+
+/// 现在最近的一件排在第几。
+pub(super) fn newest_sequence(connection: &Connection) -> Result<i64, String> {
+    connection
+        .query_row(
+            "SELECT COALESCE(MAX(sequence), 0) FROM operations",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_error)
 }
 
 pub(super) fn save_header(connection: &Connection, header: &Header) -> Result<(), String> {
@@ -370,8 +412,9 @@ pub(super) fn insert_item(connection: &Connection, item: &Item) -> Result<(), ru
     connection
         .prepare_cached(
             "INSERT INTO operation_items (
-               operation_id, position, what, target, before_json, after_json, state, error
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+               operation_id, position, what, target, before_json, after_json, state, error,
+               group_number
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?
         .execute(params![
             item.operation_id,
@@ -381,13 +424,42 @@ pub(super) fn insert_item(connection: &Connection, item: &Item) -> Result<(), ru
             place_text(&item.before)?,
             place_text(&item.after)?,
             item.state.as_str(),
-            item.error
+            item.error,
+            item.group
         ])
         .map(|_| ())
 }
 
+/// 接着往一件事里加，下一项是第几项。
+pub(super) fn next_position(connection: &Connection, operation_id: &str) -> Result<usize, String> {
+    connection
+        .query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM operation_items WHERE operation_id = ?1",
+            [operation_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|next| next as usize)
+        .map_err(db_error)
+}
+
 /// 一项的状态、位置和说明都照现在的写回去。
+///
+/// 库里的记录改前改后是什么样，记下以后不会再变，只写状态：一项可能是十万件的名单，不值得来回写。
 pub(super) fn save_item(connection: &Connection, item: &Item) -> Result<(), rusqlite::Error> {
+    if item.what == What::Record {
+        return connection
+            .prepare_cached(
+                "UPDATE operation_items SET state = ?3, error = ?4
+                 WHERE operation_id = ?1 AND position = ?2",
+            )?
+            .execute(params![
+                item.operation_id,
+                item.position,
+                item.state.as_str(),
+                item.error
+            ])
+            .map(|_| ());
+    }
     connection
         .prepare_cached(
             "UPDATE operation_items
@@ -408,7 +480,7 @@ pub(super) fn save_item(connection: &Connection, item: &Item) -> Result<(), rusq
 }
 
 const ITEM_COLUMNS: &str = "item.operation_id, item.position, item.what, item.target,
-     item.before_json, item.after_json, item.state, item.error";
+     item.before_json, item.after_json, item.state, item.error, item.group_number";
 
 fn read_item(row: &rusqlite::Row<'_>) -> Result<Item, rusqlite::Error> {
     let place = |text: Option<String>| {
@@ -425,6 +497,7 @@ fn read_item(row: &rusqlite::Row<'_>) -> Result<Item, rusqlite::Error> {
         after: place(row.get(5)?)?,
         state: ItemState::parse(&row.get::<_, String>(6)?).map_err(invalid)?,
         error: row.get(7)?,
+        group: row.get(8)?,
     })
 }
 
@@ -536,7 +609,7 @@ pub(super) fn load_unsettled_items(
         .map_err(db_error)
 }
 
-/// 清掉太旧的记录，只删记录不动文件。没做完的，和做完还能退回的整理计划不清。
+/// 清掉太旧的记录，只删记录不动文件。没做完的（标签改了一半的也是），和做完还能退回的整理计划不清。
 pub(super) fn prune(connection: &Connection, repo_id: &LibraryKey) -> Result<(), String> {
     let oldest = (OffsetDateTime::now_utc() - time::Duration::days(KEPT_DAYS))
         .format(&Rfc3339)
@@ -546,6 +619,7 @@ pub(super) fn prune(connection: &Connection, repo_id: &LibraryKey) -> Result<(),
             "DELETE FROM operations
              WHERE repo_id = ?1 AND state IN ('done', 'undone')
                AND NOT (kind = 'organize' AND state = 'done')
+               AND operation_id NOT IN (SELECT operation_id FROM tag_changes)
                AND (created_at < ?2 OR sequence <= COALESCE((
                  SELECT sequence FROM operations WHERE repo_id = ?1
                  ORDER BY sequence DESC LIMIT 1 OFFSET ?3

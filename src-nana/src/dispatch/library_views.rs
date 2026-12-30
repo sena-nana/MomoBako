@@ -1,18 +1,13 @@
 //! 把库类型视图的统计、分组和列文件交给资源库查询 ViewModel，结果带着请求的代次回到
 //! `shell/library_views.rs`。都只读索引，失败由归约记日志或写在列表里。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::ShellMessage;
 use crate::shell::library_views::{LibraryViewEffect, LibraryViewMessage};
 
 /// 执行视图归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.library_views.take_effects() {
         match effect {
             LibraryViewEffect::Recognize {

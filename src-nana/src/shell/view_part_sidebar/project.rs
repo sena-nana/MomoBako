@@ -8,8 +8,12 @@
 
 use crate::shell::admin::TaskPopoverView;
 use crate::shell::sidebar_view::RepositoryPopoverView;
+use crate::shell::sidebar_view::tags_row::TagsNav;
 use nana_ui::runtime::view::{NodeRef, Signal, Store, node_ref, signal, store};
 
+use super::super::collections::look::Look;
+use super::super::collections::{self, Place, order};
+use super::super::input::Placing;
 use super::super::player_view::mini::MiniView;
 use super::super::row_sync::sync_rows;
 use super::super::sidebar::{SidebarFolder, SidebarSmartFolder};
@@ -28,6 +32,7 @@ pub(crate) struct SidebarView {
     pub playlist_rows: Vec<PlaylistRow>,
     pub folders: FolderGroup,
     pub folder_rows: Vec<FolderRow>,
+    pub collections: Vec<CollectionRow>,
     pub smart: SmartGroup,
     pub smart_rows: Vec<SmartRow>,
     pub footer: FooterView,
@@ -39,13 +44,11 @@ pub(crate) struct SidebarView {
     pub repository: RepositoryPopoverView,
 }
 
-/// 仓库头，以及文件夹分组在不在。
+/// 仓库头。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HeadView {
     /// 仓库头的名字，没有仓库时是「无资源库」。
     pub name: String,
-    /// 虚拟条目来源没有真实目录，不显示文件夹分组。
-    pub folders_visible: bool,
 }
 
 /// 快捷方式和动作入口：计数、当前态，以及缺失仓库时整组禁用。
@@ -54,9 +57,11 @@ pub(crate) struct NavView {
     pub locked: bool,
     /// 六个快捷方式的计数和当前态，顺序是全部、未分类、未标签、最近使用、继续、回收站。
     pub shortcuts: [(usize, bool); 6],
+    pub tags: TagsNav,
     /// 仓库动作数，0 时不显示动作分组。
     pub actions: usize,
     pub actions_active: bool,
+    pub duplicates_active: bool,
 }
 
 /// 快捷访问的一行。书签没有会变的字段，键就是整行，内容变了整行重建。
@@ -98,9 +103,13 @@ pub(crate) struct PlaylistRow {
     pub playable: bool,
 }
 
-/// 文件夹分组的头部和正文。
+/// 「文件夹和合集」分组的头部和正文。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FolderGroup {
+    /// 有真实目录。虚拟条目来源没有，这一组只剩合集。
+    pub folders: bool,
+    /// 不能新建合集。
+    pub collect_disabled: bool,
     pub create_disabled: bool,
     pub refresh_disabled: bool,
     /// 目录树读取中：刷新按钮换成转圈图标。
@@ -129,6 +138,22 @@ pub(crate) struct FolderRow {
     pub count: usize,
     /// 内部条目拖动的悬停正落在这个路径上：放置态高亮。
     pub drop_target: bool,
+    /// 用户选的图标和颜色。
+    pub look: Look,
+}
+
+/// 合集的一行，接在文件夹后面。键同文件夹树：编号加深度和有没有子级。
+#[derive(Clone, Debug, PartialEq, Store)]
+pub(crate) struct CollectionRow {
+    pub collection_id: String,
+    pub name: String,
+    pub depth: u16,
+    pub has_children: bool,
+    pub expanded: bool,
+    pub active: bool,
+    pub count: usize,
+    pub drop_target: bool,
+    pub look: Look,
 }
 
 /// 智能文件夹分组的头部和正文。
@@ -182,6 +207,11 @@ impl SidebarView {
         // 回收站只看当前面板。文件快照还可以停在回收站（Eagle 导入靠它写「当前目标不可导入。」），
         // 面板已经离开时侧栏回到默认资源库，不留下「回收站条目在主视图中管理。」。
         let trash = panel == WorkspacePanel::Trash;
+        let real_folders = repository.is_none_or(|item| {
+            let mut capabilities = item.capabilities.iter();
+            !capabilities.any(|capability| capability == "virtual-entries")
+        });
+        let collected = !model.collections.list().is_empty();
         // 刷新按钮转圈：目录树在读，或者在读目录、在刷新文件夹树。
         let loading = sidebar.tree_loading || super::super::tree_sync::loading_file_browser(model);
         Self {
@@ -190,21 +220,13 @@ impl SidebarView {
                 name: repository
                     .map(|item| item.name.clone())
                     .unwrap_or_else(|| "无资源库".into()),
-                folders_visible: repository.is_none_or(|item| {
-                    !item
-                        .capabilities
-                        .iter()
-                        .any(|capability| capability == "virtual-entries")
-                }),
             },
             nav: NavView {
                 locked,
                 shortcuts: [
                     (
                         counts.all,
-                        files && category == LibraryCategory::All
-                            || panel == WorkspacePanel::SmartFolder
-                                && sidebar.filter_view().is_some(),
+                        lit_folder(model).is_some_and(|folder| folder.is_empty()),
                     ),
                     (
                         counts.uncategorized,
@@ -218,8 +240,10 @@ impl SidebarView {
                     (model.continues.count(), panel == WorkspacePanel::Continue),
                     (counts.trash, panel == WorkspacePanel::Trash),
                 ],
+                tags: TagsNav::project(model),
                 actions: model.admin.actions.len(),
                 actions_active: panel == WorkspacePanel::Actions,
+                duplicates_active: panel == WorkspacePanel::Duplicates,
             },
             quick: sidebar
                 .quick_access
@@ -252,6 +276,8 @@ impl SidebarView {
             },
             playlist_rows: playlist_rows(model),
             folders: FolderGroup {
+                folders: real_folders,
+                collect_disabled: !has_repo || locked,
                 create_disabled: !has_repo || locked || model.files.mutating || trash,
                 refresh_disabled: super::super::tree_sync::refresh_blocked(model),
                 loading,
@@ -260,18 +286,19 @@ impl SidebarView {
                     Some(NO_REPOSITORY)
                 } else if locked {
                     Some("资源库文件夹丢失，请先在主视图修复。")
-                } else if (trash || sidebar.folders.is_empty()) && !loading {
-                    Some(if trash {
-                        "回收站条目在主视图中管理。"
-                    } else {
-                        "当前仓库还没有子文件夹。"
-                    })
+                } else if !real_folders {
+                    (!collected).then_some("还没有合集。")
+                } else if trash {
+                    (!loading).then_some("回收站条目在主视图中管理。")
+                } else if sidebar.folders.is_empty() && !collected && !loading {
+                    Some("当前仓库还没有子文件夹。")
                 } else {
                     None
                 },
-                tree: has_repo && !locked && !trash && !sidebar.folders.is_empty(),
+                tree: real_folders && has_repo && !locked && !trash && !sidebar.folders.is_empty(),
             },
             folder_rows: folder_rows(model),
+            collections: collection_rows(model),
             smart: SmartGroup {
                 create_disabled: !has_repo || locked || sidebar.smart_draft.busy,
                 busy: sidebar.smart_draft.busy,
@@ -332,19 +359,43 @@ fn playlist_rows(model: &ShellViewModel) -> Vec<PlaylistRow> {
         .collect()
 }
 
+/// 侧栏里该亮的是哪个文件夹：文件页正看着的，或者按条件找时限在的那个。最外层是空文本，亮的是「全部」。
+/// 看着合集、智能文件夹、别的分类和页面时没有，后面停着的目录不算。
+fn lit_folder(model: &ShellViewModel) -> Option<String> {
+    match model.workspace.panel {
+        WorkspacePanel::Files if model.workspace.library_category == LibraryCategory::All => {
+            Some(model.sidebar.current_directory.clone())
+        }
+        WorkspacePanel::SmartFolder => {
+            model.sidebar.filter_view()?;
+            match order::searched_place(model) {
+                Some(Place::Folder(folder)) => Some(folder),
+                Some(Place::Collection(_)) => None,
+                None => Some(String::new()),
+            }
+        }
+        _ => None,
+    }
+}
+
 /// 文件夹树按显示顺序展开：每个目录一行，展开了的目录后面跟着它的子级。
 fn folder_rows(model: &ShellViewModel) -> Vec<FolderRow> {
-    fn walk(model: &ShellViewModel, folder: &SidebarFolder, depth: u16, rows: &mut Vec<FolderRow>) {
+    fn walk(
+        model: &ShellViewModel,
+        lit: Option<&str>,
+        folder: &SidebarFolder,
+        depth: u16,
+        rows: &mut Vec<FolderRow>,
+    ) {
         // 系统文件拖过时悬停样子由 NanaUI 画在这一行上，这里只给内部条目拖动画放置态。
         let dragging = model.input.internal_active;
         let hover = model.input.hover_folder.clone();
         let sidebar = &model.sidebar;
-        let current = sidebar.current_directory.as_str();
         let expanded = sidebar
             .expanded_folders
             .iter()
             .any(|path| path == &folder.path);
-        let active = current == folder.path;
+        let active = lit == Some(folder.path.as_str());
         let has_children = !folder.children.is_empty();
         rows.push(FolderRow {
             path: folder.path.clone(),
@@ -353,25 +404,56 @@ fn folder_rows(model: &ShellViewModel) -> Vec<FolderRow> {
             has_children,
             expanded,
             active,
-            branch: active || current.starts_with(&format!("{}/", folder.path)),
+            branch: active || lit.is_some_and(|lit| lit.starts_with(&format!("{}/", folder.path))),
             count: sidebar
                 .folder_counts
                 .get(&folder.path)
                 .copied()
                 .unwrap_or(0),
             drop_target: dragging && hover.as_deref() == Some(folder.path.as_str()),
+            look: model.collections.look(&Place::Folder(folder.path.clone())),
         });
         if has_children && expanded {
             for child in &folder.children {
-                walk(model, child, depth + 1, rows);
+                walk(model, lit, child, depth + 1, rows);
             }
         }
     }
+    let lit = lit_folder(model);
     let mut rows = Vec::new();
     for folder in &model.sidebar.folders {
-        walk(model, folder, 1, &mut rows);
+        walk(model, lit.as_deref(), folder, 1, &mut rows);
     }
     rows
+}
+
+/// 合集按显示顺序展开，默认都开着。资源库缺失时和文件夹一样不列。
+fn collection_rows(model: &ShellViewModel) -> Vec<CollectionRow> {
+    if model.navigation_locked() || model.workspace.active_repo_id.is_none() {
+        return Vec::new();
+    }
+    let state = &model.collections;
+    let shown = collections::shown(model);
+    let over = match &model.input.placing {
+        Some(Placing::Collection { id, .. }) => Some(id.as_str()),
+        _ => None,
+    };
+    let rows = state.rows().into_iter();
+    rows.map(|row| {
+        let id = row.item.collection_id.as_str();
+        CollectionRow {
+            collection_id: id.to_string(),
+            name: row.item.name.clone(),
+            depth: row.depth,
+            has_children: row.has_children,
+            expanded: !state.folded(id),
+            active: shown == Some(id),
+            count: row.item.count,
+            drop_target: over == Some(id),
+            look: Look::of(&row.item.icon, &row.item.color),
+        }
+    })
+    .collect()
 }
 
 /// 智能文件夹树按显示顺序展开。包含当前智能文件夹的一支用打开的图标。
@@ -427,6 +509,11 @@ pub(crate) fn folder_key(row: &FolderRow) -> (String, u16, bool) {
     (row.path.clone(), row.depth, row.has_children)
 }
 
+/// 合集行的键：编号、深度和有没有里面的合集。
+pub(crate) fn collection_key(row: &CollectionRow) -> (String, u16, bool) {
+    (row.collection_id.clone(), row.depth, row.has_children)
+}
+
 /// 智能文件夹行的键：编号、深度和有没有子级。
 pub(crate) fn smart_key(row: &SmartRow) -> (String, u16, bool) {
     (row.smart_id.clone(), row.depth, row.has_children)
@@ -443,6 +530,7 @@ pub(crate) struct SidebarSignals {
     pub playlist_rows: Store<Vec<PlaylistRow>>,
     pub folders: Signal<FolderGroup>,
     pub folder_rows: Store<Vec<FolderRow>>,
+    pub collections: Store<Vec<CollectionRow>>,
     pub smart: Signal<SmartGroup>,
     pub smart_rows: Store<Vec<SmartRow>>,
     pub footer: Signal<FooterView>,
@@ -465,6 +553,7 @@ impl SidebarSignals {
             playlist_rows: store(view.playlist_rows),
             folders: signal(view.folders),
             folder_rows: store(view.folder_rows),
+            collections: store(view.collections),
             smart: signal(view.smart),
             smart_rows: store(view.smart_rows),
             footer: signal(view.footer),
@@ -494,6 +583,7 @@ impl SidebarSignals {
         sync_rows(self.playlist_rows, playlist_key, view.playlist_rows);
         self.folders.try_set_if_changed(view.folders);
         sync_rows(self.folder_rows, folder_key, view.folder_rows);
+        sync_rows(self.collections, collection_key, view.collections);
         self.smart.try_set_if_changed(view.smart);
         sync_rows(self.smart_rows, smart_key, view.smart_rows);
         self.footer.try_set_if_changed(view.footer);

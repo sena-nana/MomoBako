@@ -2,15 +2,18 @@
 //!
 //! 本地资源库直接看磁盘。远端来源只能问插件：改名和移动交给它做，资源库索引等做完一起同步。
 
+use std::cell::RefCell;
+
 use super::*;
 
 /// 一个资源库所在的地方。
-pub(super) struct Site<'a> {
-    pub(super) service_root: &'a Path,
+pub(in super::super) struct Site<'a> {
+    pub(in super::super) service_root: &'a Path,
     pub repo: RepositoryRecord,
     pub root: PathBuf,
     /// 解开链接以后的根目录，核对目标在不在资源库里面。远端来源没有。
     canonical_root: Option<PathBuf>,
+    trash: RefCell<TrashManifestFile>,
 }
 
 /// 一项记了「在做」以后，文件到底在哪。
@@ -33,6 +36,7 @@ impl<'a> Site<'a> {
             repo: repo.clone(),
             root,
             canonical_root,
+            trash: RefCell::default(),
         })
     }
 
@@ -40,7 +44,7 @@ impl<'a> Site<'a> {
         self.canonical_root.is_some()
     }
 
-    pub(super) fn library(&self) -> &LibraryKey {
+    pub(in super::super) fn library(&self) -> &LibraryKey {
         &self.repo.library
     }
 
@@ -48,7 +52,7 @@ impl<'a> Site<'a> {
         match place {
             Place::Path { path, .. } => self.root.join(path),
             Place::Trash { path, .. } => repository_trash_dir(&self.root).join(path),
-            Place::Revision { .. } => PathBuf::new(),
+            Place::Revision { .. } | Place::Record { .. } => PathBuf::new(),
         }
     }
 
@@ -356,9 +360,8 @@ impl<'a> Site<'a> {
     ) -> Result<(), String> {
         let trash_root = repository_trash_dir(&self.root);
         if let Place::Trash { path, .. } = from {
-            let mut manifest = load_trash_manifest(&self.root)?;
-            remove_manifest_paths(&mut manifest, path);
-            save_trash_manifest(&self.root, &manifest)?;
+            let mut trash = self.trash.borrow_mut();
+            trash.change(&self.root, |manifest| remove_manifest_paths(manifest, path))?;
             prune_empty_trash_parents(&trash_root, path)?;
         }
         if let (
@@ -368,9 +371,7 @@ impl<'a> Site<'a> {
             Some(original),
         ) = (to, from.library_path())
         {
-            let mut manifest = load_trash_manifest(&self.root)?;
-            remove_manifest_paths(&mut manifest, path);
-            manifest.entries.push(TrashManifestEntry {
+            let entry = TrashManifestEntry {
                 original_path: original.to_string(),
                 trash_path: path.clone(),
                 folder_id: folder_id.clone(),
@@ -380,8 +381,11 @@ impl<'a> Site<'a> {
                     _ => "directory",
                 }
                 .to_string(),
-            });
-            save_trash_manifest(&self.root, &manifest)?;
+            };
+            self.trash.borrow_mut().change(&self.root, |manifest| {
+                remove_manifest_paths(manifest, path);
+                manifest.entries.push(entry);
+            })?;
         }
         Ok(())
     }
@@ -395,9 +399,9 @@ impl<'a> Site<'a> {
     ) -> Result<Place, String> {
         let trash_root = repository_trash_dir(&self.root);
         fs::create_dir_all(&trash_root).map_err(io_error)?;
-        let manifest = load_trash_manifest(&self.root)?;
         let original = from.library_path().unwrap_or_default();
-        let target = unique_trash_target_path(&trash_root, &manifest, original)?;
+        let mut trash = self.trash.borrow_mut();
+        let target = unique_trash_target_path(&trash_root, trash.read(&self.root)?, original)?;
         Ok(Place::Trash {
             path: trash_relative_path_for_target(&trash_root, &target)?,
             stamp: self.stamp_of(item.what, from),

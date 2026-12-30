@@ -27,6 +27,7 @@ use nana_ui::{ButtonKind, Icon};
 use nana_ui_core::{ControlSize, SpacingRole, SpacingStep, SquareSize, TextWeight};
 
 use super::SidebarMessage;
+use super::duplicates;
 use super::hot::HotSignals;
 use super::input::InputMessage;
 use super::player_view::key_part;
@@ -39,11 +40,14 @@ use super::view_part_sidebar::project::{
 };
 use super::{ShellMessage, WorkspacePanel};
 
+mod collections;
 mod dialogs;
 pub(super) mod parts;
 mod popover;
+pub(super) mod tags_row;
 mod tree;
 
+pub(crate) use collections::{collection_menu, collection_row_key};
 pub use dialogs::{
     folder_delete_dialog, folder_dialog, playlist_create_dialog, repository_delete_dialog,
     smart_delete_dialog, smart_folder_dialog,
@@ -129,7 +133,6 @@ fn sidebar_switcher(signals: &SidebarSignals) -> AnyView {
 /// 整块是一个方向键分组：上下键从快捷方式一直走到智能文件夹，只停在行上。开合三角和行、标题上的
 /// 小按钮各自成组（[`parts::side_controls`]），上下键跳过它们，Tab 照样能到。
 fn sidebar_sections(signals: SidebarSignals) -> AnyView {
-    let head = signals.head;
     widget(
         Stack::column(0.0)
             .gap_step(SpacingStep::Lg)
@@ -144,9 +147,7 @@ fn sidebar_sections(signals: SidebarSignals) -> AnyView {
         quick_access_group(signals.quick, signals.nav),
         actions_group(signals.nav),
         playlist_group(signals.playlists, signals.playlist_rows),
-        tree::folder_group(signals.folders, signals.folder_rows, move || {
-            head.with(|head| head.folders_visible)
-        }),
+        tree::folder_group(signals.folders, signals.folder_rows, signals.collections),
         tree::smart_group(signals.smart, signals.smart_rows),
     ))
     .into_any()
@@ -266,10 +267,16 @@ fn progress_line(status: Signal<StatusLine>) -> AnyView {
     .into_any()
 }
 
-/// 忙碌行：NanaUI 的转圈（`spinner`）带「正在同步仓库状态」，撑满侧栏宽。
+/// 忙碌行：NanaUI 的转圈（`spinner`）带正在做什么，撑满侧栏宽。
 /// 转圈自己也跟着藏起来：藏起来的转圈停掉动画，不为看不见的一圈让宿主一直醒着。
 fn busy_line(status: Signal<StatusLine>) -> AnyView {
-    let busy = move || status.with(|status| *status == StatusLine::Busy);
+    let busy = move || status.with(|status| matches!(status, StatusLine::Busy(_)));
+    let doing = move || {
+        status.with(|status| match status {
+            StatusLine::Busy(doing) => std::sync::Arc::<str>::from(*doing),
+            _ => "".into(),
+        })
+    };
     widget(
         Stack::row(0.0)
             .align(AlignSpec::Center)
@@ -282,7 +289,7 @@ fn busy_line(status: Signal<StatusLine>) -> AnyView {
     )
     .visible(busy)
     .children((spinner()
-        .label("正在同步仓库状态")
+        .label(doing)
         .visible(busy)
         .key("sidebar-status-spinner"),))
     .key("sidebar-status-busy")
@@ -294,9 +301,9 @@ fn state_margin(layout: &mut nana_ui_core::LayoutStyle) {
     tiers::margin(layout, &Edge::Y, SpacingStep::Xxs);
 }
 
-/// 六个快捷方式，无标题。「继续」没有未完成的条目时不写 0。当前项 `--accent-soft` 底、强调色，缺失仓库时整组禁用。
+/// 六个快捷方式，无标题，「重复的」插在回收站前面。「继续」没有未完成的条目时不写 0。当前项 `--accent-soft` 底、强调色，缺失仓库时整组禁用。
 fn shortcut_group(nav: Signal<NavView>) -> AnyView {
-    let rows = SHORTCUTS
+    let mut rows = SHORTCUTS
         .into_iter()
         .enumerate()
         .map(|(index, id)| {
@@ -321,6 +328,9 @@ fn shortcut_group(nav: Signal<NavView>) -> AnyView {
             )
         })
         .collect::<Vec<_>>();
+    // 「标签」「重复的」依次排在回收站上面。
+    rows.insert(rows.len() - 1, tags_row::tags_row(nav));
+    rows.insert(rows.len() - 1, duplicates::nav::row(nav));
     widget(Stack::column(0.0).gap_step(SpacingStep::Xxs))
         .children(rows)
         .key("sidebar-shortcuts")

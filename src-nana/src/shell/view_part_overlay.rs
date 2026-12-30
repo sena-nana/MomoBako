@@ -71,13 +71,15 @@ pub(crate) enum OverlayKey {
     RepositoryPopover,
     /// 文件夹行的右键菜单。
     FolderMenu,
+    /// 合集行的右键菜单。
+    CollectionMenu,
     /// 文件条目的右键菜单。
     EntryMenu,
     /// 「继续」里一行的右键菜单。
     ContinueMenu,
     /// 导出选中的或者整个资源库。
     ExportDialog,
-    /// 文件页的对话框：重命名、新建、复制、移动、导入和硬链接确认。
+    /// 文件页的对话框：重命名、新建、复制、移动和导入。
     FileDialog,
     /// 全屏看图。
     ImageFull,
@@ -113,6 +115,8 @@ impl OverlayKey {
             Self::RepositoryPopover
         } else if sidebar.folder_menu.is_some() {
             Self::FolderMenu
+        } else if model.collections.menu.is_some() {
+            Self::CollectionMenu
         } else if model.files.entry_menu.is_some() {
             Self::EntryMenu
         } else if model.continues.menu.is_some() {
@@ -137,6 +141,7 @@ impl OverlayKey {
             Self::CommandPalette
                 | Self::RepositoryPopover
                 | Self::FolderMenu
+                | Self::CollectionMenu
                 | Self::EntryMenu
                 | Self::ContinueMenu
                 | Self::ImageFull
@@ -148,7 +153,7 @@ impl OverlayKey {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OverlayIdentity {
     pub key: OverlayKey,
-    /// 结构：文件对话框的种类（硬链接确认还有没有下一条）、仓库弹层的页、右键菜单的目标和落点。
+    /// 结构：文件对话框的种类、仓库弹层的页、右键菜单的目标和落点。
     /// 别的浮层结构固定，是空串。
     structure: String,
 }
@@ -157,18 +162,19 @@ impl OverlayIdentity {
     pub(crate) fn of(model: &ShellViewModel) -> Option<Self> {
         let key = OverlayKey::of(model)?;
         let structure = match key {
-            // 硬链接确认在队列空了的那一刻没有内容，有了下一条时要重新建。
-            OverlayKey::FileDialog => format!(
-                "{:?}:{}",
-                model.files.dialog,
-                model.files.current_hardlink().is_some()
-            ),
+            OverlayKey::FileDialog => format!("{:?}", model.files.dialog),
             OverlayKey::RepositoryPopover => format!("{:?}", model.sidebar.popover),
             OverlayKey::FolderMenu => model
                 .sidebar
                 .folder_menu
                 .as_ref()
                 .map(|menu| format!("{}@{},{}", menu.path, menu.x, menu.y))
+                .unwrap_or_default(),
+            OverlayKey::CollectionMenu => model
+                .collections
+                .menu
+                .as_ref()
+                .map(|menu| format!("{}@{},{}", menu.collection_id, menu.x, menu.y))
                 .unwrap_or_default(),
             OverlayKey::EntryMenu => entry_menu_structure(model),
             OverlayKey::ContinueMenu => model
@@ -223,6 +229,7 @@ pub(crate) fn overlay_branch(key: OverlayKey, model: &ShellViewModel) -> Option<
         OverlayKey::SmartFolderDialog => super::sidebar_view::smart_folder_dialog(model),
         OverlayKey::RepositoryPopover => super::sidebar_view::repository_popover(model),
         OverlayKey::FolderMenu => super::sidebar_view::folder_menu(model),
+        OverlayKey::CollectionMenu => super::sidebar_view::collection_menu(model),
         OverlayKey::EntryMenu => super::files_view::entry_menu(model),
         OverlayKey::ContinueMenu => super::route_continue::menu(model),
         OverlayKey::ExportDialog => super::workspace_dialogs::export_dialog(model),

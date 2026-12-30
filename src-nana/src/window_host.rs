@@ -10,6 +10,7 @@ use nana_ui::{
 };
 
 use crate::frame_clock::{FrameClock, FrameStep};
+use crate::shell::input::{CloseDecision, decide_close};
 use crate::shell::{
     GapMessage, ShellMessage, ShellView, ShellViewModel, SidebarMessage, WindowAction,
 };
@@ -61,7 +62,7 @@ pub(crate) fn install_tray(
 
 /// 托盘菜单选中的动作：显示窗口或退出。
 pub(crate) fn on_tray(
-    shell: &mut ShellViewModel,
+    app: &mut MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
     action: crate::tray::TrayAction,
 ) {
@@ -69,9 +70,14 @@ pub(crate) fn on_tray(
     match action {
         crate::tray::TrayAction::Show => {
             crate::tray::show(&window);
-            shell.motion.set_hidden(false);
+            app.shell.motion.set_hidden(false);
         }
-        crate::tray::TrayAction::Quit => crate::tray::quit(&window),
+        crate::tray::TrayAction::Quit if may_quit(app) => crate::tray::quit(&window),
+        // 要问用户，窗口收着看不见。
+        crate::tray::TrayAction::Quit => {
+            crate::tray::show(&window);
+            app.shell.motion.set_hidden(false);
+        }
     }
 }
 
@@ -86,6 +92,24 @@ pub(crate) fn after_update(
     let tray_error = app.host.tray_error.clone();
     crate::host_bridge::perform_live(&mut app.shell, &window, tray_ready, tray_error.as_deref());
     crate::shell::sync_media_session(&window, &app.shell);
+}
+
+/// 准备一帧：拨钟、结算指针、同步界面，再把这一帧里排下的事都交出去。
+///
+/// 到点的计时器、松手放下、框选换了选择都在准备帧里归约，排下的可能是任何一处的事；和一条消息归约完一样，
+/// 当场由 `hand_over` 全部取走（产品里是 [`crate::dispatch::queued`]），不等下一条消息来了才做。
+///
+/// 派发排在界面同步之后，这一帧画的是派发以前的样子：派发只取走排下的事、把结果当消息送回来，不能直接改界面
+/// 状态，改了这一帧画不出来，也没有谁再叫它画。
+pub(crate) fn prepare_shell(
+    app: &mut MomoBakoApplication,
+    window: &mut ApplicationWindow,
+    step: FrameStep,
+    hand_over: impl FnOnce(&mut MomoBakoApplication),
+) {
+    crate::shell::poll_timers(&mut app.shell, step);
+    prepare_motion(&mut app.shell, app.view.as_mut(), window, step);
+    hand_over(app);
 }
 
 /// 进度条填充、侧栏收起展开、指针手势、播放还在走，或者暂停着跳转以后等新画面时按 30 帧继续画，并把工作区拖动后的宽度写回壳层。
@@ -118,6 +142,7 @@ pub(crate) fn prepare_motion(
     crate::drag_out::apply_result(shell);
     run_timers(shell, step.timer_ms);
     let tracking = crate::shell::observe_live_pointer(shell, &window.document);
+    crate::shell::tags::drag::settle(shell, &window.document);
     shell.stage_browses();
     // 拖出结果这类归约以外写下的失败收进状态区，状态区变了要整体同步。
     if shell.observe_failures() {
@@ -175,12 +200,14 @@ pub(crate) fn pass_timer_time(shell: &mut ShellViewModel, step_ms: u64) {
     shell.sidebar.tick_hover(step_ms);
     shell.sidebar.pass_requery_time(step_ms);
     shell.operation.pass_time(step_ms);
+    shell.duplicates.pass_time(step_ms);
+    shell.collections.queue.pass_time(step_ms);
     shell.motion.pass_time(step_ms);
     pass_image_view(shell, step_ms);
 }
 
 /// 最早到期的计时器离现在还有多少毫秒，没有在等的计时器时为 `None`：搜索和元数据保存的延时、缩略图和
-/// 下一页的空闲预取、仓库操作行的爬升和收起、拖放停在文件夹上的展开、查询结果的静默重查、动图的下一帧、连不了新程序时名单的
+/// 下一页的空闲预取、仓库操作行的爬升和收起、拖放停在文件夹上的展开、查询结果的静默重查、动图的下一帧、次序记得久了说一声、连不了新程序时名单的
 /// 重读。宿主据此要 NanaUI 到点叫醒。
 pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
     [
@@ -194,6 +221,8 @@ pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
         clients_open(shell)
             .then(|| shell.clients.due_in())
             .flatten(),
+        crate::shell::duplicates::due_in(shell),
+        shell.collections.queue.due_in(),
     ]
     .into_iter()
     .flatten()
@@ -212,6 +241,10 @@ pub(crate) fn run_timers(shell: &mut ShellViewModel, step_ms: u64) {
     crate::shell::motion::tick(shell, step_ms);
     if clients_open(shell) {
         shell.clients.tick(step_ms);
+    }
+    crate::shell::duplicates::tick(shell, step_ms);
+    if shell.collections.queue.tick(step_ms) {
+        shell.mark_surface_dirty();
     }
     if shell.operation.tick(step_ms) {
         shell.mark_surface_dirty();
@@ -427,26 +460,55 @@ pub(crate) fn on_window_event(
     }
 }
 
+/// 关掉以前把标题上没存的字写完。有没写成的就先不关，问过再说：交回假。
+pub(crate) fn save_before_close(app: &mut MomoBakoApplication) -> bool {
+    let saved = crate::dispatch::collections::save_words(app);
+    if !saved {
+        app.shell.input.hold_close();
+        app.shell.mark_surface_dirty();
+    }
+    saved
+}
+
+/// 按关闭设置 `behavior` 现在能不能关。没存的字先存上，有没存上的就要问。关窗口和托盘退出都照它。
+pub(crate) fn close_decision(app: &mut MomoBakoApplication, behavior: &str) -> CloseDecision {
+    match decide_close(behavior, app.shell.close_is_dirty()) {
+        CloseDecision::CloseNow if !save_before_close(app) => CloseDecision::Ask { dirty: true },
+        decision => decision,
+    }
+}
+
+/// 从托盘退出：和关闭设置选了「退出」时关窗口一样看。还有没存好的就问，返回假。
+pub(crate) fn may_quit(app: &mut MomoBakoApplication) -> bool {
+    let decision = close_decision(app, "quit");
+    if decision == CloseDecision::CloseNow {
+        return true;
+    }
+    app.shell.input.apply_close(decision, true);
+    app.shell.mark_surface_dirty();
+    false
+}
+
 /// 系统关闭请求按关闭设置回答。确认和托盘只重绘，不立刻关闭。
 pub(crate) fn answer_close(
     app: &mut MomoBakoApplication,
     id: nana_ui_platform::WindowId,
     context: &RuntimeProgramContext<ShellMessage>,
 ) -> RuntimeProgramUpdate {
-    let decision = crate::shell::input::decide_close(
-        app.shell.settings.close_behavior.as_str(),
-        app.shell.close_is_dirty(),
-    );
-    match decision {
-        crate::shell::input::CloseDecision::CloseNow => RuntimeProgramUpdate {
+    let behavior = app.shell.settings.close_behavior.as_str().to_string();
+    match close_decision(app, &behavior) {
+        CloseDecision::CloseNow => RuntimeProgramUpdate {
             window_commands: vec![
                 host_api::WindowCommand::Close
                     .to_platform_command(id, context.geometry().maximized),
             ],
             ..RuntimeProgramUpdate::redraw(id)
         },
-        crate::shell::input::CloseDecision::Ask { .. }
-        | crate::shell::input::CloseDecision::HoldForTray => {
+        // 刚才存不上时已经在问了。
+        CloseDecision::Ask { .. } if app.shell.input.pending_close => {
+            RuntimeProgramUpdate::redraw(id)
+        }
+        CloseDecision::Ask { .. } | CloseDecision::HoldForTray => {
             context.dispatch(ShellMessage::WindowAction(WindowAction::Close));
             RuntimeProgramUpdate::redraw(id)
         }

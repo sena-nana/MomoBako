@@ -59,44 +59,6 @@ mod cancellation_tests {
     }
 }
 
-pub(super) fn replace_file_with_hardlink(
-    repo_root: &Path,
-    source: &Path,
-    target: &Path,
-) -> Result<(), String> {
-    if !source.is_file() {
-        return Err("hardlink source is not a file".to_string());
-    }
-    if !target.is_file() {
-        return Err("hardlink target is not a file".to_string());
-    }
-    let staging_dir = repository_meta_dir(repo_root).join("hardlink-staging");
-    fs::create_dir_all(&staging_dir).map_err(io_error)?;
-    let backup = staging_dir.join(format!(
-        "{}.bak",
-        sha256_hex(&[
-            target.to_string_lossy().as_bytes(),
-            now_rfc3339().as_bytes()
-        ])
-    ));
-    fs::rename(target, &backup).map_err(io_error)?;
-    match fs::hard_link(source, target) {
-        Ok(()) => {
-            fs::remove_file(&backup).map_err(io_error)?;
-            Ok(())
-        }
-        Err(error) => {
-            let restore_result = fs::rename(&backup, target);
-            if let Err(restore_error) = restore_result {
-                return Err(format!(
-                    "hardlink failed: {error}; restore failed: {restore_error}"
-                ));
-            }
-            Err(format!("hardlink failed: {error}"))
-        }
-    }
-}
-
 pub(super) fn parent_relative_path(path: &str) -> String {
     Path::new(path)
         .parent()

@@ -7,24 +7,20 @@ use std::sync::Arc;
 
 use image::DynamicImage;
 use image::imageops::FilterType;
-use nana_ui::RuntimeProgramContext;
 
 use crate::MomoBakoApplication;
 use crate::backend::services::image_codec::lay_on_backdrop;
 use crate::backend::services::mutsuki_host::PluginImage;
 use crate::backend::services::repository::FileReadRequest;
 use crate::book_text::{self, Contents, Typeset};
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::ShellMessage;
 use crate::shell::read_page::{
     Listing, PageAsk, PageFrame, ReadEffect, ReadMessage, Sheet, TextContents, TextPages, ways_path,
 };
 
 /// 执行归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.read.take_effects() {
         match effect {
             ReadEffect::List {
@@ -104,7 +100,7 @@ pub(crate) fn effects(
 /// 打开一本文字书，把每一节都读进来：分页要从头排到尾，读一半没有用。
 fn open_text(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     book: u64,
     request: FileReadRequest,
     retry: bool,
@@ -145,7 +141,7 @@ fn open_text(
 /// 取一批页。文字书的页照 `sheet` 现画。
 fn take(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     ask: PageAsk,
     request: FileReadRequest,
     sheet: Option<Sheet>,
@@ -158,7 +154,7 @@ fn take(
         .map(|(index, _)| *index)
         .collect::<Vec<_>>();
     // 界面上的大小换成屏幕上的像素。
-    let scale = context.geometry().scale_factor.max(1.0);
+    let scale = context.scale_factor().max(1.0);
     let wanted = ask
         .pages
         .iter()

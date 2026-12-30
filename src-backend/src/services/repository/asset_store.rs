@@ -586,6 +586,43 @@ pub(super) fn replace_tags(
     Ok(())
 }
 
+/// 把来源报的标签写进索引，也写进元数据里的 `tagGroups`。
+pub(super) fn replace_source_tags(
+    connection: &Connection,
+    asset_id: &str,
+    tags: &[String],
+    at: &str,
+) -> Result<(), rusqlite::Error> {
+    replace_tags(connection, asset_id, tags)?;
+    adopt_index_tags(connection, asset_id, at)
+}
+
+/// 元数据里的标签和索引不是同一批时，照索引的写。只用在标签归来源管的资源库：那里先有索引。
+pub(super) fn adopt_index_tags(
+    connection: &Connection,
+    asset_id: &str,
+    at: &str,
+) -> Result<(), rusqlite::Error> {
+    let indexed = connection
+        .prepare_cached("SELECT tag FROM tags WHERE asset_id = ?1 ORDER BY rowid")?
+        .query_map([asset_id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let known = connection
+        .prepare_cached(
+            "SELECT value_json FROM metadata WHERE asset_id = ?1 AND key = 'tagGroups'",
+        )?
+        .query_row([asset_id], |row| row.get::<_, String>(0))
+        .optional()?
+        .map(|value| parse_json_column(&value))
+        .transpose()?;
+    let known = metadata_tags_from_tag_groups(known.as_ref());
+    if known.iter().collect::<HashSet<_>>() == indexed.iter().collect::<HashSet<_>>() {
+        return Ok(());
+    }
+    let tags = serde_json::json!(indexed);
+    put_metadata(connection, asset_id, "tagGroups", &tags, at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

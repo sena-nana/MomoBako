@@ -17,7 +17,9 @@ use crate::backend::services::repository::{
 use super::files::FileContext;
 use super::player::yield_files;
 use super::status::FailureSource;
-use super::{ShellMessage, ShellViewModel, WorkspacePanel, files, gather, plugin_ui};
+use super::{
+    ShellMessage, ShellViewModel, WorkspacePanel, duplicates, files, gather, plugin_ui, tags,
+};
 
 pub(crate) mod view;
 
@@ -340,11 +342,19 @@ fn applied(
         files::undone(model, operation_id, &result);
         if result.is_ok() {
             gather::undone(model, operation_id);
+            tags::undone(model, operation_id);
         }
     }
+    // 没走完的不知道动了哪些记录，都重读。
+    let kinds = result
+        .as_ref()
+        .ok()
+        .map(|outcome| outcome.record_kinds.clone());
+    tags::reread_records(model, repo_id, kinds.as_deref());
     refresh(model, repo_id, &result);
     report(model, &request, result);
     model.reload_operations();
+    duplicates::reread_records(model, kinds.as_deref());
 }
 
 /// 重读：动了文件的连文件夹树一起，正在看的素材改了的读回新的版本号再放开编辑。
@@ -364,6 +374,11 @@ fn refresh(model: &mut ShellViewModel, repo_id: &str, result: &Result<OperationO
         model
             .inspect
             .queue_refresh_asset(repo_id.to_string(), asset_id);
+    }
+    if result.as_ref().map_or(true, |outcome| {
+        super::collections::follows(&outcome.record_kinds)
+    }) {
+        model.collections.reload();
     }
     let files_changed = !result.as_ref().is_ok_and(|outcome| !outcome.files_changed);
     reread(model, repo_id, files_changed);

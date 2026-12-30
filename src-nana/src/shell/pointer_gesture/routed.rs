@@ -9,7 +9,7 @@ use nana_ui::{InputPayload, PointerPhase};
 
 use super::targets::{self, EntryKind};
 use super::{POINTER_ID, ShellViewModel};
-use crate::shell::files_view::DropTip;
+use crate::shell::drag_look::DropTip;
 use crate::shell::input::BlankPress;
 
 /// 鼠标按下后走多远算拖动，和 NanaUI 的拖动容差相同。
@@ -51,16 +51,16 @@ fn note_external_folder_drag(
                     eprintln!("Nana 外部拖放坐标无效，文件夹悬停不更新：{x},{y}");
                     return None;
                 }
-                targets::folder_at(document, x, y, "")
+                targets::hit_at(document, x, y, "")?.folder()
             })
         }
         nana_ui::FileDragKind::Cancel => None,
     };
     match &hit {
-        Some(folder) if model.input.hover_folder.as_deref() != Some(folder.path.as_str()) => {
+        Some((folder, _)) if model.input.hover_folder.as_deref() != Some(folder.as_str()) => {
             model.reduce(super::ShellMessage::Input(
                 super::InputMessage::FolderHover {
-                    path: folder.path.clone(),
+                    path: folder.clone(),
                     trash: false,
                 },
             ));
@@ -74,14 +74,14 @@ fn note_external_folder_drag(
         }
         Some(_) => {}
     }
-    let sidebar = hit.as_ref().is_some_and(|folder| folder.sidebar);
+    let sidebar = hit.as_ref().is_some_and(|(_, sidebar)| *sidebar);
     model.input.hover_on_sidebar = sidebar;
     note_drop_tip(model, document, payload);
     let opening = sidebar && matches!(kind, nana_ui::FileDragKind::Hover);
     if opening {
         model.input.external_active = true;
         model.input.dragging_files = true;
-        super::note_folder_hover(model, hit.map(|folder| folder.path));
+        super::note_folder_hover(model, hit.map(|(folder, _)| folder));
     } else {
         super::note_folder_hover(model, None);
     }
@@ -104,7 +104,7 @@ fn note_drop_tip(
     });
     let shown = kind == nana_ui::FileDragKind::Hover && crate::shell::gather::can_collect(model);
     model.input.drop_tip = match inside.filter(|_| shown) {
-        Some(((x, y), list)) => DropTip::over(model, (x - list.x, y - list.y), from_web),
+        Some((at, _)) => DropTip::over(model, at, from_web),
         None => DropTip::default(),
     };
 }
@@ -192,7 +192,7 @@ fn pressed_blank(document: &nana_ui::runtime::RuntimeDocument) -> bool {
         match targets::entry_of(context, node).map(|entry| entry.kind) {
             Some(EntryKind::Card { .. }) => return false,
             Some(EntryKind::Browser) => return true,
-            Some(EntryKind::Sidebar) | None => {}
+            Some(EntryKind::Sidebar | EntryKind::Collection) | None => {}
         }
         current = world.parent_id(node);
     }

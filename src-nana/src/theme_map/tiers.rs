@@ -176,6 +176,12 @@ pub fn gap_by(layout: &mut LayoutStyle, expr: ThemeExpr) {
     layout.theme.gap = Some(expr);
 }
 
+/// 照画面排的子项间距：默认主题下的像素，写成页面边距档再加一截，同 [`pad_px`]。
+pub fn gap_px(layout: &mut LayoutStyle, px: f32) {
+    let page = space_expr(SpacingStep::Page).offset(px - space_px(SpacingStep::Page));
+    gap_by(layout, page);
+}
+
 /// 换行以后行与行之间的间距。
 pub fn row_gap(layout: &mut LayoutStyle, step: SpacingStep) {
     layout.row_gap = Some(LengthSpec::Px(space_px(step)));

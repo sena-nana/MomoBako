@@ -79,6 +79,7 @@ fn finish(
             })
             .collect(),
         files_changed: !moved.is_empty(),
+        record_kinds: Vec::new(),
         failures: failures
             .iter()
             .map(|(path, error)| OperationFailure {

@@ -635,6 +635,7 @@ pub(in super::super) fn apply_repository_action_step(
             .clone()
             .unwrap_or_else(|| "repository action step is unsupported".to_string()));
     }
+    let renames = tags::pointers(tx, repo_id).map_err(db_error)?;
     match step.step_kind.as_str() {
         "metadata.update" => {
             let metadata = step
@@ -642,10 +643,11 @@ pub(in super::super) fn apply_repository_action_step(
                 .get("metadata")
                 .and_then(serde_json::Value::as_object)
                 .ok_or_else(|| "metadata action step is missing metadata".to_string())?;
-            let patch = metadata
+            let mut patch = metadata
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect::<BTreeMap<_, _>>();
+            renames.metadata(&mut patch);
             for asset_id in target_asset_ids {
                 update_metadata_for_asset_in_transaction(tx, repo_id, asset_id, &patch, source)
                     .map_err(db_error)?;
@@ -658,7 +660,8 @@ pub(in super::super) fn apply_repository_action_step(
                 .get("tags")
                 .cloned()
                 .unwrap_or_else(|| serde_json::json!([]));
-            let patch = BTreeMap::from([("tagGroups".to_string(), tags)]);
+            let mut patch = BTreeMap::from([("tagGroups".to_string(), tags)]);
+            renames.metadata(&mut patch);
             for asset_id in target_asset_ids {
                 update_metadata_for_asset_in_transaction(tx, repo_id, asset_id, &patch, source)
                     .map_err(db_error)?;

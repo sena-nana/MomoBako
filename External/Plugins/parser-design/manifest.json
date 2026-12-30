@@ -50,6 +50,7 @@
         "prproj"
       ]
     },
+    "nearbyFiles": { "extensions": ["ai", "indd", "aep", "prproj"] },
     "metadataDefaults": {
       "action": "metadata.defaults.batch",
       "sameFolder": true,

@@ -1,22 +1,22 @@
 //! 领域服务派发层：把壳层的意图交给 `momobako-backend` 的应用服务，结果作为新消息回到事件循环。
 //!
 //! 壳层（`shell`）只归约状态、排出副作用，不碰服务；这里是唯一调用服务的地方。每次 `update` 在归约之后调用
-//! [`after_reduce`]，依次取走各表面排下的副作用（`take_effects`），交给对应的子模块。
+//! [`queued`]，依次取走各表面排下的副作用（`take_effects`），交给对应的子模块。
 //!
 //! 每个子模块对应壳层的一个表面，入口都叫 `effects`。任务一律经 [`task_guard::spawn_service`] 提交到 NanaUI 的
 //! 任务线程：服务没起来、任务排不进去或任务 panic 时，按失败消息送回，界面不会停在进行中。服务调用是同步的，
 //! 只在任务线程里做，不占 UI 线程。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
-use crate::shell::ShellMessage;
+use crate::dispatch::task_guard::TaskHost;
 
 pub(crate) mod admin;
 pub(crate) mod archive_page;
 pub(crate) mod clients;
+pub(crate) mod collections;
 pub(crate) mod design_page;
 pub(crate) mod download;
+pub(crate) mod duplicates;
 pub(crate) mod files;
 pub(crate) mod font_page;
 pub(crate) mod gather;
@@ -37,17 +37,16 @@ pub(crate) mod progress;
 pub(crate) mod read_page;
 pub(crate) mod sidebar;
 pub(crate) mod sync;
+pub(crate) mod tags;
 pub(crate) mod take;
 pub(crate) mod task_guard;
 pub(crate) mod watch;
 pub(crate) mod waveform;
 pub(crate) mod workspace;
 
-/// 归约之后：按固定顺序取走各表面的副作用交给领域服务。工作台在前（换仓库会先停播放），文件和检查器在后。
-pub(crate) fn after_reduce(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+/// 按固定顺序取走各表面排下的副作用交给领域服务。工作台在前（换仓库会先停播放），文件和检查器在后。
+/// 归约一条消息以后、准备一帧以后、计时器到点以后都调。
+pub(crate) fn queued(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     workspace::effects(app, context);
     player::effects(app, context);
     admin::effects(app, context);
@@ -56,8 +55,11 @@ pub(crate) fn after_reduce(
     sync::effects(app, context);
     files::effects(app, context);
     operations::effects(app, context);
+    tags::effects(app, context);
+    duplicates::effects(app, context);
     gather::effects(app, context);
     watch::effects(app, context);
+    collections::effects(app, context);
     inspect::effects(app, context);
     library::effects(app, context);
     library_views::effects(app, context);

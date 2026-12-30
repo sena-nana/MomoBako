@@ -83,9 +83,9 @@ fn drag_geometry_filters_paths_and_self_drops() {
         ),
         vec!["D:\\other\\b.png".to_string()]
     );
-    assert!(!can_drag_entries(true, true, false, "filesystem"));
-    assert!(!can_drag_entries(true, false, false, "webdav"));
-    assert!(can_drag_entries(true, false, false, "filesystem"));
+    assert!(!can_drag_entries(true, true, "filesystem"));
+    assert!(!can_drag_entries(true, false, "webdav"));
+    assert!(can_drag_entries(true, false, "filesystem"));
     assert_eq!(decide_close("quit", false), CloseDecision::CloseNow);
     assert_eq!(
         decide_close("quit", true),
@@ -121,6 +121,7 @@ fn internal_drag_selects_moves_and_delegates_outside_the_window() {
             bounds_height: 200.0,
             hover_folder: Some("albums".into()),
             over_browser: false,
+            spot: None,
         },
     );
     assert_eq!(model.input.hover_folder.as_deref(), Some("albums"));
@@ -129,6 +130,7 @@ fn internal_drag_selects_moves_and_delegates_outside_the_window() {
         InputMessage::EntryDragEnd {
             hover_folder: Some("albums".into()),
             over_browser: false,
+            spot: None,
             has_pointer: true,
         },
     );
@@ -146,6 +148,7 @@ fn internal_drag_selects_moves_and_delegates_outside_the_window() {
         InputMessage::EntryDragEnd {
             hover_folder: Some("albums".into()),
             over_browser: false,
+            spot: None,
             has_pointer: true,
         },
     );
@@ -158,6 +161,7 @@ fn internal_drag_selects_moves_and_delegates_outside_the_window() {
         InputMessage::EntryDragEnd {
             hover_folder: Some("photos".into()),
             over_browser: true,
+            spot: None,
             has_pointer: true,
         },
     );
@@ -174,6 +178,7 @@ fn internal_drag_selects_moves_and_delegates_outside_the_window() {
             bounds_height: 100.0,
             hover_folder: None,
             over_browser: false,
+            spot: None,
         },
     );
     assert!(model.status.failure().is_none());
@@ -186,6 +191,7 @@ fn internal_drag_selects_moves_and_delegates_outside_the_window() {
         InputMessage::EntryDragEnd {
             hover_folder: Some("albums".into()),
             over_browser: true,
+            spot: None,
             has_pointer: true,
         },
     );
@@ -194,36 +200,34 @@ fn internal_drag_selects_moves_and_delegates_outside_the_window() {
 
 #[test]
 fn refused_drags_pointer_leave_and_delegated_end_do_not_move() {
-    // 只读的资源库和智能文件夹里的能拖出去，在库里放不下来。
-    for (writable, smart_folder) in [(false, false), (true, true)] {
-        let mut model = on_disk();
-        send(
-            &mut model,
-            InputMessage::BeginEntryDrag {
-                path: "a.png".into(),
-                selected: vec!["a.png".into()],
-                x: 0.0,
-                y: 0.0,
-                writable,
-                trash: false,
-                smart_folder,
-                backend_kind: "filesystem".into(),
-                hover_folder: Some("albums".into()),
-                over_browser: true,
-            },
-        );
-        assert_eq!(model.input.hover_folder, None);
-        send(
-            &mut model,
-            InputMessage::EntryDragEnd {
-                hover_folder: Some("albums".into()),
-                over_browser: false,
-                has_pointer: true,
-            },
-        );
-        assert!(model.files.take_effects().is_empty() && !model.input.internal_active);
-        assert!(model.input.host_requests.is_empty());
-    }
+    // 只读的资源库里的能拖出去，在库里放不下来。
+    let mut model = on_disk();
+    send(
+        &mut model,
+        InputMessage::BeginEntryDrag {
+            path: "a.png".into(),
+            selected: vec!["a.png".into()],
+            x: 0.0,
+            y: 0.0,
+            writable: false,
+            trash: false,
+            backend_kind: "filesystem".into(),
+            hover_folder: Some("albums".into()),
+            over_browser: true,
+        },
+    );
+    assert_eq!(model.input.hover_folder, None);
+    send(
+        &mut model,
+        InputMessage::EntryDragEnd {
+            hover_folder: Some("albums".into()),
+            over_browser: false,
+            spot: None,
+            has_pointer: true,
+        },
+    );
+    assert!(model.files.take_effects().is_empty() && !model.input.internal_active);
+    assert!(model.input.host_requests.is_empty());
 
     let mut model = on_disk();
     send(&mut model, begin("a.png", &["a.png"], 0.0));
@@ -253,6 +257,7 @@ fn refused_drags_pointer_leave_and_delegated_end_do_not_move() {
             bounds_height: 400.0,
             hover_folder: None,
             over_browser: true,
+            spot: None,
         },
     );
     send(&mut model, InputMessage::WindowBlur);
@@ -266,6 +271,7 @@ fn refused_drags_pointer_leave_and_delegated_end_do_not_move() {
             bounds_height: 400.0,
             hover_folder: None,
             over_browser: true,
+            spot: None,
         },
     );
     model.input.session = Some(InternalSession {
@@ -273,7 +279,9 @@ fn refused_drags_pointer_leave_and_delegated_end_do_not_move() {
         start_y: 0.0,
         last_x: 80.0,
         last_y: 0.0,
-        paths: vec!["a.png".into()],
+        paths: ["a.png".into()].into(),
+        assets: Default::default(),
+        cards: Default::default(),
         delegated: true,
         movable: true,
         groups: None,
@@ -287,6 +295,7 @@ fn refused_drags_pointer_leave_and_delegated_end_do_not_move() {
         InputMessage::EntryDragEnd {
             hover_folder: Some("albums".into()),
             over_browser: true,
+            spot: None,
             has_pointer: false,
         },
     );
@@ -298,6 +307,7 @@ fn refused_drags_pointer_leave_and_delegated_end_do_not_move() {
         InputMessage::EntryDragEnd {
             hover_folder: None,
             over_browser: false,
+            spot: None,
             has_pointer: true,
         },
     );

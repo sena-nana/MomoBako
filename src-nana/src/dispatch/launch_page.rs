@@ -2,18 +2,16 @@
 
 use std::sync::Arc;
 
-use nana_ui::RuntimeProgramContext;
-
 use super::inspect::load_preview_pixels;
 use crate::MomoBakoApplication;
 use crate::backend::app::repository::RepositoryInteractionService;
 use crate::backend::services::repository::FileReadRequest;
 use crate::dispatch::files::load_content;
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::launch_page::{
     LaunchEffect, LaunchMessage, UnreadEntry, launch_message, readme_text,
 };
-use crate::shell::{FileRow, PreviewPixels, ShellMessage, rgba_png_data_url};
+use crate::shell::{FileRow, PreviewPixels, rgba_png_data_url};
 
 /// 读列表里还没有内容的那一件。
 fn read_entry(
@@ -21,16 +19,19 @@ fn read_entry(
     repo_id: &str,
     entry: UnreadEntry,
 ) -> Result<Box<FileRow>, String> {
-    let page = load_content(interaction, repo_id, &entry.folder, vec![entry.asset_id])?;
+    let page = load_content(
+        interaction,
+        repo_id,
+        &entry.folder,
+        None,
+        vec![entry.asset_id],
+    )?;
     let row = page.rows.into_iter().next();
     row.map(Box::new).ok_or_else(|| "它已经不在资源库里".into())
 }
 
 /// 执行归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.launch.take_effects() {
         match effect {
             LaunchEffect::Open {
@@ -132,7 +133,7 @@ pub(crate) fn effects(
 /// 解一张图：全屏用的保持原样，页面上的缩小编成 PNG。
 fn picture(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     ask: u64,
     request: FileReadRequest,
     edge: Option<u32>,
@@ -167,7 +168,7 @@ fn picture(
 }
 
 /// 缩到最长边不超过 `edge`，编成 data URL。
-fn shrunk(pixels: PreviewPixels, edge: u32) -> Result<(String, (u32, u32)), String> {
+pub(super) fn shrunk(pixels: PreviewPixels, edge: u32) -> Result<(String, (u32, u32)), String> {
     let size = (pixels.width, pixels.height);
     let long = size.0.max(size.1).max(1);
     let small = if long > edge {

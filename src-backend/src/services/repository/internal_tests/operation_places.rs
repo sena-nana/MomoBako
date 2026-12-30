@@ -293,7 +293,7 @@ fn a_redo_that_did_nothing_can_be_tried_again() {
     };
     bench
         .state
-        .apply_operation(request, &After(0.into()), &mut |_| Ok(()))
+        .apply_operation(request, &Alone, &After(0.into()), &mut |_| Ok(()))
         .expect_err("取消");
     assert_eq!(bench.files(), before);
 
@@ -414,7 +414,7 @@ fn a_step_that_cannot_be_settled_does_not_block_the_library() {
         .expect("好了");
     bench
         .state
-        .recover_operations(&bench.repo_id)
+        .recover_operations(&bench.repo_id, &Alone)
         .expect("recover");
     assert_eq!(bench.read::<String>(stuck), "done");
     let moved = bench.operations()[0].clone();
@@ -452,20 +452,28 @@ fn restoring_by_hand_finds_the_right_asset() {
     bench.assert_consistent("放回第二个");
 }
 
-/// 开发中的同版本旧库少一列：打开时补上，版本号不变，照常能撤。
+/// 开发中的同版本旧库少几样：打开时补上，版本号不变，照常能撤。
 #[test]
-fn a_missing_contents_column_is_added_on_open() {
+fn missing_columns_are_added_on_open() {
     let bench = Bench::new("operation-contents-column");
     let version = "SELECT version FROM schema_version WHERE component = 'repository'";
     let before = bench.read::<i64>(version);
     open(&bench.state, &bench.repo_id)
-        .execute_batch("ALTER TABLE operation_items DROP COLUMN contents_json")
+        .execute_batch(
+            "ALTER TABLE operation_items DROP COLUMN contents_json;
+             ALTER TABLE operation_items DROP COLUMN group_number;
+             DROP TABLE operation_groups;",
+        )
         .expect("drop");
     let files = bench.files();
     bench.copy(&["图"], "别处");
     assert_eq!(
         bench.read::<i64>("SELECT COUNT(contents_json) FROM operation_items"),
         1
+    );
+    assert_eq!(
+        bench.read::<i64>("SELECT COUNT(group_number) + (SELECT COUNT(*) FROM operation_groups) FROM operation_items"),
+        0
     );
     assert_eq!(bench.read::<i64>(version), before);
     assert_eq!(bench.undo().failures, []);

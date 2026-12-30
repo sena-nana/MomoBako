@@ -121,6 +121,7 @@ struct Listing {
     packing: Packing,
     timeline: bool,
     drop_folder: Option<String>,
+    dragged: Vec<String>,
     plugins: u64,
     /// 标着「刚收进来」的是哪一批。
     fresh: Option<String>,
@@ -148,6 +149,7 @@ impl Listing {
             packing: Packing::of(model, ctx),
             timeline: super::timeline::showing(model),
             drop_folder: drop_folder.map(str::to_string),
+            dragged: model.input.dragged_paths.clone(),
             plugins: plugins.finish(),
             fresh: model.gather.fresh_batch(),
         })
@@ -229,6 +231,7 @@ impl BoardSignals {
             .internal_active
             .then(|| model.input.hover_folder.as_deref())
             .flatten();
+        let dragged = &model.input.dragged_paths;
         let listing = Listing::of(model, &ctx, drop_folder);
         if listing.is_some() && listing == cache.listing && self.patch(model, &ctx, cache) {
             self.write_header(model, &ctx, cache);
@@ -263,6 +266,7 @@ impl BoardSignals {
                         .iter()
                         .any(|row| picked.contains(row.path.as_str())),
                     drop_target: row.kind == "directory" && drop_folder == Some(row.path.as_str()),
+                    dragged: card.members.iter().any(|row| dragged.contains(&row.path)),
                     face,
                 }
             })
@@ -277,6 +281,7 @@ impl BoardSignals {
                 face: same.map_or_else(|| Arc::new(face), |card| card.face.clone()),
                 selected: false,
                 drop_target: false,
+                dragged: false,
             }
         });
         let cards = notice.into_iter().chain(cards).collect();

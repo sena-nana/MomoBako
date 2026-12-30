@@ -21,6 +21,24 @@ pub(crate) struct PreparedThumbnail {
     pub(super) downloaded: Option<Result<Vec<u8>, String>>,
 }
 
+/// 最近一次有人要缩略图是什么时候。
+static WANTED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// 有人要缩略图了，后台看图的先让一让。
+pub(super) fn note_thumbnail_wanted() {
+    *WANTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+}
+
+/// 这么久没有人要过缩略图了。
+pub(super) fn thumbnails_quiet_for(time: Duration) -> bool {
+    let wanted = WANTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    !wanted.is_some_and(|at| at.elapsed() < time)
+}
+
 /// 源文件的大小和修改时间。
 pub(super) type SourceMark = (u64, Option<std::time::SystemTime>);
 
@@ -509,32 +527,6 @@ pub(super) fn file_start_sha256(
         hash.update(&buffer[..read]);
         size += read as u64;
     }
-}
-
-pub(super) fn file_content_hash_and_size(path: &Path) -> Result<Option<(String, i64)>, String> {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(io_error(error)),
-    };
-    if !metadata.is_file() {
-        return Ok(None);
-    }
-    let size_bytes = i64::try_from(metadata.len())
-        .map_err(|_| "file size exceeds supported range".to_string())?;
-    let content_hash = file_sha256_hash(path)?;
-    Ok(Some((content_hash, size_bytes)))
-}
-
-pub(super) fn current_file_matches_content(
-    path: &Path,
-    expected_hash: &str,
-    expected_size_bytes: i64,
-) -> Result<bool, String> {
-    let Some((content_hash, size_bytes)) = file_content_hash_and_size(path)? else {
-        return Ok(false);
-    };
-    Ok(content_hash == expected_hash && size_bytes == expected_size_bytes)
 }
 
 pub(super) fn is_content_hash(value: &str) -> bool {

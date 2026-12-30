@@ -81,7 +81,6 @@ pub struct SyncCounts {
     pub updated_assets: i64,
     pub deleted_assets: i64,
     pub created_events: i64,
-    pub hardlink_candidates: i64,
 }
 
 impl From<&SyncResult> for SyncCounts {
@@ -92,7 +91,6 @@ impl From<&SyncResult> for SyncCounts {
             updated_assets: result.updated_assets,
             deleted_assets: result.deleted_assets,
             created_events: result.created_events,
-            hardlink_candidates: result.hardlink_candidates,
         }
     }
 }

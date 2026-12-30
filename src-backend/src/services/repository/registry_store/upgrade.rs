@@ -132,7 +132,7 @@ fn repair_current_schema(connection: &Connection) {
     super::super::search_index::repair_tables(connection);
 }
 
-/// 补上开发中后来加的：操作记录的 `contents_json`，元数据和修订的来源，按内容找素材的索引，同步用的两列。返回这次有没有真的补。
+/// 补上开发中后来加的：操作记录的 `contents_json`，元数据和修订的来源，按内容找素材的索引，同步用的两列，操作的分组，后来的几张表。返回这次有没有真的补。
 fn add_missing_parts(connection: &Connection) -> Result<bool, rusqlite::Error> {
     let has_contents = |connection: &Connection| {
         connection
@@ -153,10 +153,20 @@ fn add_missing_parts(connection: &Connection) -> Result<bool, rusqlite::Error> {
             )?
             .query_row([], |row| row.get::<_, bool>(0))
     };
+    let has_tables = |connection: &Connection| {
+        connection
+            .prepare_cached(
+                "SELECT COUNT(*) = 3 FROM sqlite_master WHERE type = 'table'
+                 AND name IN ('purged_folders', 'eagle_items', 'trash_purges')",
+            )?
+            .query_row([], |row| row.get::<_, bool>(0))
+    };
     if has_contents(connection)?
         && has_origin_columns(connection)?
         && has_index(connection)?
         && has_sync_columns(connection)?
+        && operation::has_group_parts(connection)?
+        && has_tables(connection)?
     {
         return Ok(false);
     }
@@ -182,8 +192,16 @@ fn add_missing_parts(connection: &Connection) -> Result<bool, rusqlite::Error> {
     if sync {
         add_sync_columns(&transaction)?;
     }
+    let groups = !operation::has_group_parts(&transaction)?;
+    if groups {
+        operation::add_group_parts(&transaction)?;
+    }
+    let tables = !has_tables(&transaction)?;
+    if tables {
+        transaction.execute_batch(LATER_TABLES_SQL)?;
+    }
     transaction.commit()?;
-    Ok(contents || origins || index || sync)
+    Ok(contents || origins || index || sync || groups || tables)
 }
 
 /// 在写事务里升级，返回这次有没有真的动手。拿到写锁以后再看一次版本：别的连接可能刚升完。

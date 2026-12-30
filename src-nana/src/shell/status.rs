@@ -46,8 +46,10 @@ pub enum FailureSource {
     Directory,
     /// 侧栏文件夹树读取。
     FolderTree,
-    /// 文件夹树的「刷新」：同步仓库，再重读摘要、硬链接候选和目录树。
+    /// 文件夹树的「刷新」：同步仓库，再重读摘要和目录树。
     Sync,
+    /// 合集和文件夹说明的读写。
+    Collections,
     /// 智能文件夹的读取、查询和删除。
     SmartFolder,
     /// 素材详情读取。
@@ -58,8 +60,12 @@ pub enum FailureSource {
     Files,
     /// 撤销和重做：没有可撤的、现在不能撤，或者有几项没退回。
     Operation,
+    /// 「重复的」：没并成，或者现在不能并。
+    Duplicates,
     /// 把东西收进资源库。
     Gather,
+    /// 标签的读取、改名、合并和分组。
+    Tags,
     /// 播放集和条目的读写、播放器类型。
     Playlist,
     /// 播放控制和播放集成员。
@@ -279,6 +285,11 @@ impl ShellViewModel {
     }
 }
 
+/// 读资源库列表、读仓库摘要、后台同步或读素材详情时。
+pub(crate) const SYNCING: &str = "正在同步仓库状态";
+/// 排的次序等了一会儿还没记好（`collections/queue.rs`）。
+pub(crate) const ORDERING: &str = "正在记下次序";
+
 /// 状态区显示什么。顺序：失败（或提醒）> 忙碌 > 同步进度。同步进度来自文件夹树的「刷新」（`tree_sync.rs`），
 /// 启动时的同步进度在启动页上。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,8 +299,8 @@ pub(crate) enum StatusLine {
     Failure(String),
     /// 警告色的提醒条：最近一次要提醒的结果，例如来源下载一项也没有下载到。
     Warning(String),
-    /// 「正在同步仓库状态」：读资源库列表、读仓库摘要、后台同步或读素材详情时。
-    Busy,
+    /// 正在做的事：[`SYNCING`] 或 [`ORDERING`]。
+    Busy(&'static str),
     /// 同步进度：这一步的文案和百分比（扫描、写入、刷新三档）。
     Progress {
         label: String,
@@ -310,8 +321,11 @@ impl StatusLine {
                 Self::Failure(message)
             };
         }
+        if model.collections.queue.slow() {
+            return Self::Busy(ORDERING);
+        }
         if busy(model) {
-            return Self::Busy;
+            return Self::Busy(SYNCING);
         }
         match model.tree_sync.progress.shown() {
             Some((label, percent)) => Self::Progress {

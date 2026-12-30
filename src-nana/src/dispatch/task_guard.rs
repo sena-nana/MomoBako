@@ -25,6 +25,10 @@ pub(crate) trait TaskHost {
     fn submit(&self, task: Task<ShellMessage>) -> Result<(), String>;
     /// 把一条消息送回归约：和任务的结果一样经事件循环到达，排在正在归约的这条消息之后。
     fn deliver(&self, message: ShellMessage);
+    /// 从自己开的线程里送消息回来：解码线程、后端做完时的回调用它。
+    fn from_threads(&self) -> Box<dyn Fn(ShellMessage) + Send + Sync>;
+    /// 窗口的缩放倍数。
+    fn scale_factor(&self) -> f32;
 }
 
 impl TaskHost for RuntimeProgramContext<ShellMessage> {
@@ -34,6 +38,17 @@ impl TaskHost for RuntimeProgramContext<ShellMessage> {
 
     fn deliver(&self, message: ShellMessage) {
         self.dispatch(message);
+    }
+
+    fn from_threads(&self) -> Box<dyn Fn(ShellMessage) + Send + Sync> {
+        let context = self.clone();
+        Box::new(move |message| {
+            context.dispatch(message);
+        })
+    }
+
+    fn scale_factor(&self) -> f32 {
+        self.geometry().scale_factor as f32
     }
 }
 
@@ -92,6 +107,14 @@ impl TaskHost for ReasonHost {
             ShellMessage::FileBrowserLoaded(Err(error)) => *self.reason.borrow_mut() = Some(error),
             _ => eprintln!("Nana 服务未启动的失败没有带原因"),
         }
+    }
+
+    fn from_threads(&self) -> Box<dyn Fn(ShellMessage) + Send + Sync> {
+        unreachable!("服务没起来时不会另开线程")
+    }
+
+    fn scale_factor(&self) -> f32 {
+        1.0
     }
 }
 

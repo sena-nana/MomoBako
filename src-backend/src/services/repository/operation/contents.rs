@@ -123,6 +123,9 @@ pub(super) fn load_contents(
 
 /// 退回以前，把后来变过的文件夹拆开：原来那一项变成「新建的文件夹」，里面当时有的每一样各成一项接在后面。
 /// 以后撤销、重做、断电恢复都按拆开的走。
+///
+/// 这件事自己随后又放进回收站的（Eagle 里已经删掉的）不算变过：退的时候先放回来，再跟着文件夹一起走。要拆开时它
+/// 就留在回收站里，不放回来。
 pub(super) fn split_changed_folders(
     site: &Site<'_>,
     tx: &Transaction<'_>,
@@ -138,6 +141,16 @@ pub(super) fn split_changed_folders(
             Some((path.to_string(), index))
         })
         .collect::<BTreeMap<_, _>>();
+    let mut discarded = BTreeMap::new();
+    for (index, item) in items.iter().enumerate() {
+        if let (What::File, ItemState::Done, Some(from), Some(Place::Trash { stamp, .. })) =
+            (item.what, item.state, &item.before, &item.after)
+        {
+            if let Some(path) = from.library_path() {
+                discarded.insert(path.to_string(), (index, stamp.clone()));
+            }
+        }
+    }
     // 里面的几项都排在文件夹后面，从后往前算，外层的才用得上里层的。
     let mut expected = HashMap::<usize, Contents>::new();
     for index in (0..items.len()).rev() {
@@ -159,7 +172,7 @@ pub(super) fn split_changed_folders(
         }
         let mut whole = recorded.clone();
         let (from, to) = folders::below(path);
-        for (inner, index) in places.range(from..to) {
+        for (inner, index) in places.range(from.clone()..to.clone()) {
             let relative = inner[path.len() + 1..].to_string();
             for (deeper, stamp) in expected.get(index).into_iter().flatten() {
                 whole.insert(join_relative_path(&relative, deeper), stamp.clone());
@@ -170,7 +183,16 @@ pub(super) fn split_changed_folders(
             };
             whole.insert(relative, stamp);
         }
-        let now = contents_of(&site.absolute(&place));
+        let mut now = contents_of(&site.absolute(&place));
+        let mut thrown = HashMap::new();
+        for (inner, (at, stamp)) in discarded.range(from..to) {
+            let relative = inner[path.len() + 1..].to_string();
+            // 原处后来有了别的文件的，照现在的算。
+            if !now.contains_key(&relative) {
+                now.insert(relative.clone(), stamp.clone());
+                thrown.insert(relative, *at);
+            }
+        }
         let same = now == whole;
         let added = now
             .iter()
@@ -182,6 +204,11 @@ pub(super) fn split_changed_folders(
         }
         let mut inside = Vec::with_capacity(recorded.len());
         for (relative, stamp) in recorded {
+            if let Some(at) = thrown.get(&relative) {
+                items[*at].state = ItemState::Skipped;
+                save_item(tx, &items[*at]).map_err(db_error)?;
+                continue;
+            }
             let path = join_relative_path(path, &relative);
             let (what, target) = match stamp {
                 Some(_) => (What::File, site.target_at(tx, &path, false)?),

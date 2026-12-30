@@ -17,6 +17,7 @@ pub(in super::super) fn parse_plugin_manifest_with_source(
     manifest.plugin_id = normalized_builtin_plugin_id(&manifest.plugin_id).to_string();
     ensure_backend_plugin_form(&manifest)?;
     defaults_need_same_folder(&manifest)?;
+    nearby_files_of(&manifest)?;
     if manifest.category.trim().is_empty() {
         manifest.category = plugin_category_for_kind(&manifest.kind).to_string();
     }
@@ -637,6 +638,10 @@ pub(in super::super) fn ensure_repository_backend_runtime_available(
         && local_filesystem_adapter_enabled()
     {
         // 后端单测使用协议等价的 cfg(test) 本地适配器；生产仍要求独立 ABI Host。
+        return Ok(());
+    }
+    #[cfg(test)]
+    if test_plugin::test_source_answers(&manifest.plugin_id) {
         return Ok(());
     }
     if manifest.sdk != "backend" || manifest.runtime != "native-dylib" {

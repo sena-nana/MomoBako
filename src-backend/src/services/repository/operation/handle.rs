@@ -1,9 +1,10 @@
 //! 做一件事的句柄：登记、执行、收尾。用法见 `operation.rs` 开头。
 
+use super::super::patience::limit_busy_wait;
 use super::*;
 
 /// 句子怎么写，参数是做成了几项。
-type Describe<'a> = Box<dyn Fn(usize) -> String + 'a>;
+pub(super) type Describe<'a> = Box<dyn Fn(usize) -> String + 'a>;
 
 /// 要写进资源库的一项，都是相对路径。
 #[derive(Debug, Clone)]
@@ -52,21 +53,25 @@ impl Expected {
 /// 正在做的一件事。
 pub(in super::super) struct Operation<'a> {
     state: &'a RepositoryState,
-    site: Site<'a>,
-    connection: Connection,
-    header: Header,
-    describe: Describe<'a>,
+    pub(super) site: Site<'a>,
+    pub(super) connection: Connection,
+    pub(super) header: Header,
+    pub(super) describe: Describe<'a>,
     /// 库里已经有这一件了。
-    recorded: bool,
-    items: Vec<Item>,
+    pub(super) recorded: bool,
+    /// 接着做的一件事以前已经登记了几项；它们不读进来，`items` 只有这一次的。
+    pub(super) earlier: usize,
+    pub(super) items: Vec<Item>,
     /// 说好要写到哪几处 → 第几项。
     added: HashMap<String, usize>,
     /// 改过元数据的素材 → 第几项。
-    edited: HashMap<String, usize>,
+    pub(super) edited: HashMap<String, usize>,
     /// 往第几项的文件夹里放好了哪些，还没核对。
     placed: HashMap<usize, Contents>,
-    _lock: OperationLock,
-    closed: bool,
+    /// 有一组退回来了，做完以后要同步一次。
+    pub(super) put_back: bool,
+    pub(super) lock: OperationLock,
+    pub(super) closed: bool,
 }
 
 impl<'a> Operation<'a> {
@@ -80,36 +85,86 @@ impl<'a> Operation<'a> {
     ) -> Result<Self, String> {
         let (repo, mut connection) = open_repository(state, repo_id)?;
         let lock = OperationLock::acquire(state, &repo)?;
-        recover::recover(state, &repo, &mut connection)?;
+        limit_busy_wait(&connection).map_err(db_error)?;
+        recover::recover(state, &repo, &lock, &mut connection, None)?;
         let now = now_rfc3339();
-        let operation_id = format!("operation-{}", unique_suffix(repo_id));
+        let header = Header {
+            operation_id: format!("operation-{}", unique_suffix(repo_id)),
+            library_id: repo.library.id.clone(),
+            kind,
+            summary: String::new(),
+            note: None,
+            detail: None,
+            actor: origin.actor,
+            session_id: origin.session_id,
+            state: OperationState::Running,
+            undone_sequence: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        Self::holding(state, &repo, connection, lock, header, Box::new(describe))
+    }
+
+    /// 接着写一件没做完的事，之后做的和以前的算同一件，一次撤掉。记录已经不在了时是空的。
+    ///
+    /// 那句话还是原来的。在它登记的几项之外再加，以前的不读进来：可能有十万项。
+    pub(in super::super) fn reopen(
+        state: &'a RepositoryState,
+        repo_id: &str,
+        operation_id: &str,
+    ) -> Result<Option<Self>, String> {
+        let (repo, mut connection) = open_repository(state, repo_id)?;
+        let lock = OperationLock::acquire(state, &repo)?;
+        recover::recover(state, &repo, &lock, &mut connection, None)?;
+        let found = find_headers(
+            &connection,
+            "repo_id = ?1 AND operation_id = ?2",
+            &[&repo.library, &operation_id],
+        );
+        let Some(mut header) = found.map_err(db_error)?.pop() else {
+            return Ok(None);
+        };
+        // 先记「正在做」，断在半路的一步下次才知道要接着做完。
+        header.state = OperationState::Running;
+        save_header(&connection, &header)?;
+        let earlier = next_position(&connection, operation_id)?;
+        let summary = header.summary.clone();
+        let describe = Box::new(move |_| summary.clone());
+        let mut operation = Self::holding(state, &repo, connection, lock, header, describe)?;
+        operation.recorded = true;
+        operation.earlier = earlier;
+        Ok(Some(operation))
+    }
+
+    fn holding(
+        state: &'a RepositoryState,
+        repo: &RepositoryRecord,
+        connection: Connection,
+        lock: OperationLock,
+        header: Header,
+        describe: Describe<'a>,
+    ) -> Result<Self, String> {
         Ok(Self {
             state,
-            site: Site::new(&state.root, &repo)?,
+            site: Site::new(&state.root, repo)?,
             connection,
-            header: Header {
-                operation_id,
-                library_id: repo.library.id.clone(),
-                kind,
-                summary: String::new(),
-                note: None,
-                detail: None,
-                actor: origin.actor,
-                session_id: origin.session_id,
-                state: OperationState::Running,
-                undone_sequence: None,
-                created_at: now.clone(),
-                updated_at: now,
-            },
-            describe: Box::new(describe),
+            header,
+            describe,
             recorded: false,
+            earlier: 0,
             items: Vec::new(),
             added: HashMap::new(),
             edited: HashMap::new(),
             placed: HashMap::new(),
-            _lock: lock,
+            put_back: false,
+            lock,
             closed: false,
         })
+    }
+
+    /// 下一项登记成第几项。
+    pub(super) fn next_position(&self) -> usize {
+        self.earlier + self.items.len()
     }
 
     /// 这种事自己要留的一句，整理计划放模板。
@@ -134,12 +189,62 @@ impl<'a> Operation<'a> {
         &mut self.connection
     }
 
+    /// 有没有退回来的，做完以后要同步一次才对得上。
+    pub(in super::super) fn needs_sync(&self) -> bool {
+        self.put_back
+    }
+
+    /// 两步之间调用：写锁占得够久了就让一让。让的时候别人做的排在这件前面。
+    pub(in super::super) fn rest_if_due(&mut self, pace: &Pace<'_>) -> Result<(), String> {
+        let repo = &self.site.repo;
+        let rested = pace.rest_if_due(self.state, repo, &self.lock, &self.header.operation_id)?;
+        if rested && self.recorded {
+            keep_newest(&mut self.connection, &self.header).map_err(db_error)?;
+        }
+        Ok(())
+    }
+
     /// 登记几项，等磁盘确认写好了才返回：之后不管断在哪，都知道原来要做什么。
-    fn register(&mut self, mut items: Vec<Item>) -> Result<std::ops::Range<usize>, String> {
+    fn register(&mut self, items: Vec<Item>) -> Result<std::ops::Range<usize>, String> {
+        self.register_with(items, |_| Ok(()))
+    }
+
+    /// 接下来就要写来源的几项：记成「在做」。没写成时用 [`Self::retract`] 收回。
+    pub(super) fn announce(
+        &mut self,
+        mut items: Vec<Item>,
+        note: impl FnOnce(&Transaction<'_>) -> Result<(), String>,
+    ) -> Result<std::ops::Range<usize>, String> {
+        for item in &mut items {
+            item.state = ItemState::Moving;
+        }
+        self.register_with(items, note)
+    }
+
+    /// 从第 `start` 项起都没做成，去掉登记，像没有开始过。
+    pub(super) fn retract(&mut self, start: usize) -> Result<(), String> {
+        let position = (self.earlier + start) as i64;
+        self.connection
+            .execute(
+                "DELETE FROM operation_items WHERE operation_id = ?1 AND position >= ?2",
+                params![self.header.operation_id, position],
+            )
+            .map_err(db_error)?;
+        self.items.truncate(start);
+        self.edited.retain(|_, index| *index < start);
+        Ok(())
+    }
+
+    fn register_with(
+        &mut self,
+        mut items: Vec<Item>,
+        note: impl FnOnce(&Transaction<'_>) -> Result<(), String>,
+    ) -> Result<std::ops::Range<usize>, String> {
         let start = self.items.len();
+        let position = self.next_position();
         for (offset, item) in items.iter_mut().enumerate() {
             item.operation_id = self.header.operation_id.clone();
-            item.position = (start + offset) as i64;
+            item.position = (position + offset) as i64;
         }
         let end = start + items.len();
         if items.is_empty() {
@@ -149,17 +254,17 @@ impl<'a> Operation<'a> {
             self.header.summary = (self.describe)(counted(items.iter()));
         }
         set_durable(&self.connection, true)?;
-        let saved = self
-            .connection
-            .transaction()
-            .and_then(|tx| {
-                if !self.recorded {
-                    insert_header(&tx, &self.header)?;
-                }
-                items.iter().try_for_each(|item| insert_item(&tx, item))?;
-                tx.commit()
-            })
-            .map_err(db_error);
+        let saved = (|| {
+            let tx = self.connection.transaction().map_err(db_error)?;
+            if !self.recorded {
+                insert_header(&tx, &self.header).map_err(db_error)?;
+            }
+            for item in &items {
+                insert_item(&tx, item).map_err(db_error)?;
+            }
+            note(&tx)?;
+            tx.commit().map_err(db_error)
+        })();
         set_durable(&self.connection, false)?;
         saved?;
         self.recorded = true;
@@ -474,108 +579,6 @@ impl<'a> Operation<'a> {
         Ok(())
     }
 
-    /// 在一个事务里改一个素材的元数据、写回来源，并记下写了哪几条修订。没有写修订就不算一项。
-    pub(in super::super) fn change_metadata<T>(
-        &mut self,
-        asset_id: &str,
-        source: &str,
-        change: impl FnOnce(&Transaction<'_>) -> Result<T, String>,
-    ) -> Result<T, String> {
-        if !self.recorded {
-            self.header.summary = (self.describe)(1);
-        }
-        let ledger = Ledger {
-            header: &self.header,
-            items: &self.items,
-            edited: &self.edited,
-            recorded: self.recorded,
-        };
-        let (result, item) = revision::change_metadata(
-            self.site.service_root,
-            &self.site.repo,
-            &mut self.connection,
-            asset_id,
-            source,
-            |tx| {
-                let mark = metadata::latest_revision_mark(tx)?;
-                let result = change(tx)?;
-                let item = ledger.record(tx, &[asset_id], mark)?;
-                Ok((result, item))
-            },
-        )?;
-        self.keep(item);
-        Ok(result)
-    }
-
-    /// 在一个事务里改好几个素材的元数据，不写回来源，每个素材记一项。
-    pub(in super::super) fn change_many<T>(
-        &mut self,
-        asset_ids: &[String],
-        change: impl FnOnce(&Transaction<'_>) -> Result<T, String>,
-    ) -> Result<T, String> {
-        if !self.recorded {
-            self.header.summary = (self.describe)(asset_ids.len());
-        }
-        let ledger = Ledger {
-            header: &self.header,
-            items: &self.items,
-            edited: &self.edited,
-            recorded: self.recorded,
-        };
-        let tx = self.connection.transaction().map_err(db_error)?;
-        let mark = metadata::latest_revision_mark(&tx)?;
-        let result = change(&tx)?;
-        let ids = asset_ids.iter().map(String::as_str).collect::<Vec<_>>();
-        let items = ledger.record(&tx, &ids, mark)?;
-        tx.commit().map_err(db_error)?;
-        self.keep(items);
-        Ok(result)
-    }
-
-    /// 事务提交以后，把记好的几项放进手里这份。
-    fn keep(&mut self, items: Vec<Item>) {
-        for item in items {
-            self.recorded = true;
-            self.edited
-                .insert(item.target.clone(), item.position as usize);
-            match self.items.get_mut(item.position as usize) {
-                Some(known) => *known = item,
-                None => self.items.push(item),
-            }
-        }
-    }
-
-    /// 按现在的元数据算出补丁写进一个素材，见 [`revision::patch_in_transaction`]。
-    pub(in super::super) fn patch_asset(
-        &mut self,
-        asset_id: &str,
-        source: &str,
-        patch: impl FnOnce(
-            &BTreeMap<String, serde_json::Value>,
-            &AssetSummary,
-        ) -> BTreeMap<String, serde_json::Value>,
-    ) -> Result<Option<String>, String> {
-        let library = self.site.library().clone();
-        self.change_metadata(asset_id, source, |tx| {
-            revision::patch_in_transaction(tx, &library, asset_id, source, None, patch)
-        })
-    }
-
-    /// 和 [`Self::patch_asset`] 一样，补丁里的字段是谁填的看 `origins`，没写的是用户的。
-    pub(in super::super) fn fill_asset(
-        &mut self,
-        asset_id: &str,
-        source: &str,
-        origins: &Origins,
-        patch: impl FnOnce(&BTreeMap<String, serde_json::Value>) -> BTreeMap<String, serde_json::Value>,
-    ) -> Result<Option<String>, String> {
-        let library = self.site.library().clone();
-        self.change_metadata(asset_id, source, |tx| {
-            let patch = |current: &_, _: &AssetSummary| patch(current);
-            revision::patch_in_transaction(tx, &library, asset_id, source, Some(origins), patch)
-        })
-    }
-
     /// 动过整个文件夹、没有索引过的文件或远端来源的，索引要重新扫一遍才对得上。
     fn sync_if_needed(&mut self) -> Result<(), String> {
         if undo::needs_sync(&self.site, &self.items) {
@@ -619,7 +622,7 @@ impl<'a> Operation<'a> {
             .items
             .iter()
             .filter(|item| item.state == ItemState::Done || item.is_stuck());
-        if done.clone().next().is_none() {
+        if self.earlier == 0 && done.clone().next().is_none() {
             delete_operation(&self.connection, operation_id).map_err(db_error)?;
             return Ok(None);
         }
@@ -653,54 +656,6 @@ impl Drop for Operation<'_> {
     }
 }
 
-/// 元数据和登记写在同一个事务里：要么都有，要么都没有。
-struct Ledger<'l> {
-    header: &'l Header,
-    items: &'l [Item],
-    edited: &'l HashMap<String, usize>,
-    recorded: bool,
-}
-
-impl Ledger<'_> {
-    /// 把 `mark` 以后这些素材写下的修订登记上。同一个素材改了几次算一项，后面的接在它上面。
-    fn record(
-        &self,
-        tx: &Transaction<'_>,
-        asset_ids: &[&str],
-        mark: i64,
-    ) -> Result<Vec<Item>, String> {
-        let mut recorded = self.recorded;
-        let mut next = self.items.len();
-        let mut items = Vec::new();
-        for asset_id in asset_ids {
-            let Some((first, last)) = metadata::revisions_since(tx, asset_id, mark)? else {
-                continue;
-            };
-            let last = Some(Place::Revision { id: last });
-            if let Some(known) = self.edited.get(*asset_id) {
-                let mut item = self.items[*known].clone();
-                item.after = last;
-                save_item(tx, &item).map_err(db_error)?;
-                items.push(item);
-                continue;
-            }
-            let first = Some(Place::Revision { id: first });
-            let mut item = Item::new(What::Metadata, *asset_id, first, last);
-            item.operation_id = self.header.operation_id.clone();
-            item.position = next as i64;
-            item.state = ItemState::Done;
-            if !recorded {
-                insert_header(tx, self.header).map_err(db_error)?;
-                recorded = true;
-            }
-            insert_item(tx, &item).map_err(db_error)?;
-            next += 1;
-            items.push(item);
-        }
-        Ok(items)
-    }
-}
-
 /// 这几步在用户眼里是几项。借名字的、路上建的文件夹不算；只有空文件夹时它自己算。
 pub(super) fn counted<'i>(items: impl Iterator<Item = &'i Item> + Clone) -> usize {
     let entries = items
@@ -711,10 +666,18 @@ pub(super) fn counted<'i>(items: impl Iterator<Item = &'i Item> + Clone) -> usiz
         .clone()
         .filter(|item| item.what == What::Metadata)
         .count();
-    match entries + fields {
-        0 => items.count(),
-        count => count,
-    }
+    // 库里的记录是跟着别的改的，只有它们时才算；放进、拿出合集的一件素材算一项，顺带改的不算。
+    let records = items.clone().filter(|item| item.what == What::Record);
+    let placed = records.clone().filter(|item| records::is_placement(item));
+    [
+        entries + fields,
+        placed.count(),
+        records.count(),
+        items.count(),
+    ]
+    .into_iter()
+    .find(|count| *count > 0)
+    .unwrap_or(0)
 }
 
 /// 一个文件从头到尾走的几步。借了临时名字的有两步，其余一步。

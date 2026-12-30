@@ -24,6 +24,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "offscreen_acceptance/tag_labels.rs"]
+mod tag_labels;
+
 const NANA_REVISION: &str = "478b9c4c9323a77dd204791392749284ae81c05b";
 const EVIDENCE_SCHEMA: &str = "momobako.nana.offscreen/v1";
 
@@ -779,6 +782,13 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         ],
         "gather-watch-trouble" => &["新图.png：磁盘满了"],
         "gather-folder-tags" => &["收进这里的都加上标签", "夏日、参考"],
+        "coll-page" => &["海报灵感", "配色，18 项", "排版，11 项", "我排的顺序"],
+        "coll-put" => &["放进「投稿候选」，文件还在原来的文件夹"],
+        "coll-many" => &["选了 3 项", "3/3", "1/3", "放进合集"],
+        "coll-in" => &["再放进一个", "从 投稿候选 拿出来", "找合集"],
+        "coll-sort" => &["排到「午夜航线」前面，以后按你排的顺序"],
+        "coll-new" => &["合集名字", "在里面新建合集", "里面 9 项的文件不动"],
+        "coll-folder" => &["文件夹说明", "图标 太阳", "我排的顺序"],
         "live-studio-wall" => &[
             "6 个画板",
             "在玩",
@@ -900,7 +910,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
             "网易云接口请求超时，请检查网络后重试",
             "播放",
         ],
-        _ => page_labels(page),
+        _ => tag_labels::of(scene_id).unwrap_or_else(|| page_labels(page)),
     }
 }
 

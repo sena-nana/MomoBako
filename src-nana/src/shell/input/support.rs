@@ -57,13 +57,8 @@ pub fn decide_close(behavior: &str, dirty: bool) -> CloseDecision {
 }
 
 /// 可写、不是回收站、不是智能文件夹，并且后端种类是 filesystem。
-pub fn can_drag_entries(
-    writable: bool,
-    trash: bool,
-    smart_folder: bool,
-    backend_kind: &str,
-) -> bool {
-    writable && !trash && !smart_folder && backend_kind == "filesystem"
+pub fn can_drag_entries(writable: bool, trash: bool, backend_kind: &str) -> bool {
+    writable && !trash && backend_kind == "filesystem"
 }
 
 /// 去空白、反斜杠转正斜杠、去掉首尾斜杠。

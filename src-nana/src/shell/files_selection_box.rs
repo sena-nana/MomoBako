@@ -119,7 +119,7 @@ fn placed(gesture: &LiveGesture, list: Option<LayoutBox>) -> SelectionBox {
 pub(crate) fn overlay(
     list: AnyView,
     selection: Signal<SelectionBox>,
-    tip: Signal<super::files_view::DropTip>,
+    line: Signal<super::drag_look::DropLine>,
 ) -> AnyView {
     let frame_ref = node_ref();
     register_entry(
@@ -144,7 +144,11 @@ pub(crate) fn overlay(
         });
     widget(frame)
         .node_ref(frame_ref)
-        .children((list, rectangle(selection), super::files_view::drop_tip(tip)))
+        .children((
+            list,
+            rectangle(selection),
+            super::drag_look::line_view(line),
+        ))
         .key("file-list-frame")
         .on_cx(move |_, event: &PointerDragged, cx| {
             cx.dispatch_program_all(ShellMessage::Input(InputMessage::PointerDrag(DragSample {

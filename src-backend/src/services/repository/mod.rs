@@ -27,14 +27,17 @@ mod asset_kind;
 mod asset_mutation;
 mod asset_store;
 mod atomic_io;
+mod background;
 mod browser;
 mod cache_usage;
 mod cancellation;
 mod candidates;
+mod collections;
 mod conditions;
 mod contracts;
 mod deletion;
 mod discovery;
+mod duplicates;
 pub mod eagle_import;
 mod entry_list;
 mod entry_names;
@@ -44,6 +47,7 @@ mod facade;
 mod field_values;
 mod file_transfer;
 mod filesystem_backend;
+mod folder_info;
 mod folders;
 mod gather;
 mod grouping;
@@ -52,6 +56,7 @@ mod internal_tests;
 mod library_id;
 mod library_mark;
 mod library_place;
+mod link_change;
 mod lookup;
 mod management;
 mod metadata_origin;
@@ -59,6 +64,7 @@ mod opening;
 mod operation;
 mod organize;
 mod pathing;
+mod patience;
 mod playback;
 mod playlist;
 mod plugin;
@@ -88,6 +94,7 @@ mod sync_neighbours;
 mod sync_reread;
 mod sync_run;
 mod sync_unchanged;
+mod tags;
 mod take;
 #[cfg(test)]
 mod test_plugin;
@@ -117,6 +124,7 @@ pub(crate) use self::cancellation::{CancellationCheck, NeverCancelled};
 pub(crate) use self::candidates::ParsedCandidates;
 use self::candidates::*;
 pub use self::candidates::{candidate_field_vacant, writable_candidate_fields};
+pub(crate) use self::collections::OrderTask;
 pub use self::conditions::parse_query;
 use self::conditions::*;
 pub use self::contracts::*;
@@ -146,8 +154,12 @@ pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider}
 pub(crate) use self::lookup::{Lookup, PluginLookupHost};
 use self::metadata_origin::*;
 pub(crate) use self::opening::Permit;
+#[cfg(test)]
+pub(crate) use self::operation::Alone;
+pub(crate) use self::operation::WriteHold;
 use self::operation::{Expected, Operation, Origin};
 use self::pathing::*;
+pub(crate) use self::patience::waiting_until;
 #[cfg(test)]
 pub(crate) use self::playback::download_playlist_with_progress;
 pub(crate) use self::playback::download_playlist_with_progress_cancellable;
@@ -159,9 +171,10 @@ use self::plugin::{
     apply_plugin_settings, broken_plugin_manifest, defaults_need_same_folder,
     drop_contested_aliases, ensure_plugin_data_dir, ensure_repository_backend_runtime_available,
     is_source_plugin, load_plugin_config_values, load_plugin_settings,
-    migrate_builtin_plugin_data_dirs, parse_plugin_manifest_with_source, parser_block_reason,
-    plugin_legacy_ids, plugins_told_at_start, read_plugin_manifest_from_archive,
-    refuse_reserved_ids, resolve_plugin_manifest_dependencies, shutdown_helper_state_dir,
+    migrate_builtin_plugin_data_dirs, nearby_files_of, parse_plugin_manifest_with_source,
+    parser_block_reason, plugin_legacy_ids, plugins_told_at_start,
+    read_plugin_manifest_from_archive, refuse_reserved_ids, resolve_plugin_manifest_dependencies,
+    shutdown_helper_state_dir,
 };
 pub(crate) use self::plugin::{
     archive_reader_of, asset_reader_of, design_reader_of, exporter_of, image_decoder_of,
@@ -205,11 +218,13 @@ use self::sync_reread::*;
 pub(crate) use self::sync_run::Locked;
 use self::sync_run::*;
 use self::sync_unchanged::*;
+pub use self::tags::tag_key;
+pub(crate) use self::tags::TagChange;
 pub(crate) use self::take::{clear_secret_staging, clear_staging, free_bytes, Take};
 #[cfg(test)]
 pub(crate) use self::test_plugin::{
-    call_local_filesystem, disable_local_filesystem_adapter, enable_local_filesystem_adapter,
-    local_filesystem_adapter_enabled,
+    call_eagle_library, call_local_filesystem, call_test_source, disable_local_filesystem_adapter,
+    enable_local_filesystem_adapter, local_filesystem_adapter_enabled,
 };
 pub use self::thumbnail::preview_media_type_for_extension;
 use self::thumbnail::*;

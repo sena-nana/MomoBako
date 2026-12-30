@@ -158,6 +158,14 @@ impl RepositoryState {
         revision::update_metadata_batch(self, request)
     }
 
+    /// 看看改来源会改成什么样，不写任何东西。
+    pub fn preview_link_change(
+        &self,
+        request: LinkChangePreviewRequest,
+    ) -> Result<LinkChangePreview, String> {
+        link_change::preview(self, request)
+    }
+
     pub(crate) fn read_metadata_candidates(
         &self,
         request: &MetadataCandidatesRequest,
@@ -226,14 +234,15 @@ impl RepositoryState {
         self.watching.stop();
     }
 
-    /// 撤销或重做一件事；不说是哪一件时按这个窗口自己做的先后。
+    /// 撤销或重做一件事；不说是哪一件时按这个窗口自己做的先后。占着写锁调用，`turn` 管中间怎么让。
     pub(crate) fn apply_operation(
         &self,
         request: OperationRequest,
+        turn: &dyn operation::WriteHold,
         cancellation: &dyn CancellationCheck,
         emit: &mut dyn FnMut(OperationProgress) -> Result<(), String>,
     ) -> Result<OperationOutcome, String> {
-        operation::apply_operation(self, request, cancellation, emit)
+        operation::apply_operation(self, request, turn, cancellation, emit)
     }
 
     /// 这个窗口接下来会撤销或重做哪一件；没有时为空。
@@ -251,8 +260,12 @@ impl RepositoryState {
     }
 
     /// 打开资源库时把上次断掉的事收拾好；整理计划除外，那个要问用户。
-    pub fn recover_operations(&self, repo_id: &str) -> Result<(), String> {
-        operation::recover_operations(self, repo_id)
+    pub(crate) fn recover_operations(
+        &self,
+        repo_id: &str,
+        turn: &dyn WriteHold,
+    ) -> Result<(), String> {
+        operation::recover_operations(self, repo_id, turn)
     }
 
     /// 按模板算出每个文件的新位置，不移动。

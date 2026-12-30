@@ -101,6 +101,17 @@ impl ShellHarness {
         self.flush();
     }
 
+    /// 照生产的 `prepare` 准备下一帧，用真的应用状态：排下的事由 `hand_over` 当场取走。不布局。
+    pub fn prepare(mut self, hand_over: impl FnOnce(&mut crate::MomoBakoApplication)) {
+        let mut app = crate::MomoBakoApplication {
+            shell: self.model,
+            view: Some(self.view),
+            ..crate::MomoBakoApplication::default()
+        };
+        let step = crate::frame_clock::FrameStep::millis(16);
+        crate::window_host::prepare_shell(&mut app, &mut self.window, step, hand_over);
+    }
+
     /// 产品里每帧准备时读连着往下读的那一列滚到了哪，见 `read_page/scroll.rs`。
     pub fn follow_book(&mut self) {
         let done = self.view.read_scrolled();
