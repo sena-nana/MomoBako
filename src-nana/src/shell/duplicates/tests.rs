@@ -555,7 +555,7 @@ fn an_unfinished_reading_is_told_in_the_group() {
     }
 }
 
-/// 有打不开的文件时照实说是哪个，不能全部并好；不是还在看，不一直问。单并一组照样能用。
+/// 有没看全的文件时照实说是哪个，不能全部并好；不是还在看，不一直问。单并一组照样能用。
 #[test]
 fn a_file_that_cannot_be_seen_is_named() {
     let unseen = |count| {
@@ -579,12 +579,12 @@ fn a_file_that_cannot_be_seen_is_named() {
     };
     let harness = ShellHarness::mount_at(same_page(files), 1440.0, 900.0);
     assert!(!visible(&harness, "duplicate-merge-all"));
-    assert_eq!(told(&harness, "「说明.html」打不开或者太大"), 1);
+    assert_eq!(told(&harness, "「说明.html」没能看全"), 1);
     assert_eq!(told(&harness, "成套东西"), 0, "一处只说一样");
     let mut near = near_board();
     near.unseen = unseen(3);
     let harness = ShellHarness::mount_at(near_page(near), 1440.0, 900.0);
-    assert_eq!(told(&harness, "「说明.html」等 3 个文件打不开或者太大"), 1);
+    assert_eq!(told(&harness, "「说明.html」等 3 个文件没能看全"), 1);
 }
 
 /// 窗口窄、名字长时句子在里面折行，不伸到外面去。

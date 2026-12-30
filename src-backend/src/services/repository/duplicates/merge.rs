@@ -124,7 +124,7 @@ impl RepositoryState {
                 count => format!("「{name}」等 {count} 个文件"),
             };
             return Err(format!(
-                "{files}打不开或者太大，不知道用没用着要移走的，要逐组定。一组都没有动"
+                "{files}没能看全，不知道用没用着要移走的，要逐组定。一组都没有动"
             ));
         }
         for group in &request.groups {

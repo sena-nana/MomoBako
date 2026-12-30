@@ -348,10 +348,7 @@ fn a_batch_refused_for_an_unseen_file_touches_nothing() {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
-        assert!(
-            error.contains("「页.html」打不开或者太大"),
-            "{when}：{error}"
-        );
+        assert!(error.contains("「页.html」没能看全"), "{when}：{error}");
         assert_eq!(rows(), before, "{when}");
     };
 

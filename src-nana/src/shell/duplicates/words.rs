@@ -120,7 +120,7 @@ pub(super) fn unseen(files: &UnseenFiles) -> String {
         1 => format!("「{name}」"),
         many => format!("「{name}」等 {} 个文件", count(many)),
     };
-    format!("{which}打不开或者太大，不知道用没用着它们，要逐组定。")
+    format!("{which}没能看全，不知道用没用着它们，要逐组定。")
 }
 
 /// 引用还没读完、有没看全的时，并排比的那一句前面先说清楚。都看过了是空的。

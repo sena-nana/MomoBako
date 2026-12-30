@@ -260,18 +260,18 @@ fn a_long_name_keeps_both_ends() {
     };
     assert_eq!(
         unseen(&files(&long, 1)),
-        "「夏日企划的网页说明夏日企划…三版 定稿.html」打不开或者太大，不知道用没用着它们，要逐组定。"
+        "「夏日企划的网页说明夏日企划…三版 定稿.html」没能看全，不知道用没用着它们，要逐组定。"
     );
     assert!(
         unseen(&files(&long, 12))
             .starts_with("「夏日企划的网页说明夏日企划…三版 定稿.html」等 12 个文件")
     );
-    assert!(unseen(&files("说明.html", 1)).starts_with("「说明.html」打不开"));
+    assert!(unseen(&files("说明.html", 1)).starts_with("「说明.html」没能看全"));
     let doubtful = SimilarPictures {
         unseen: Some(files(&long, 1)),
         ..SimilarPictures::default()
     };
-    assert_eq!(doubt(&doubtful).chars().count(), 24 + 2 + 18);
+    assert_eq!(doubt(&doubtful).chars().count(), 24 + 2 + 15);
 }
 
 #[test]
