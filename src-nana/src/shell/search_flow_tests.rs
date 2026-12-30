@@ -241,9 +241,10 @@ impl Flow {
 fn search_results_follow_the_library() {
     let mut flow = Flow::start("search-flow");
     follows_scrolling_edits_and_deletes(&mut flow);
+    // 眼前开着 `first`，两处的字都记在它名下。
+    closing_does_not_wait_for_a_busy_library(&mut flow);
     drops_late_answers_of_another_library(&mut flow);
     shows_the_last_contents_and_catches_up(&mut flow);
-    closing_does_not_wait_for_a_busy_library(&mut flow);
     saves_what_is_being_typed_before_closing(&mut flow);
 }
 
@@ -334,7 +335,8 @@ fn closing_does_not_wait_for_a_busy_library(flow: &mut Flow) {
     quit(flow);
     flow.app.shell.input.answer_close(false);
     drop(lock);
-    // 没存上的字还在，放开以后存得进去。
+    // 没存上的不自己重试；放开以后再写一遍就存得进去。
+    write_notes(flow, "没写");
     assert!(crate::window_host::save_before_close(&mut flow.app));
     let noted = |text: &str| {
         let list = list();
