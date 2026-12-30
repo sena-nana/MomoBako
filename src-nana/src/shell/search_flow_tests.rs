@@ -326,6 +326,18 @@ fn closing_does_not_wait_for_a_busy_library(flow: &mut Flow) {
     quit(flow);
     flow.app.shell.input.answer_close(false);
     drop(lock);
+    // 没存上的字还在，放开以后存得进去。
+    assert!(crate::window_host::save_before_close(&mut flow.app));
+    let noted = |text: &str| {
+        let list = list();
+        let ours = list.iter().filter(|item| ids.contains(&item.collection_id));
+        assert_eq!(
+            ours.filter(|item| item.note.as_deref() == Some(text))
+                .count(),
+            2
+        );
+    };
+    noted("没写");
 
     // 自己这边正占着写锁。
     let (held, holding) = std::sync::mpsc::channel();
@@ -347,10 +359,8 @@ fn closing_does_not_wait_for_a_busy_library(flow: &mut Flow) {
     assert!(started.elapsed() < Duration::from_millis(500), "确认过了");
     release.send(()).expect("放开");
     busy.join().expect("线程").expect("写完");
-    assert!(
-        list().iter().all(|item| item.note.is_none()),
-        "没有悄悄写进去"
-    );
+    // 没有悄悄写进去。
+    noted("没写");
 }
 
 /// 打开、滚动取内容、改评分后重查、别处删了文件。
