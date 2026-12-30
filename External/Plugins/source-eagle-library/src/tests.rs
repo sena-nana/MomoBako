@@ -54,7 +54,7 @@ fn rich_sample_snapshot_contains_alias_and_repository_state() {
         .is_some_and(|item| item.protected));
 }
 
-/// 文件夹的说明、图标和颜色跟着仓库状态交给宿主；宿主写回仓库状态时，Eagle 里的不变。
+/// 文件夹的编号、说明、图标和颜色跟着仓库状态交给宿主；宿主写回仓库状态时，Eagle 里的不变。
 #[test]
 fn folder_notes_are_described_and_kept_on_write() {
     let repo_root = copy_fixture_library("EagleLibraryRichSample.library");
@@ -68,7 +68,12 @@ fn folder_notes_are_described_and_kept_on_write() {
         let state = load_snapshot(&repo_root).unwrap().repository_state;
         serde_json::to_value(state).unwrap()["folderInfoByPath"].clone()
     };
-    let expected = json!({ "Archive": { "note": "往年的", "color": "red" } });
+    let expected = json!({
+        "Archive": { "id": "folder-archive", "note": "往年的", "color": "red" },
+        "Archive/Docs": { "id": "folder-docs" },
+        "Design": { "id": "folder-design" },
+        "Design/Moodboard": { "id": "folder-moodboard" },
+    });
     assert_eq!(describe(), expected);
 
     let payload: PluginPayload = serde_json::from_value(json!({
