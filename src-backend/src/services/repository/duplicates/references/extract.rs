@@ -157,12 +157,15 @@ fn anywhere(text: &str, picked: &mut Picked<'_>) {
     }
     let mut rest = text;
     while let Some(at) = rest.find('=') {
-        rest = &rest[at + 1..];
-        let bare = clipped(rest.trim_start());
+        rest = rest[at + 1..].trim_start();
+        let bare = clipped(rest);
         let end = bare.find(|letter: char| {
             matches!(letter, '>' | '"' | '\'' | '`') || letter.is_whitespace()
         });
-        value(&bare[..end.unwrap_or(bare.len())], picked);
+        let end = end.unwrap_or(bare.len());
+        value(&bare[..end], picked);
+        // 值里面的等号是网址的一部分，不再从那里看一遍。
+        rest = &rest[end..];
     }
 }
 

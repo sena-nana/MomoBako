@@ -248,6 +248,9 @@ fn piles_of_open_marks_take_no_time() {
         "\\",
         "a -b ",
         "a b ",
+        "=.",
+        "= .",
+        "a='.",
     ] {
         let text = mark.repeat(400_000 / mark.len());
         let began = std::time::Instant::now();
