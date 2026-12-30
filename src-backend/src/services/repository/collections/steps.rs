@@ -6,6 +6,7 @@
 use super::arrange::{slice_size, sliced_over};
 use super::*;
 use crate::services::repository::operation::Row;
+use serde_json::{json, Value};
 
 /// 改成这样的一件：编号和以后的次序。
 type Rewrite = (String, Option<String>);
@@ -77,6 +78,98 @@ pub(super) fn last_rank(
         )
         .map_err(db_error)?;
     Ok(now.max(rank_in_motion(library, connection, container)?))
+}
+
+/// 拿走的一件写着它那时正在哪件排次序里、排完该是什么次序：`[操作编号, 次序]`，见 [`touch_leaving`]。
+const ORDERING: &str = "ordering";
+
+/// 要从合集里拿走几件。平常就记它们现在的样子；整批次序正写到一半时，现在的次序是半路上的，两头都可能对不上，
+/// 所以记写以前的次序，并记着是哪件排次序、排完是什么。撤回来时照那件最后做成了没有挑一头（[`settled_placement`]）。
+pub(in super::super) fn touch_leaving(
+    tx: &Transaction<'_>,
+    touched: &mut Touched<'_>,
+    container: &Container<'_>,
+    asset_ids: &[impl AsRef<str>],
+) -> Result<(), String> {
+    let site = touched.site();
+    // 登记着的两头可能有十万件，只读一次。
+    let order = order_in_motion(site.library(), tx, container)?;
+    for asset_id in asset_ids.iter().map(AsRef::as_ref) {
+        let id = container.placement(asset_id);
+        if let Some((operation_id, before, after)) = &order {
+            let moving = before.contains_key(asset_id) || after.contains_key(asset_id);
+            if let Some(mut row) = (PLACEMENT.read)(site, tx, &id)?.filter(|_| moving) {
+                let settled = json!([operation_id, rank_of(after, asset_id)]);
+                row.insert("rank".to_string(), json!(rank_of(before, asset_id)));
+                row.insert(ORDERING.to_string(), settled);
+                touched.touch_as(&PLACEMENT, &id, row);
+                continue;
+            }
+        }
+        touched.touch(tx, &PLACEMENT, &id)?;
+    }
+    Ok(())
+}
+
+/// 正在哪件整批次序里，和它登记着的两头。
+fn order_in_motion(
+    library: &LibraryKey,
+    connection: &Connection,
+    container: &Container<'_>,
+) -> Result<Option<(String, Row, Row)>, String> {
+    let target = format!("{}/{}", PLACEMENT_ORDER.name, container.path());
+    connection
+        .prepare_cached(
+            "SELECT operation_id, item.before_json, item.after_json
+             FROM operations JOIN operation_items item USING (operation_id)
+             WHERE operations.repo_id = ?1 AND operations.state IN ('running', 'undoing')
+               AND item.target = ?2",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_row(params![library, target], |row| {
+                    let side = |at| registered(row.get(at)?);
+                    Ok((row.get(0)?, side(1)?, side(2)?))
+                })
+                .optional()
+        })
+        .map_err(db_error)
+}
+
+/// 登记着的一头：素材编号 → 次序。
+fn registered(place: Option<String>) -> Result<Row, rusqlite::Error> {
+    let place = place.map(|text| serde_json::from_str::<Value>(&text));
+    let place = place.transpose().map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+    let value = place.and_then(|place| place.pointer("/record/value").cloned());
+    Ok(value
+        .and_then(|value| value.as_object().cloned())
+        .map(|row| row.into_iter().collect())
+        .unwrap_or_default())
+}
+
+/// 记着的一件现在该是什么样：拿走时正排着次序的，那件排次序现在算数就照排完的，撤了、取消了就照原来的。
+pub(in super::super) fn settled_placement(
+    connection: &Connection,
+    row: &Option<Row>,
+) -> Result<Option<Row>, String> {
+    let mut row = row.clone();
+    let Some(known) = row.as_mut() else {
+        return Ok(None);
+    };
+    let Some(ordering) = known.remove(ORDERING) else {
+        return Ok(row);
+    };
+    let stands = exists(
+        connection,
+        "SELECT 1 FROM operations WHERE operation_id = ?1 AND state = 'done'",
+        &[&ordering[0].as_str()],
+    )?;
+    if stands {
+        known.insert("rank".to_string(), ordering[1].clone());
+    }
+    Ok(row)
 }
 
 /// 整批次序正写到一半、正要写时，登记着的两头里最后的那个；没有在写时是空的。

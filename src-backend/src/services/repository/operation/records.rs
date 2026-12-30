@@ -121,6 +121,13 @@ impl<'t> Touched<'t> {
         Ok(())
     }
 
+    /// 和 [`Self::touch`] 一样，改以前的样子由调用方说：现在库里的是别的事写到一半的。
+    pub(in super::super) fn touch_as(&mut self, kind: &'static RecordKind, id: &str, before: Row) {
+        if self.known.insert((kind.name, id.to_string())) {
+            self.rows.push((kind, id.to_string(), Some(before)));
+        }
+    }
+
     /// 在哪个资源库里。
     pub(in super::super) fn site(&self) -> &'t Site<'t> {
         self.site
@@ -232,6 +239,14 @@ fn restore_in(
     };
     let (kind, id) = split_target(&item.target);
     let kind = kind_named(kind)?;
+    let ends = match is_placement(item) {
+        true => {
+            let settled = |row| collections::settled_placement(tx, row);
+            Some((settled(from)?, settled(to)?))
+        }
+        false => None,
+    };
+    let (from, to) = ends.as_ref().map_or((from, to), |(from, to)| (from, to));
     let current = (kind.read)(site, tx, id)?;
     let what = (item.operation_id.as_str(), kind.name, id);
     let stepped_tag = tags::step_record(site, tx, what, current.as_ref(), (from, to))?;

@@ -2,7 +2,8 @@
 
 use super::collections::{in_collection, members, save};
 use super::grouping::open;
-use super::operation::undo_operation;
+use super::operation::{undo_operation, Bench};
+use super::order_steps;
 use super::tag_change::{change, everything};
 use super::tags::Desk;
 use super::*;
@@ -179,5 +180,120 @@ fn merging_a_copy_in_a_collection_with_an_old_tag_is_undone_whole() {
     let earlier = start.iter().filter(|row| !row.contains("别处/a.png"));
     for row in earlier {
         assert!(now.contains(row), "少了 {row}");
+    }
+}
+
+/// 并一批：留下「备」里的两份，去掉合集里原来的 a 和 b。
+fn merge_batch(bench: &Bench, turn: &dyn WriteHold) -> DuplicateMergeResponse {
+    let connection = open(&bench.state, &bench.repo_id);
+    let library = library_of(&bench.state, &bench.repo_id);
+    let id = |path: &str| {
+        let found = asset_id_at(&connection, &library, path).expect("query");
+        found.expect("在库里")
+    };
+    let group = |name: &str| DuplicateMergeGroup {
+        keep: id(&format!("别处/{name}")),
+        drop: vec![id(&format!("图/{name}"))],
+        seen: None,
+    };
+    let request = DuplicateMergeRequest {
+        repo_id: bench.repo_id.clone(),
+        groups: vec![group("a.png"), group("b.png")],
+        even_if_needed: false,
+    };
+    let merged = (bench.state).merge_duplicates(request, turn, &NeverCancelled, &|_| {});
+    let merged = merged.expect("成批合并");
+    assert_eq!((merged.merged, &merged.failures[..]), (2, &[][..]));
+    merged
+}
+
+/// 合集里的先后、每件的次序和磁盘上的文件。
+type Arranged = (Vec<String>, Vec<String>, BTreeMap<String, String>);
+
+fn arranged(bench: &Bench, collection: &str) -> Arranged {
+    let connection = open(&bench.state, &bench.repo_id);
+    let mut statement = connection
+        .prepare("SELECT asset_id || ' ' || COALESCE(rank, '-') FROM placements ORDER BY 1")
+        .expect("sql");
+    let ranks = statement.query_map([], |row| row.get(0)).expect("rows");
+    let ranks = ranks.map(|row| row.expect("row")).collect();
+    let order = order_steps::in_collection(bench, collection);
+    (order, ranks, bench.files())
+}
+
+/// 合集正排着次序时成批合并：替进来的几份都接在最后，先并的在前。两件事都撤了，次序、名单和文件和以前一样，
+/// 再重做也一样。
+#[test]
+fn a_batch_merged_while_its_collection_is_ordered_goes_last_and_comes_back() {
+    order_steps::at_every_rest(2, |at| {
+        let bench = order_steps::sliced("marks-order-merge");
+        let (id, place) = order_steps::full(&bench);
+        bench.copy(&["图/a.png", "图/b.png"], "别处");
+        let before = arranged(&bench, &id);
+        let between = order_steps::visitor(|visit| {
+            if visit == at {
+                merge_batch(&bench, &order_steps::nobody());
+            }
+        });
+        order_steps::drag(&bench, &place, ("图/a.png", "别处/d.png"), &between).expect("拖");
+        let after = arranged(&bench, &id);
+        let merged = ["别处/d.png", "图/内/c.png", "别处/a.png", "别处/b.png"];
+        assert_eq!(after.0, merged, "第 {at} 次");
+        for round in 0..2 {
+            for _ in 0..2 {
+                order_steps::go(&bench, OperationAction::Undo, &order_steps::nobody());
+            }
+            assert_eq!(arranged(&bench, &id), before, "第 {at} 次，第 {round} 遍撤");
+            for _ in 0..2 {
+                order_steps::go(&bench, OperationAction::Redo, &order_steps::nobody());
+            }
+            assert_eq!(
+                arranged(&bench, &id),
+                after,
+                "第 {at} 次，第 {round} 遍重做"
+            );
+        }
+        // 并着的时候磁盘上还有一样的那份，撤了再对。
+        for _ in 0..2 {
+            order_steps::go(&bench, OperationAction::Undo, &order_steps::nobody());
+        }
+        bench.assert_consistent("来回以后");
+        between.0.get()
+    });
+}
+
+/// 排好次序再成批合并，然后两件一起往回撤、往前重做，每次都让出写锁：操作记录的状态、次序和文件都对得上。
+#[test]
+fn an_order_and_a_batch_merge_step_back_and_forth() {
+    let bench = order_steps::sliced("marks-order-then-merge");
+    let (id, place) = order_steps::full(&bench);
+    bench.copy(&["图/a.png", "图/b.png"], "别处");
+    let start = arranged(&bench, &id);
+    let nobody = order_steps::nobody;
+    order_steps::drag(&bench, &place, ("图/a.png", "别处/d.png"), &nobody()).expect("拖");
+    let ordered = arranged(&bench, &id);
+    assert_eq!(ordered.0, order_steps::DRAGGED);
+    let turns = nobody();
+    merge_batch(&bench, &turns);
+    assert!(turns.0.get() > 0, "合并也让");
+    let merged = arranged(&bench, &id);
+    // 没有正排着的，替进来的站在原来那份的位置上。
+    assert_eq!(
+        merged.0,
+        ["别处/a.png", "别处/d.png", "别处/b.png", "图/内/c.png"]
+    );
+    let count = bench.list().len();
+    let step = |action, then: &Arranged, left: usize| {
+        let turns = nobody();
+        order_steps::go(&bench, action, &turns);
+        assert!(turns.0.get() > 0, "{action:?} 也让");
+        assert_eq!(&arranged(&bench, &id), then);
+        assert_eq!(bench.list().len(), left, "做过的事剩几件");
+    };
+    for _ in 0..2 {
+        step(OperationAction::Undo, &ordered, count - 1);
+        step(OperationAction::Undo, &start, count - 2);
+        step(OperationAction::Redo, &ordered, count - 1);
+        step(OperationAction::Redo, &merged, count);
     }
 }

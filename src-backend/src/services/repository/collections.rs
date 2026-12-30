@@ -28,7 +28,9 @@ pub(super) use self::records::{
     Container, ContainerKind, COLLECTION, COLLECTION_MEMBERS, PLACEMENT, PLACEMENT_ORDER,
 };
 
-pub(super) use self::steps::{order_steps, rank_in_motion, write_order_step};
+pub(super) use self::steps::{
+    order_steps, rank_in_motion, settled_placement, touch_leaving, write_order_step,
+};
 
 use self::list::load_collections;
 use self::records::{exists, refuse_parent, set_rank};
