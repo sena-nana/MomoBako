@@ -186,80 +186,96 @@ fn stepped(
     Ok(Some(row))
 }
 
-/// 整批次序照记着的走这个方向，要改的多时分成几批，见 [`collections::order_steps`]。别的种类、一次写得完的交回空的。
-/// 外面的错误是读不了库，里面的是后来又改过。
+/// 整批次序照记着的怎么走这个方向。
+#[derive(Default)]
+pub(super) struct OrderSteps {
+    /// 这次排次序的途中拿出去、又放回来的几件有自己的次序，不碰。查一次要扫整张操作记录，不分批时也交给
+    /// [`restore`] 用这一份。
+    pub replaced: HashSet<String>,
+    /// 要改的多时分成的几批，见 [`collections::order_steps`]。一次写得完的、后来又改过的是空的，照平常走，由它
+    /// 写或者说没做成。
+    pub steps: Option<Vec<Vec<collections::Rerank>>>,
+}
+
+/// 算一整批次序朝这个方向怎么走，只读不写。
 pub(super) fn order_steps(
     site: &Site<'_>,
     connection: &Connection,
     item: &Item,
     direction: Direction,
-) -> Result<Option<OrderSteps>, String> {
+) -> Result<OrderSteps, String> {
+    // 少了内容的照平常走，由它说没做成。
+    let Ok((from, to)) = ends(item, direction) else {
+        return Ok(OrderSteps::default());
+    };
+    let (_, id) = split_target(&item.target);
+    let order = &collections::PLACEMENT_ORDER;
+    let current = (order.read)(site, connection, id)?;
+    let replaced = replaced(connection, item, current.as_ref(), from, to)?;
+    let kept = without(&replaced, from, to);
+    let (from, to) = kept.as_ref().map_or((from, to), |(from, to)| (from, to));
+    let steps = match stepped(current.as_ref(), from, to, order.sparse) {
+        Ok(Some(wanted)) => {
+            let current = current.unwrap_or_default();
+            collections::order_steps(site, connection, id, &current, &wanted)?
+        }
+        _ => None,
+    };
+    Ok(OrderSteps { replaced, steps })
+}
+
+/// 登记着的两头，朝这个方向是从哪头到哪头。
+fn ends(item: &Item, direction: Direction) -> Result<(&Option<Row>, &Option<Row>), String> {
     let (Some(Place::Record { value: before }), Some(Place::Record { value: after })) =
         (&item.before, &item.after)
     else {
-        return Ok(None);
+        return Err("操作记录里少了内容，没有动它".to_string());
     };
-    let (from, to) = match direction {
+    Ok(match direction {
         Direction::Forward => (before, after),
         Direction::Back => (after, before),
-    };
-    let (kind, id) = split_target(&item.target);
-    let order = &collections::PLACEMENT_ORDER;
-    if kind != order.name {
-        return Ok(None);
-    }
-    let current = (order.read)(site, connection, id)?;
-    let ends = without_replaced(connection, item, current.as_ref(), from, to)?;
-    let (from, to) = ends.as_ref().map_or((from, to), |(from, to)| (from, to));
-    // 后来又改过的照平常走，由它说没做成。
-    let Ok(Some(wanted)) = stepped(current.as_ref(), from, to, order.sparse) else {
-        return Ok(None);
-    };
-    let current = current.unwrap_or_default();
-    collections::order_steps(site, connection, id, &current, &wanted)
+    })
 }
 
-/// 整批次序分成的几批，见 [`order_steps`]。
-pub(super) type OrderSteps = Vec<Vec<collections::Rerank>>;
-
-/// 这次排次序的途中拿出去、又放回来的几件有自己的次序，从两头里去掉，别的才照样走；没有的交回空的。
-/// 别的对不上的留着，还是后来有人改过。
-fn without_replaced(
+/// 两头都对不上、又是这次排次序的途中拿出去过的那几件。别的对不上的不算，是后来有人改过。
+fn replaced(
     connection: &Connection,
     item: &Item,
     current: Option<&Row>,
     from: &Option<Row>,
     to: &Option<Row>,
-) -> Result<Option<(Option<Row>, Option<Row>)>, String> {
-    let (true, Some(current), Some(from), Some(to)) = (
-        is_placement_order(item),
-        current,
-        from.as_ref(),
-        to.as_ref(),
-    ) else {
-        return Ok(None);
+) -> Result<HashSet<String>, String> {
+    let (Some(current), Some(from), Some(to)) = (current, from, to) else {
+        return Ok(HashSet::new());
     };
+    let elsewhere = |(id, now): &(&String, &serde_json::Value)| {
+        let known = [from.get(*id), to.get(*id)];
+        known.iter().any(Option::is_some) && !known.contains(&Some(*now))
+    };
+    let mut changed = current.iter().filter(elsewhere).peekable();
+    if changed.peek().is_none() {
+        return Ok(HashSet::new());
+    }
     let container = split_target(&item.target).1;
-    let mut replaced = HashSet::new();
-    for id in from.keys().chain(to.keys()) {
-        let now = current.get(id);
-        if now.is_some()
-            && now != from.get(id)
-            && now != to.get(id)
-            && collections::taken_out_during(connection, &item.operation_id, container, id)?
-        {
-            replaced.insert(id.clone());
-        }
-    }
-    if replaced.is_empty() {
-        return Ok(None);
-    }
-    let kept = |row: &Row| {
+    let taken = collections::taken_out_during(connection, &item.operation_id, container)?;
+    let changed = changed.map(|(id, _)| id);
+    Ok(changed.filter(|id| taken.contains(*id)).cloned().collect())
+}
+
+/// 从两头里去掉 `replaced` 那几件；没有要去掉的交回空的。
+fn without(
+    replaced: &HashSet<String>,
+    from: &Option<Row>,
+    to: &Option<Row>,
+) -> Option<(Option<Row>, Option<Row>)> {
+    let kept = |row: &Option<Row>| {
         let mut row = row.clone();
-        row.retain(|id, _| !replaced.contains(id));
-        Some(row)
+        if let Some(row) = &mut row {
+            row.retain(|id, _| !replaced.contains(id));
+        }
+        row
     };
-    Ok(Some((kept(from), kept(to))))
+    (!replaced.is_empty()).then(|| (kept(from), kept(to)))
 }
 
 /// 把一行恢复成做之前（退回）或做之后（重做）的样子，同一个事务里记下这一项的新状态。
@@ -269,16 +285,9 @@ fn restore_in(
     tx: &Transaction<'_>,
     item: &Item,
     direction: Direction,
+    replaced: &HashSet<String>,
 ) -> Result<bool, String> {
-    let (Some(Place::Record { value: before }), Some(Place::Record { value: after })) =
-        (&item.before, &item.after)
-    else {
-        return Err("操作记录里少了内容，没有动它".to_string());
-    };
-    let (from, to) = match direction {
-        Direction::Forward => (before, after),
-        Direction::Back => (after, before),
-    };
+    let (from, to) = ends(item, direction)?;
     let (kind, id) = split_target(&item.target);
     let kind = kind_named(kind)?;
     let ends = match is_placement(item) {
@@ -286,12 +295,10 @@ fn restore_in(
             let settled = |row| collections::settled_placement(tx, row);
             Some((settled(from)?, settled(to)?))
         }
-        false => None,
+        false => without(replaced, from, to),
     };
     let (from, to) = ends.as_ref().map_or((from, to), |(from, to)| (from, to));
     let current = (kind.read)(site, tx, id)?;
-    let ends = without_replaced(tx, item, current.as_ref(), from, to)?;
-    let (from, to) = ends.as_ref().map_or((from, to), |(from, to)| (from, to));
     let what = (item.operation_id.as_str(), kind.name, id);
     let stepped_tag = tags::step_record(site, tx, what, current.as_ref(), (from, to))?;
     let wanted = match stepped_tag.row {
@@ -310,12 +317,14 @@ fn restore_in(
 
 /// 把连着的几行一起恢复，各自成不成分开说。
 ///
-/// 归来源管的整份只写回一次，写完才提交；写不回去时这几行都算没动。
+/// 归来源管的整份只写回一次，写完才提交；写不回去时这几行都算没动。`replaced` 是整批次序里不碰的那几件
+/// （[`OrderSteps::replaced`]），别的种类是空的。
 pub(super) fn restore(
     site: &Site<'_>,
     connection: &mut Connection,
     items: &[Item],
     direction: Direction,
+    replaced: &HashSet<String>,
 ) -> Result<Vec<Result<(), String>>, String> {
     // 先占住写锁再读：核对过的和写回去的是同一份。
     let tx = connection
@@ -327,7 +336,7 @@ pub(super) fn restore(
         // 有一行退不了时，只有它自己不动。
         tx.execute_batch("SAVEPOINT restore_row")
             .map_err(db_error)?;
-        let result = restore_in(site, &tx, item, direction);
+        let result = restore_in(site, &tx, item, direction, replaced);
         match &result {
             Ok(changed) => in_source |= changed,
             Err(_) => tx

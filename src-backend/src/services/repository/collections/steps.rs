@@ -190,24 +190,29 @@ pub(in super::super) fn settled_placement(
     Ok(row)
 }
 
-/// `asset_id` 在 `operation_id` 那次整批排次序的途中从这里拿出去过。它后来又放回来的，次序是新得的，那次排次序
+/// `operation_id` 那次整批排次序的途中从这里拿出去过的全部素材。它们后来又放回来的，次序是新得的，那次排次序
 /// 撤销、重做时不碰。
+///
+/// `target` 没有索引，整张表扫一遍，所以一次交回全部，不要一件一件地问。排次序的那件途中让过写锁的会重新排成
+/// 最近的一件，拿出去的可能排在它前面也可能在后面，不能照先后少扫一些。
 pub(in super::super) fn taken_out_during(
     connection: &Connection,
     operation_id: &str,
     container: &str,
-    asset_id: &str,
-) -> Result<bool, String> {
-    let target = format!("{}/{container}/{asset_id}", PLACEMENT.name);
-    exists(
-        connection,
-        &format!(
-            "SELECT 1 FROM operation_items
-             WHERE what = 'record' AND target = ?1
+) -> Result<HashSet<String>, String> {
+    let within = format!("{}/{container}/", PLACEMENT.name);
+    connection
+        .prepare_cached(&format!(
+            "SELECT substr(target, length(?1) + 1) FROM operation_items
+             WHERE what = 'record' AND substr(target, 1, length(?1)) = ?1
                AND json_extract(before_json, '$.record.value.{ORDERING}[0]') = ?2"
-        ),
-        &[&target, &operation_id],
-    )
+        ))
+        .and_then(|mut statement| {
+            statement
+                .query_map([within.as_str(), operation_id], |row| row.get(0))?
+                .collect()
+        })
+        .map_err(db_error)
 }
 
 /// 整批次序正写到一半、正要写时，登记着的两头里最后的那个；没有在写时是空的。

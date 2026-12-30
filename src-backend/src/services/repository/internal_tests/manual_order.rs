@@ -385,6 +385,66 @@ fn order_scale_undoes_in_turns() {
     });
 }
 
+/// 十万件的合集排过一次、倒过来又排一次，操作记录有两万项：点名撤第一次，几乎每件都对不上，占写锁多久。
+#[test]
+#[ignore = "十万件很慢，只在需要时手动跑"]
+fn order_scale_refuses_what_changed_since() {
+    let (bench, id, _still) = crowded("order-scale-refused");
+    let place = OrderContainer::Collection(id.clone());
+    Timed::default().run(&bench, &place, 9_001, 501);
+    let first = bench.list()[0].operation_id.clone();
+    let plain = ManualOrderRequest {
+        repo_id: bench.repo_id.clone(),
+        container: place.clone(),
+        on: false,
+        sort: by("name"),
+        seed: None,
+    };
+    (bench.state.set_manual_order(plain)).expect("换看法");
+    let again = ArrangeRequest {
+        repo_id: bench.repo_id.clone(),
+        container: place,
+        move_ids: vec!["many-7001".to_string()],
+        before: Some("many-301".to_string()),
+        sort: vec![SearchSort {
+            field: "name".to_string(),
+            direction: "desc".to_string(),
+        }],
+        seed: None,
+    };
+    bench.state.arrange(again).expect("再排一次");
+    let connection = open(&bench.state, &bench.repo_id);
+    let again = &bench.list()[0].operation_id;
+    let log =
+        "WITH RECURSIVE number(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM number WHERE n < 20000)
+         INSERT INTO operation_items (operation_id, position, what, target, state)
+         SELECT ?1, 1000 + n, 'record', 'placement/collection/' || ?2 || '/other-' || n, 'done'
+         FROM number";
+    connection.execute(log, params![again, id]).expect("记录");
+    let request = OperationRequest {
+        repo_id: bench.repo_id.clone(),
+        action: OperationAction::Undo,
+        operation_id: Some(first),
+    };
+    let (turn, started) = (Timed::default(), Instant::now());
+    let mut failures = Vec::new();
+    turn.hold(&mut || {
+        let undone =
+            (bench.state).apply_operation(request.clone(), &turn, &NeverCancelled, &mut |_| Ok(()));
+        failures = undone?.failures;
+        Ok(())
+    })
+    .expect("撤");
+    let longest = turn.longest.get();
+    println!(
+        "点名撤后来又排过的 {:?}，占写锁最久一次 {longest:?}",
+        started.elapsed()
+    );
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].error.contains("后来又改过"), "{failures:?}");
+    assert!(longest < Duration::from_secs(4));
+}
+
 /// 排好图里的两张，再问：图里的先后，和照不照手动的看。
 fn state_of(bench: &Bench) -> (Vec<&'static str>, bool) {
     let folders = bench.state.list_folder_info(&bench.repo_id).expect("info");
