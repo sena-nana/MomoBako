@@ -297,7 +297,37 @@ fn closing_does_not_wait_for_a_busy_library(flow: &mut Flow) {
         ..Shelf::default()
     };
     flow.app.shell.collections.show("first", shelf);
-    flow.app.shell.input.pending_close = false;
+    let write_notes = |flow: &mut Flow| {
+        for id in &ids {
+            let words = HeadingMessage::SetNote(Place::Collection(id.clone()), "没写完".into());
+            let words = collection_message(CollectionMessage::Heading(words));
+            flow.app.shell.reduce(words);
+        }
+    };
+    let quit = |flow: &mut Flow| {
+        flow.app.shell.input.pending_close = false;
+        let started = Instant::now();
+        let quits = crate::window_host::may_quit(&mut flow.app);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(2), "两处一共只等一秒：{took:?}");
+        assert!(took > Duration::from_millis(800), "先等一会儿：{took:?}");
+        assert!(!quits, "先问一句");
+        let input = &flow.app.shell.input;
+        assert!(input.pending_close && input.notice.contains("没存上"));
+    };
+
+    // 另一个进程拿着这个资源库的恢复锁。
+    let library = &flow.app.shell.workspace.repositories;
+    let library = library.iter().find(|repo| repo.repo_id == "first");
+    let locks = Path::new(&library.expect("资源库").path).join(".momo/operations.lock");
+    let lock = std::fs::File::open(locks).expect("恢复锁");
+    lock.try_lock().expect("别的进程拿着");
+    write_notes(flow);
+    quit(flow);
+    flow.app.shell.input.answer_close(false);
+    drop(lock);
+
+    // 自己这边正占着写锁。
     let (held, holding) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let busy = std::thread::spawn(move || {
@@ -309,19 +339,8 @@ fn closing_does_not_wait_for_a_busy_library(flow: &mut Flow) {
         })
     });
     holding.recv().expect("占上了");
-    for id in &ids {
-        let words = HeadingMessage::SetNote(Place::Collection(id.clone()), "没写完".into());
-        let words = collection_message(CollectionMessage::Heading(words));
-        flow.app.shell.reduce(words);
-    }
-    let started = Instant::now();
-    let quits = crate::window_host::may_quit(&mut flow.app);
-    let took = started.elapsed();
-    assert!(took < Duration::from_secs(2), "两处一共只等一秒：{took:?}");
-    assert!(took > Duration::from_millis(800), "先等一会儿：{took:?}");
-    assert!(!quits, "先问一句");
-    let input = &flow.app.shell.input;
-    assert!(input.pending_close && input.notice.contains("没存上"));
+    write_notes(flow);
+    quit(flow);
     flow.app.shell.input.answer_close(true);
     let started = Instant::now();
     assert!(crate::window_host::save_before_close(&mut flow.app));

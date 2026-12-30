@@ -4,6 +4,7 @@ use super::grouping::{library, open};
 use super::*;
 use serde_json::json;
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 pub(in super::super) fn apply(
     state: &RepositoryState,
@@ -618,4 +619,48 @@ fn another_process_holding_the_lock_is_not_disturbed() {
     assert!(error.contains("另一个 MomoBako"), "{error}");
     drop(lock);
     bench.rename("图/b.png", "二.png").expect("放开以后可以");
+}
+
+/// 说好了最多等到什么时候的（关窗口存字）：别的进程拿着恢复锁、正写着数据库时，连着几件一共也只等到那时，
+/// 什么也没写；放开以后照常。平常的写不受影响。
+#[test]
+fn a_write_with_a_deadline_does_not_outwait_another_process() {
+    let bench = Bench::new("operation-deadline");
+    let id = super::collections::save(&bench, "甲", None).collection_id;
+    let note = |text: &str| {
+        let request = CollectionSaveRequest {
+            repo_id: bench.repo_id.clone(),
+            collection_id: Some(id.clone()),
+            note: Some(text.to_string()),
+            ..CollectionSaveRequest::default()
+        };
+        bench.state.save_collection(request).map(drop)
+    };
+    let kept = || {
+        let list = bench.state.list_collections(&bench.repo_id).expect("list");
+        list[0].note.clone()
+    };
+    let limit = Duration::from_millis(400);
+    let hurried = || {
+        let started = Instant::now();
+        let until = Some(started + limit);
+        for text in ["一", "二"] {
+            waiting_until(until, || note(text)).expect_err("占着");
+        }
+        let took = started.elapsed();
+        assert!(took >= limit, "等过：{took:?}");
+        assert!(took < limit * 3, "一共只等这么久：{took:?}");
+        assert_eq!(kept(), None);
+    };
+    let connection = open(&bench.state, &bench.repo_id);
+    let database = PathBuf::from(connection.path().expect("path"));
+    let lock = File::open(database.with_file_name("operations.lock")).expect("lock file");
+    lock.try_lock().expect("别的进程拿着");
+    hurried();
+    drop(lock);
+    connection.execute_batch("BEGIN IMMEDIATE").expect("正写着");
+    hurried();
+    connection.execute_batch("ROLLBACK").expect("写完");
+    waiting_until(Some(Instant::now() + limit), || note("三")).expect("放开了");
+    assert_eq!(kept().as_deref(), Some("三"));
 }

@@ -35,7 +35,7 @@ pub(super) fn now_rfc3339() -> String {
 }
 
 fn configure_sqlite_connection_defaults(connection: &Connection) -> Result<(), rusqlite::Error> {
-    connection.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+    patience::limit_busy_wait(connection)?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     connection.pragma_update(None, "synchronous", "NORMAL")?;
     Ok(())

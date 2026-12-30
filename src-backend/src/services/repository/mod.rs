@@ -64,6 +64,7 @@ mod opening;
 mod operation;
 mod organize;
 mod pathing;
+mod patience;
 mod playback;
 mod playlist;
 mod plugin;
@@ -158,6 +159,7 @@ pub(crate) use self::operation::Alone;
 pub(crate) use self::operation::WriteHold;
 use self::operation::{Expected, Operation, Origin};
 use self::pathing::*;
+pub(crate) use self::patience::waiting_until;
 #[cfg(test)]
 pub(crate) use self::playback::download_playlist_with_progress;
 pub(crate) use self::playback::download_playlist_with_progress_cancellable;

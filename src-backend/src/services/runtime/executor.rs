@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::{sync_watched_paths, RepositoryRuntime};
 use crate::services::mutsuki_runner::WriteTurn;
-use crate::services::repository::{NeverCancelled, RepositoryState, WriteHold};
+use crate::services::repository::{waiting_until, NeverCancelled, RepositoryState, WriteHold};
 
 /// 限时排队时每隔多久看一次轮到没有。
 const RETRY_EVERY: Duration = Duration::from_millis(5);
@@ -43,7 +43,8 @@ impl RepositoryRuntime {
         self.write_until(None, operation)
     }
 
-    /// 和 [`Self::write`] 一样，排队最多等到 `until`；到时还轮不到就报错，什么也不写。
+    /// 和 [`Self::write`] 一样，最多等到 `until`：在这里排队、等别的进程、等数据库都算；到时还轮不到就报错，
+    /// 什么也不写。
     pub fn write_until<T>(
         &self,
         until: Option<Instant>,
@@ -51,7 +52,7 @@ impl RepositoryRuntime {
     ) -> Result<T, String> {
         let result = self
             .take_turn(until)
-            .and_then(|_guard| operation(&self.repository_state));
+            .and_then(|_guard| waiting_until(until, || operation(&self.repository_state)));
         if let Err(error) = &result {
             log_runtime_operation_error("writeFailed", "资源库写入操作失败。", error);
         }

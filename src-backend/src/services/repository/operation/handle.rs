@@ -1,5 +1,6 @@
 //! 做一件事的句柄：登记、执行、收尾。用法见 `operation.rs` 开头。
 
+use super::super::patience::limit_busy_wait;
 use super::*;
 
 /// 句子怎么写，参数是做成了几项。
@@ -84,6 +85,7 @@ impl<'a> Operation<'a> {
     ) -> Result<Self, String> {
         let (repo, mut connection) = open_repository(state, repo_id)?;
         let lock = OperationLock::acquire(state, &repo)?;
+        limit_busy_wait(&connection).map_err(db_error)?;
         recover::recover(state, &repo, &lock, &mut connection, None)?;
         let now = now_rfc3339();
         let header = Header {
