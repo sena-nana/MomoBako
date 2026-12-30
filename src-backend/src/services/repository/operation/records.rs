@@ -209,41 +209,18 @@ pub(super) fn order_steps(
         return Ok(None);
     }
     let current = (order.read)(site, connection, id)?;
-    let resumed = matches!(item.state, ItemState::Moving | ItemState::Undoing);
-    let wanted = match resumed {
-        true => rest_of(current.as_ref(), from, to),
-        // 后来又改过的照平常走，由它说没做成。
-        false => {
-            let ends = without_replaced(connection, item, current.as_ref(), from, to)?;
-            let (from, to) = ends.as_ref().map_or((from, to), |(from, to)| (from, to));
-            stepped(current.as_ref(), from, to, order.sparse).unwrap_or(None)
-        }
-    };
-    let Some(wanted) = wanted else {
+    let ends = without_replaced(connection, item, current.as_ref(), from, to)?;
+    let (from, to) = ends.as_ref().map_or((from, to), |(from, to)| (from, to));
+    // 后来又改过的照平常走，由它说没做成。
+    let Ok(Some(wanted)) = stepped(current.as_ref(), from, to, order.sparse) else {
         return Ok(None);
     };
     let current = current.unwrap_or_default();
-    collections::order_steps(site, connection, id, &current, &wanted, resumed)
+    collections::order_steps(site, connection, id, &current, &wanted)
 }
 
 /// 整批次序分成的几批，见 [`order_steps`]。
 pub(super) type OrderSteps = Vec<Vec<collections::Rerank>>;
-
-/// 断在半路的整批次序写完以后的样子：还是 `from` 的改成 `to`，两头都不是的是途中有了新次序，留着。
-fn rest_of(current: Option<&Row>, from: &Option<Row>, to: &Option<Row>) -> Option<Row> {
-    let (from, to) = (from.as_ref()?, to.as_ref()?);
-    let mut row = current?.clone();
-    for key in from.keys().chain(to.keys()) {
-        if row.get(key) != from.get(key) {
-            continue;
-        }
-        match to.get(key).cloned() {
-            Some(value) => row.insert(key.clone(), value),
-            None => row.remove(key),
-        };
-    }
-    Some(row)
-}
 
 /// 这次排次序的途中拿出去、又放回来的几件有自己的次序，从两头里去掉，别的才照样走；没有的交回空的。
 /// 别的对不上的留着，还是后来有人改过。

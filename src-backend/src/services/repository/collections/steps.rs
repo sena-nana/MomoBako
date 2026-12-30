@@ -16,7 +16,7 @@ pub(in super::super) struct Rerank {
     to: Option<String>,
 }
 
-/// 把 `current` 改成 `wanted` 分几批写。不多的交回空的，一次写完；`resumed` 是接着写断在半路的，再少也分。
+/// 把 `current` 改成 `wanted` 分几批写。不多的交回空的，一次写完。
 ///
 /// 一批一批露出来也不乱：这里没照手动的看，看的就不是它；正照手动的看时，先从最后往前去掉不再有次序的，再把换次序的
 /// 不管多少放在同一批里一起换，最后从前往后给没排过的接上。
@@ -26,14 +26,13 @@ pub(in super::super) fn order_steps(
     id: &str,
     current: &Row,
     wanted: &Row,
-    resumed: bool,
 ) -> Result<Option<Vec<Vec<Rerank>>>, String> {
     let gone = current.keys().filter(|id| !wanted.contains_key(*id));
     let changed = wanted
         .keys()
         .filter(|id| current.get(*id) != wanted.get(*id));
     let mut gone = gone.collect::<Vec<_>>();
-    if !resumed && gone.len() + changed.clone().count() <= sliced_over() {
+    if gone.len() + changed.clone().count() <= sliced_over() {
         return Ok(None);
     }
     let manual = Container::parse(id)?.is_manual(connection, site.library())?;

@@ -336,8 +336,8 @@ fn undoing_an_order_lets_others_in() {
             }
         });
         go(&bench, action, &between);
-        // 次序里有两件，写每一件以前都让。
-        assert!(between.0.get() >= 2, "{action:?} 让过：{}", between.0.get());
+        // 两项之间各让一次，次序那一项里有两件，写每一件以前也让。
+        assert!(between.0.get() >= 4, "{action:?} 让过：{}", between.0.get());
         assert_eq!(*refused.borrow(), between.0.get(), "{action:?}");
     }
     assert_eq!(in_folder(&bench), dragged);
@@ -366,8 +366,7 @@ fn an_undo_cut_short_is_finished_in_turns() {
             assert!(cut.is_err(), "{case}");
             let turns = nobody();
             recover_operations(&bench.state, &bench.repo_id, &turns).expect("收拾");
-            // 只剩收尾时没有要让的。
-            assert!(turns.0.get() > 0 || left > 0, "{case}：收拾时也让");
+            assert!(turns.0.get() > 0, "{case}：收拾时也让");
             assert_eq!(in_folder(&bench), *expected, "{case}");
             let done = bench.list().len();
             assert_eq!(done, usize::from(action == OperationAction::Redo), "{case}");
