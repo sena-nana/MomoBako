@@ -254,3 +254,47 @@ fn another_library_is_not_held() {
         reads(&mut model, "", &["b", "a", "c"], "换回来");
     }
 }
+
+/// 甲处没记好，去别处拖、换排序，或者在甲处换成时间线再换回来：甲处还是只等它自己记好。回来先看读到的，之后
+/// 静默读回来的旧次序不再换上；记好才重读。
+#[test]
+fn another_place_does_not_let_go_of_the_first() {
+    for how in ["拖", "换排序", "时间线"] {
+        for ending in endings() {
+            let (mut model, first) = dragged();
+            let show = |model: &mut ShellViewModel, mode| {
+                let message = FilesMessage::SetDisplayMode(mode);
+                model.reduce(ShellMessage::Files(message));
+            };
+            if how == "时间线" {
+                show(&mut model, DisplayMode::Timeline);
+                assert!(browses(&mut model) > 0);
+                reads(&mut model, "", &["b", "a", "c"], "时间线照常读");
+                show(&mut model, DisplayMode::Grid);
+                assert!(browses(&mut model) > 0);
+            } else {
+                click(&mut model, "别处");
+                reads(&mut model, "别处", &["别处/x", "别处/y"], "别处");
+                if how == "拖" {
+                    drop_on(&mut model, "别处/y", "别处/x");
+                } else {
+                    choose(&mut model, SortField::SizeBytes);
+                    reads(&mut model, "别处", &["别处/y", "别处/x"], "换了排序");
+                }
+                click(&mut model, "");
+            }
+            reads(&mut model, "", &["a", "b", "c"], "回来先看读到的");
+            let ctx = FileContext::from_model(&model);
+            model.files.take_effects();
+            assert!(!model.files.reload_silent(&ctx), "{how}：甲处还没记好");
+            arrive(&mut model, "", &["b", "c", "a"]);
+            assert_eq!(seen(&model), ["a", "b", "c"], "{how}：迟到的旧次序");
+
+            recorded(&mut model, first, ending.clone());
+            assert!(browses(&mut model) > 0, "{how} {ending:?}：重读");
+            reads(&mut model, "", &["c", "a", "b"], "记完以后");
+            let ctx = FileContext::from_model(&model);
+            assert!(model.files.reload_silent(&ctx), "{how}：不再挡");
+        }
+    }
+}

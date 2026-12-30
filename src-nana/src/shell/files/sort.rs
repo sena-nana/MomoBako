@@ -219,25 +219,31 @@ impl FilesState {
         changed
     }
 
-    /// 眼前的列表当场排好了，后端还在记：这一处先不重读，在途的读取也不用。
+    /// 眼前的列表当场排好了，后端还在记：这一处先不重读，在途的读取也不用。别处没记好的照样挡着，
+    /// 各自定下来才放开（[`Self::release_order`]）。
     pub(in crate::shell) fn hold_order(&mut self, at: Unrecorded) {
-        self.order_held = Some(at);
+        self.order_held.insert(at);
+        self.shown_sort = self.order().request();
         self.pending = None;
         self.loading_more = false;
     }
 
     /// 这一处定下来了，不管现在看着哪里都不再挡。
     pub(in crate::shell) fn release_order(&mut self, at: &Unrecorded) {
-        self.order_held.take_if(|held| held == at);
+        self.order_held.remove(at);
     }
 
-    /// 这个文件夹的次序还没记好，静默读回来的不全。回收站没有自己的次序。
+    /// 这个文件夹的次序还没记好，静默读回来的不全。回收站没有自己的次序；眼前列着的不是照手动排的（换成了
+    /// 时间线、刚换回来）时没有要护着的，照常读。
     pub(super) fn holds_order(&self, repo_id: Option<&str>, path: &str, trash: bool) -> bool {
-        self.order_held.as_ref().is_some_and(|held| {
-            !trash
-                && repo_id == Some(held.repo_id.as_str())
-                && matches!(&held.place, Place::Folder(folder) if folder == path)
-        })
+        let order = self.order_at(path, trash);
+        !trash
+            && order.field == SortField::Manual
+            && self.shown_sort == order.request()
+            && self.order_held.iter().any(|held| {
+                repo_id == Some(held.repo_id.as_str())
+                    && matches!(&held.place, Place::Folder(folder) if folder == path)
+            })
     }
 
     /// `place` 的次序变了，眼前看的不是它：列着的正是这个文件夹的，露出来时要重读。
@@ -357,7 +363,6 @@ impl FilesState {
             INITIAL_PAGE_SIZE
         };
         self.loading_more = false;
-        self.order_held = None;
         self.pending = Some(BrowsePending {
             repo_id: repo_id.clone(),
             path: path.clone(),

@@ -41,7 +41,7 @@ pub enum Place {
 }
 
 /// 刚在哪个资源库的哪个地方排过、后端还没记好。只有这一处先不重读，别处照常。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Unrecorded {
     pub(crate) repo_id: String,
     pub(crate) place: Place,
