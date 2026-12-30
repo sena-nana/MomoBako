@@ -297,9 +297,9 @@ fn closing_does_not_wait_for_a_busy_library(flow: &mut Flow) {
         ..Shelf::default()
     };
     flow.app.shell.collections.show("first", shelf);
-    let write_notes = |flow: &mut Flow| {
+    let write_notes = |flow: &mut Flow, text: &str| {
         for id in &ids {
-            let words = HeadingMessage::SetNote(Place::Collection(id.clone()), "没写完".into());
+            let words = HeadingMessage::SetNote(Place::Collection(id.clone()), text.into());
             let words = collection_message(CollectionMessage::Heading(words));
             flow.app.shell.reduce(words);
         }
@@ -322,7 +322,7 @@ fn closing_does_not_wait_for_a_busy_library(flow: &mut Flow) {
     let locks = Path::new(&library.expect("资源库").path).join(".momo/operations.lock");
     let lock = std::fs::File::open(locks).expect("恢复锁");
     lock.try_lock().expect("别的进程拿着");
-    write_notes(flow);
+    write_notes(flow, "没写");
     quit(flow);
     flow.app.shell.input.answer_close(false);
     drop(lock);
@@ -339,7 +339,7 @@ fn closing_does_not_wait_for_a_busy_library(flow: &mut Flow) {
         })
     });
     holding.recv().expect("占上了");
-    write_notes(flow);
+    write_notes(flow, "没写完");
     quit(flow);
     flow.app.shell.input.answer_close(true);
     let started = Instant::now();
