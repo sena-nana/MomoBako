@@ -26,6 +26,8 @@ pub(super) struct Runner<'a, 'b> {
     pub items: &'a mut [Item],
     /// 有文件要去的位置是另一个文件的起点：每一步的记录和改名都要按先后落盘。
     reuses_places: bool,
+    /// 里面有整批次序。
+    orders: bool,
     /// 有没有借用临时名字的步骤，绝大多数没有。
     borrows_names: bool,
     /// 没做成的一步算什么：第一次做是没做成，重做时是仍然撤着。
@@ -68,10 +70,12 @@ impl<'a, 'b> Runner<'a, 'b> {
         emit: Emit<'a>,
     ) -> Result<Self, String> {
         let reuses_places = reuses_places(items);
+        let orders = items.iter().any(records::is_placement_order);
         // 之后的每次写入都等磁盘确认，互相占位置的要靠先后才分得清。
         set_durable(connection, reuses_places)?;
         Ok(Self {
             reuses_places,
+            orders,
             borrows_names: items.iter().any(Item::borrows_name),
             site,
             connection,
@@ -246,8 +250,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         if !parked {
             self.cancellation.checkpoint()?;
         }
-        // 远端来源的索引做完才一起同步。
-        if self.site.is_local() {
+        // 远端来源的索引做完才一起同步。整批次序只在登记成「在做」以后、它自己的两批之间让：早了别人改了其中一件，
+        // 看着就像撤销以前改的，整批都不能动了。
+        if self.site.is_local() && !self.orders {
             self.rest_if_due()?;
         }
         (self.emit)(done, total)

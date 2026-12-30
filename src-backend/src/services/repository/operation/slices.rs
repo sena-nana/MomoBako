@@ -6,6 +6,9 @@
 //!
 //! 撤销和重做一整批次序也分批写（[`Runner::order_in_steps`]），登记还是原来那一项，断了照样接着走完。
 //!
+//! 途中有的被拿出去又放回来，那几件的次序是新得的，不再归这一项管：每批只写还是原来次序的，写完时从登记里去掉
+//! 它们（[`records::disown_replaced`]），以后撤销、重做也不碰。
+//!
 //! 只有登记的那一项全写完了，`close` 里的改动（照不照手动的看）才在最后一个事务里跟上，所以没写完时谁也看不到。
 
 use super::handle::Operation;
@@ -31,16 +34,19 @@ pub(in super::super) struct Slices<'s> {
 const WIDE_CACHE: &str = "PRAGMA cache_size = -65536";
 
 impl Operation<'_> {
-    /// 这一行现在正由同一个进程里的另一件事分批写着。
+    /// `ids` 里有没有哪一行现在正由同一个进程里的另一件事分批写着。
     pub(in super::super) fn is_being_changed(
         &self,
         kind: &'static RecordKind,
-        id: &str,
+        ids: &HashSet<&str>,
     ) -> Result<bool, String> {
         for operation_id in self.lock.lenders() {
             let items = load_items(&self.connection, &operation_id)?;
             let mut items = items.iter().filter(|item| item.what == What::Record);
-            if items.any(|item| split_target(&item.target) == (kind.name, id)) {
+            if items.any(|item| {
+                let (name, id) = split_target(&item.target);
+                name == kind.name && ids.contains(id)
+            }) {
                 return Ok(true);
             }
         }
@@ -113,6 +119,8 @@ impl Operation<'_> {
         cancellation.checkpoint()?;
         let tx = self.connection.transaction().map_err(db_error)?;
         (slices.close)(&tx, &mut Touched::new(&self.site))?;
+        let order = &mut self.items[range.start];
+        records::disown_replaced(&self.site, &tx, order, Direction::Forward)?;
         save_states(&tx, &mut self.items[range.clone()], ItemState::Done)?;
         tx.commit().map_err(db_error)
     }
@@ -183,13 +191,24 @@ impl Runner<'_, '_> {
         self.mark(index, started, None)?;
         let id = split_target(&self.items[index].target).1.to_string();
         for step in &steps {
+            let newest = newest_sequence(self.connection)?;
             self.rest_if_due()?;
+            if direction == Direction::Forward && newest_sequence(self.connection)? > newest {
+                // 让的时候别人做了几件：重做完的算最近的，和头一次写时一样，Ctrl+Z 先撤它。
+                put_last(self.connection, &self.items[index].operation_id).map_err(db_error)?;
+            }
             let tx = self.connection.transaction().map_err(db_error)?;
             collections::write_order_step(self.site, &tx, &id, step)?;
             tx.commit().map_err(db_error)?;
             #[cfg(test)]
             test_support::operation_crash_point("stepped");
         }
+        records::disown_replaced(
+            self.site,
+            self.connection,
+            &mut self.items[index],
+            direction,
+        )?;
         self.mark(index, landed, None)?;
         Ok(true)
     }

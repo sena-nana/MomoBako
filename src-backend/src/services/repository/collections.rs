@@ -28,10 +28,12 @@ pub(super) use self::records::{
     Container, ContainerKind, COLLECTION, COLLECTION_MEMBERS, PLACEMENT, PLACEMENT_ORDER,
 };
 
-pub(super) use self::steps::{order_steps, rank_in_motion, write_order_step};
+pub(super) use self::steps::{
+    order_steps, rank_in_motion, take_back_ranks, write_order_step, Rerank,
+};
 
 use self::list::load_collections;
-use self::records::{exists, refuse_parent, set_rank};
+use self::records::{exists, refuse_parent, replace_rank, set_rank};
 use self::steps::last_rank;
 use super::operation::{Site, Touched};
 use super::whole_folder::DirectlyIn;

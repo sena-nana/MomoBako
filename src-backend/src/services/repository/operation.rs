@@ -98,8 +98,8 @@ pub(super) use self::run::Direction;
 use self::run::{note_added, Rests, Runner};
 use self::store::{
     assets_put_in_trash, delete_operation, insert_header, insert_item, keep_newest, load_header,
-    load_unsettled_items, newest_sequence, next_position, next_undone_sequence, prune, save_header,
-    save_item, visit_items,
+    load_unsettled_items, newest_sequence, next_position, next_undone_sequence, prune, put_last,
+    save_header, save_item, save_record, visit_items,
 };
 use self::turn::Lent;
 

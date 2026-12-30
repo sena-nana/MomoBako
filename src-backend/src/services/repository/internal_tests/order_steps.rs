@@ -258,8 +258,8 @@ fn undoing_an_order_lets_others_in() {
             }
         });
         go(&bench, action, &between);
-        // 两项之间各让一次，次序那一项里有两件，写每一件以前也让。
-        assert!(between.0.get() >= 4, "{action:?} 让过：{}", between.0.get());
+        // 次序里有两件，写每一件以前都让。
+        assert!(between.0.get() >= 2, "{action:?} 让过：{}", between.0.get());
         assert_eq!(*refused.borrow(), between.0.get(), "{action:?}");
     }
     assert_eq!(in_folder(&bench), dragged);
@@ -288,7 +288,8 @@ fn an_undo_cut_short_is_finished_in_turns() {
             assert!(cut.is_err(), "{case}");
             let turns = nobody();
             recover_operations(&bench.state, &bench.repo_id, &turns).expect("收拾");
-            assert!(turns.0.get() > 0, "{case}：收拾时也让");
+            // 只剩收尾时没有要让的。
+            assert!(turns.0.get() > 0 || left > 0, "{case}：收拾时也让");
             assert_eq!(in_folder(&bench), *expected, "{case}");
             let done = bench.list().len();
             assert_eq!(done, usize::from(action == OperationAction::Redo), "{case}");
@@ -325,4 +326,163 @@ fn an_order_on_view_is_undone_at_once() {
     assert_eq!(in_collection(&bench, &id), before);
     go(&bench, OperationAction::Redo, &watched);
     assert_eq!(in_collection(&bench, &id), after);
+}
+
+/// 直接问一次，做没做成都照样交回。
+fn asked(
+    bench: &Bench,
+    action: OperationAction,
+    turn: &dyn WriteHold,
+) -> Result<OperationOutcome, String> {
+    let request = OperationRequest {
+        repo_id: bench.repo_id.clone(),
+        action,
+        operation_id: None,
+    };
+    (bench.state).apply_operation(request, turn, &NeverCancelled, &mut |_| Ok(()))
+}
+
+/// 写、撤、重做的途中拿出来又放回去的那件在最后，别的照样；断在半路也一样。
+#[test]
+fn a_member_put_back_midway_stays_last() {
+    taken_out_midway(true);
+}
+
+/// 途中只拿出来的，撤销以后回到原来的地方，不是写到一半的次序。
+#[test]
+fn a_member_taken_out_midway_returns_to_its_place() {
+    taken_out_midway(false);
+}
+
+/// 写、撤、重做的途中拿出一件，`back` 是接着又放回去。以后一步步撤到底，再一步步重做回来，每一步都做成。
+fn taken_out_midway(back: bool) {
+    for way in [
+        None,
+        Some(OperationAction::Undo),
+        Some(OperationAction::Redo),
+    ] {
+        for cut in [false, true] {
+            at_every_rest(2, |at| {
+                let case = format!("{way:?} 第 {at} 次，断电 {cut}");
+                let bench = sliced("order-put-back");
+                let (id, place) = full(&bench);
+                let moved = ("图/a.png", "别处/d.png");
+                if way.is_some() {
+                    drag(&bench, &place, moved, &nobody()).expect("拖");
+                }
+                if way == Some(OperationAction::Redo) {
+                    go(&bench, OperationAction::Undo, &nobody());
+                }
+                let come = visitor(|visit| {
+                    if visit == at {
+                        members(&bench, &id, &[], &["图/b.png"]);
+                        if back {
+                            members(&bench, &id, &["图/b.png"], &[]);
+                        }
+                        if cut {
+                            let point = way.map_or("sliced", |_| "stepped");
+                            set_operation_crash(Some((point, 0)));
+                        }
+                    }
+                });
+                let done = catch_unwind(AssertUnwindSafe(|| match way {
+                    None => drag(&bench, &place, moved, &come).expect("拖"),
+                    Some(action) => drop(go(&bench, action, &come)),
+                }));
+                set_operation_crash(None);
+                if done.is_err() {
+                    recover_operations(&bench.state, &bench.repo_id, &nobody()).expect("收拾");
+                }
+                if come.0.get() <= at {
+                    // 前面都试过了，这一次没有人来。
+                    return at;
+                }
+                let inside = match way {
+                    Some(OperationAction::Undo) => INSIDE,
+                    _ => DRAGGED,
+                };
+                let mut expected = inside.to_vec();
+                expected.retain(|path| *path != "图/b.png");
+                if back {
+                    expected.push("图/b.png");
+                }
+                assert_eq!(in_collection(&bench, &id), expected, "{case}");
+                let mut undone = 0;
+                while asked(&bench, OperationAction::Undo, &nobody())
+                    .map(|outcome| {
+                        assert_eq!(outcome.failures, [], "{case}，撤第 {undone} 件");
+                        outcome.operation.is_some()
+                    })
+                    .expect("撤")
+                {
+                    undone += 1;
+                    // 撤掉排的次序和拿出来、放回去的，就是排以前的样子。
+                    let ours =
+                        1 + usize::from(back) + usize::from(way != Some(OperationAction::Undo));
+                    if undone == ours {
+                        assert_eq!(in_collection(&bench, &id), INSIDE, "{case}");
+                    }
+                }
+                for step in 0..undone {
+                    let outcome = asked(&bench, OperationAction::Redo, &nobody()).expect("重做");
+                    assert_eq!(outcome.failures, [], "{case}，重做第 {step} 件");
+                }
+                // 断了就数不到后面的，接着试下一次。
+                match done {
+                    Ok(()) => come.0.get(),
+                    Err(_) => at + 2,
+                }
+            });
+        }
+    }
+}
+
+/// 次序没记完的合集、里面有这种合集的都不能删，记完就能删；删了再撤销，次序是整套的。
+#[test]
+fn a_collection_is_not_deleted_while_it_is_ordered() {
+    for way in [
+        None,
+        Some(OperationAction::Undo),
+        Some(OperationAction::Redo),
+    ] {
+        let bench = sliced("order-delete");
+        let (id, place) = full(&bench);
+        let outer = save(&bench, "外面", None).collection_id;
+        let request = CollectionSaveRequest {
+            repo_id: bench.repo_id.clone(),
+            collection_id: Some(id.clone()),
+            parent_id: Some(outer.clone()),
+            ..CollectionSaveRequest::default()
+        };
+        bench.state.save_collection(request).expect("放进去");
+        let moved = ("图/a.png", "别处/d.png");
+        if way.is_some() {
+            drag(&bench, &place, moved, &nobody()).expect("拖");
+        }
+        if way == Some(OperationAction::Redo) {
+            go(&bench, OperationAction::Undo, &nobody());
+        }
+        let come = visitor(|visit| {
+            for asked in [&id, &outer] {
+                let refused = bench.state.delete_collection(&bench.repo_id, asked);
+                let error = refused.expect_err("还没记完");
+                assert!(error.contains("还没记完"), "{way:?} 第 {visit} 次：{error}");
+            }
+        });
+        match way {
+            None => drag(&bench, &place, moved, &come).expect("拖"),
+            Some(action) => drop(go(&bench, action, &come)),
+        }
+        assert!(come.0.get() > 0);
+        let order = in_collection(&bench, &id);
+        let expected = match way {
+            Some(OperationAction::Undo) => INSIDE,
+            _ => DRAGGED,
+        };
+        assert_eq!(order, expected, "{way:?}");
+        let deleted = bench.state.delete_collection(&bench.repo_id, &outer);
+        deleted.expect("记完能删");
+        go(&bench, OperationAction::Undo, &nobody());
+        assert_eq!(in_collection(&bench, &id), order, "{way:?}");
+    }
 }

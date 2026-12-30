@@ -336,15 +336,23 @@ pub(super) fn keep_newest(
     header: &Header,
 ) -> Result<(), rusqlite::Error> {
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let overtaken = tx.execute(
-        "UPDATE operations SET sequence = (SELECT MAX(sequence) + 1 FROM operations)
-         WHERE operation_id = ?1 AND sequence < (SELECT MAX(sequence) FROM operations)",
-        [&header.operation_id],
-    )?;
-    if overtaken > 0 {
+    if put_last(&tx, &header.operation_id)? {
         void_redo(&tx, header)?;
     }
     tx.commit()
+}
+
+/// 把一件事排到最近，本来就是最近的不动。交回动过没有。
+pub(super) fn put_last(
+    connection: &Connection,
+    operation_id: &str,
+) -> Result<bool, rusqlite::Error> {
+    let moved = connection.execute(
+        "UPDATE operations SET sequence = (SELECT MAX(sequence) + 1 FROM operations)
+         WHERE operation_id = ?1 AND sequence < (SELECT MAX(sequence) FROM operations)",
+        [operation_id],
+    )?;
+    Ok(moved > 0)
 }
 
 /// 现在最近的一件排在第几。
@@ -475,6 +483,22 @@ pub(super) fn save_item(connection: &Connection, item: &Item) -> Result<(), rusq
             place_text(&item.after)?,
             item.state.as_str(),
             item.error
+        ])
+        .map(|_| ())
+}
+
+/// 库里的一行改前、改后记的内容变了。平常不变，所以 [`save_item`] 不写它们：整批次序有好几兆。
+pub(super) fn save_record(connection: &Connection, item: &Item) -> Result<(), rusqlite::Error> {
+    connection
+        .prepare_cached(
+            "UPDATE operation_items SET before_json = ?3, after_json = ?4
+             WHERE operation_id = ?1 AND position = ?2",
+        )?
+        .execute(params![
+            item.operation_id,
+            item.position,
+            place_text(&item.before)?,
+            place_text(&item.after)?
         ])
         .map(|_| ())
 }

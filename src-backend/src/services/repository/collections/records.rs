@@ -559,3 +559,30 @@ pub(super) fn set_rank(
         .map(|_| ())
         .map_err(db_error)
 }
+
+/// 库里还是 `from` 时才换成 `to`，不是就不动：分批写的时候这一件可能被拿出去又放回来，已经有了新的次序。
+pub(super) fn replace_rank(
+    library: &LibraryKey,
+    tx: &Transaction<'_>,
+    container: &Container<'_>,
+    asset_id: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<(), String> {
+    let kind = container.kind.as_str();
+    let now = tx
+        .prepare_cached(
+            "SELECT rank FROM placements WHERE repo_id = ?1 AND container_kind = ?2
+               AND container_id = ?3 AND asset_id = ?4",
+        )
+        .and_then(|mut statement| {
+            let key = params![library, kind, container.id, asset_id];
+            let rank = statement.query_row(key, |row| row.get::<_, Option<String>>(0));
+            rank.optional()
+        })
+        .map_err(db_error)?;
+    if now.flatten().as_deref() != from {
+        return Ok(());
+    }
+    set_rank(library, tx, container, asset_id, to)
+}

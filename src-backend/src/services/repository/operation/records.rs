@@ -202,16 +202,75 @@ pub(super) fn order_steps(
         return Ok(None);
     }
     let current = (order.read)(site, connection, id)?;
-    // 后来又改过的照平常走，由它说没做成。
-    let Ok(Some(wanted)) = stepped(current.as_ref(), from, to, order.sparse) else {
+    let resumed = matches!(item.state, ItemState::Moving | ItemState::Undoing);
+    let wanted = match resumed {
+        true => rest_of(current.as_ref(), from, to),
+        // 后来又改过的照平常走，由它说没做成。
+        false => stepped(current.as_ref(), from, to, order.sparse).unwrap_or(None),
+    };
+    let Some(wanted) = wanted else {
         return Ok(None);
     };
     let current = current.unwrap_or_default();
-    collections::order_steps(site, connection, id, &current, &wanted)
+    collections::order_steps(site, connection, id, &current, &wanted, resumed)
 }
 
 /// 整批次序分成的几批，见 [`order_steps`]。
-pub(super) type OrderSteps = Vec<Vec<(String, Option<String>)>>;
+pub(super) type OrderSteps = Vec<Vec<collections::Rerank>>;
+
+/// 断在半路的整批次序写完以后的样子：还是 `from` 的改成 `to`，两头都不是的是途中有了新次序，留着。
+fn rest_of(current: Option<&Row>, from: &Option<Row>, to: &Option<Row>) -> Option<Row> {
+    let (from, to) = (from.as_ref()?, to.as_ref()?);
+    let mut row = current?.clone();
+    for key in from.keys().chain(to.keys()) {
+        if row.get(key) != from.get(key) {
+            continue;
+        }
+        match to.get(key).cloned() {
+            Some(value) => row.insert(key.clone(), value),
+            None => row.remove(key),
+        };
+    }
+    Some(row)
+}
+
+/// 整批次序刚照 `direction` 写完：途中被拿出去又放回来的有了新次序，从这一项里去掉，以后撤销、重做不碰它们，
+/// 也不会因为它们对不上而整批做不成。拿出去没放回来的留着。
+pub(super) fn disown_replaced(
+    site: &Site<'_>,
+    connection: &Connection,
+    item: &mut Item,
+    direction: Direction,
+) -> Result<(), String> {
+    let order = &collections::PLACEMENT_ORDER;
+    let current = (order.read)(site, connection, split_target(&item.target).1)?;
+    let (
+        Some(current),
+        Some(Place::Record {
+            value: Some(before),
+        }),
+        Some(Place::Record { value: Some(after) }),
+    ) = (current, &mut item.before, &mut item.after)
+    else {
+        return Ok(());
+    };
+    let reached = match direction {
+        Direction::Forward => &*after,
+        Direction::Back => &*before,
+    };
+    let ids = before.keys().chain(after.keys());
+    let replaced =
+        ids.filter(|id| current.contains_key(*id) && current.get(*id) != reached.get(*id));
+    let replaced = replaced.cloned().collect::<Vec<_>>();
+    if replaced.is_empty() {
+        return Ok(());
+    }
+    for id in &replaced {
+        before.remove(id);
+        after.remove(id);
+    }
+    save_record(connection, item).map_err(db_error)
+}
 
 /// 把一行恢复成做之前（退回）或做之后（重做）的样子，同一个事务里记下这一项的新状态。
 /// 返回归来源管的有没有动，动了要写回去。

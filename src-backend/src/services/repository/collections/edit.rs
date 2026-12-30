@@ -226,6 +226,13 @@ pub(in super::super) fn delete_collection(
     let origin = state.desktop_origin();
     let kind = OperationKind::Collection;
     let mut operation = Operation::begin(state, repo_id, origin, kind, move |_| sentence.clone())?;
+    // 次序写到一半时名单里是半套，记下来以后撤销也只能还原半套。
+    let orders = inside.iter().map(|id| Container::collection(id).path());
+    let orders = orders.collect::<Vec<_>>();
+    let orders = orders.iter().map(String::as_str).collect::<HashSet<_>>();
+    if operation.is_being_changed(&PLACEMENT_ORDER, &orders)? {
+        return Err("这里上一次排的次序还没记完，等一下再删".to_string());
+    }
     operation.change_records(|tx, touched| {
         let library = touched.site().library();
         // 先删最里面的：撤销倒着来，上级先回来。
@@ -309,6 +316,7 @@ fn remove_members(
     asset_ids: &[String],
 ) -> Result<usize, String> {
     let mut removed = 0;
+    take_back_ranks(library, tx, container, asset_ids)?;
     for asset_id in asset_ids {
         touched.touch(tx, &PLACEMENT, &container.placement(asset_id))?;
         removed += tx

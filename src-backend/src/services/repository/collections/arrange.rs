@@ -168,7 +168,8 @@ impl<'a> OrderTask<'a> {
         let (origin, kind) = (self.state.desktop_origin(), OperationKind::Arrange);
         let describe = move |_| sentence.clone();
         let operation = Operation::begin(self.state, &wanted.repo_id, origin, kind, describe)?;
-        if operation.is_being_changed(&PLACEMENT_ORDER, &place.container().path())? {
+        let path = place.container().path();
+        if operation.is_being_changed(&PLACEMENT_ORDER, &HashSet::from([path.as_str()]))? {
             return Err("这里上一次排的次序还没记完，等一下再排".to_string());
         }
         Ok((operation, place))
@@ -275,11 +276,11 @@ impl<'a> OrderTask<'a> {
                 let start = index * size;
                 let end = (start + size).min(rewrites.len());
                 for one in &rewrites[start..end] {
-                    let rank = match direction {
-                        Direction::Forward => one.new,
-                        Direction::Back => one.old,
+                    let (from, to) = match direction {
+                        Direction::Forward => (one.old, one.new),
+                        Direction::Back => (one.new, one.old),
                     };
-                    set_rank(site.library(), tx, &container, one.asset_id, rank)?;
+                    replace_rank(site.library(), tx, &container, one.asset_id, from, to)?;
                 }
                 Ok(())
             },
