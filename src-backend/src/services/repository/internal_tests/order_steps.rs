@@ -574,7 +574,7 @@ fn undoing_an_order_that_changed_since_is_refused_quickly() {
     // 搜索索引在后台收这几千件，会来抢写锁，量的不是它。
     let database = std::path::PathBuf::from(connection.path().expect("path"));
     let _still = background::pause(&database).expect("pause");
-    // 四千件在合集里，又往一件旧操作里塞两万项记录。
+    // 四千件在合集里，又往一件旧操作里塞两万项记录，还有别的一次排次序途中拿出去过它们的。
     connection
         .execute_batch(&format!(
             "WITH RECURSIVE number(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM number WHERE n < 4000)
@@ -589,7 +589,12 @@ fn undoing_an_order_that_changed_since_is_refused_quickly() {
              WITH RECURSIVE number(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM number WHERE n < 20000)
              INSERT INTO operation_items (operation_id, position, what, target, state)
              SELECT operation_id, 1000 + n, 'record', 'placement/collection/{id}/other-' || n, 'done'
-             FROM number, (SELECT operation_id FROM operations ORDER BY sequence LIMIT 1);"
+             FROM number, (SELECT operation_id FROM operations ORDER BY sequence LIMIT 1);
+             INSERT INTO operation_items (operation_id, position, what, target, before_json, state)
+             SELECT (SELECT operation_id FROM operations ORDER BY sequence LIMIT 1),
+               30000 + ROW_NUMBER() OVER (), 'record', 'placement/collection/{id}/' || asset_id,
+               '{{\"record\":{{\"value\":{{\"ordering\":[\"别的一次\",\"a\"]}}}}}}', 'done'
+             FROM placements WHERE container_id = '{id}';"
         ))
         .expect("四千件");
     drag(&bench, &place, ("图/a.png", "别处/d.png"), &nobody()).expect("头一次");
