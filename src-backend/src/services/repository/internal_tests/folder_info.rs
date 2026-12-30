@@ -213,7 +213,7 @@ fn notes_in_a_mounted_eagle_library_follow_a_rename_in_eagle() {
         &runtime_plugins_dir(&state.root).join("source-eagle-library.momoplug"),
         test_plugin_manifest_json(
             "momobako.source.eagle-library",
-            "Eagle Library Source",
+            "Eagle 资源库",
             serde_json::json!({
                 "kind": "eagle-library",
                 "category": "source",

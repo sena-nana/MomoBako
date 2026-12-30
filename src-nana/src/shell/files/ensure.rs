@@ -8,7 +8,7 @@
 //!   快照、换仓库）或者上一条的结果回来了，才重新挑下一条；在途的那条没回来时什么也不做。
 //! - 一次只有一条在途。后端在全局写锁里生成缩略图，几条并发也是排队执行，还会多占宿主的任务线程；
 //!   一条一条地排，别的写操作能插在两条之间。
-//! - 先排主选中的条目，再按智能文件夹的行、目录的行、分类视图的行的顺序（列表从上往下，先看到的先处理）。回收站的行不处理，别处要的照排。
+//! - 先排眼前这页点名要的（重复的、视频页的选集、旁边的文件），后来露出来的又在先前的前面；再排主选中的条目，再按智能文件夹的行、目录的行、分类视图的行的顺序（列表从上往下，先看到的先处理）。回收站的行不处理，别处要的照排。
 //!   本地文件走 `ensure`。虚拟条目和目录没有本地文件，后端生成不了：有封面地址才走 `save`，没有就跳过。
 //! - 本地 `ensure` 交回空、而这一行仍有封面地址时，紧接着排一次 `save`（生成不了才用封面）。`save` 再空或失败就停。
 //! - 同一个仓库、目录和回收站里排过的文件不再排：生成失败、或者类型本来就生成不了（PDF、文本……，后端交回空）
@@ -54,6 +54,8 @@ pub(in crate::shell::files) struct EnsureQueue {
     in_flight: Option<InFlight>,
     /// 列表换过或者结果回来了，要重新挑下一条。
     dirty: bool,
+    /// 眼前这页点名要的，最前面的最先排。
+    wanted_rows: Vec<FileRow>,
     /// 下一页预取读回来、还没画进列表的条目。当前列表排完才排它们。
     prefetch_rows: Vec<FileRow>,
     /// `prefetch_rows` 里有哪些（路径和种类），记过的不再记。
@@ -69,6 +71,17 @@ impl EnsureQueue {
     /// 这个文件的内容换了，可以再排一次。
     pub(super) fn forget(&mut self, path: &str) {
         self.seen.remove(path);
+    }
+
+    /// 眼前这页要的：排到最前面，自己的先后不变。先前要过的挪上来，不重复记。
+    fn want(&mut self, rows: Vec<FileRow>) {
+        if rows.is_empty() {
+            return;
+        }
+        let asked: HashSet<_> = rows.iter().map(|row| row.path.clone()).collect();
+        self.wanted_rows.retain(|row| !asked.contains(&row.path));
+        self.wanted_rows.splice(0..0, rows);
+        self.dirty = true;
     }
 
     /// 预取的下一页：记下来，下一次收尾再排。已经记过的路径不重复记。
@@ -87,9 +100,14 @@ impl EnsureQueue {
 }
 
 impl FilesState {
-    /// 不在列表里、但画在屏幕上的文件（视频页的选集）也排生成。
+    /// 离开了要它们的那一页，还没轮到的不排了。
+    pub(in crate::shell) fn forget_wanted_thumbnails(&mut self) {
+        self.ensure.wanted_rows.clear();
+    }
+
+    /// 不在列表里、但画在屏幕上的文件（重复的、视频页的选集）排在最前面生成。
     pub(in crate::shell) fn want_thumbnails(&mut self, rows: Vec<FileRow>) {
-        self.ensure.offer_unlisted(rows);
+        self.ensure.want(rows);
     }
 
     /// 归约收尾：没有在途的、列表换过或者上一条回来了，就挑下一条还没有缩略图的文件，排一个 `EnsureThumbnail`。
@@ -102,6 +120,7 @@ impl FilesState {
         if self.ensure.scope.as_ref() != Some(&scope) {
             self.ensure.scope = Some(scope);
             self.ensure.seen.clear();
+            self.ensure.wanted_rows.clear();
             self.ensure.prefetch_rows.clear();
             self.ensure.prefetched.clear();
             self.ensure.dirty = true;
@@ -195,7 +214,7 @@ impl FilesState {
         }
     }
 
-    /// 下一条：主选中的优先，再按智能文件夹的行、目录的行、分类视图的行从上往下。
+    /// 下一条：眼前这页点名要的优先，再是主选中的，再按智能文件夹的行、目录的行、分类视图的行从上往下。
     /// 未分类、未标签和最近使用画的是分类视图，只看目录行会漏掉不在当前目录里的文件。
     fn next_ensure_candidate(&self) -> Option<EnsureJob> {
         let wanted = |row: &FileRow| {
@@ -203,6 +222,10 @@ impl FilesState {
                 && !self.ensure.seen.contains(&row.path)
                 && ensure_job(row).is_some()
         };
+        let mut on_screen = self.ensure.wanted_rows.iter();
+        if let Some(job) = on_screen.find(|row| wanted(row)).and_then(ensure_job) {
+            return Some(job);
+        }
         let listed = || {
             self.virtual_rows
                 .iter()
@@ -240,6 +263,7 @@ impl FilesState {
             .iter()
             .chain(&self.virtual_rows)
             .chain(&self.category_rows)
+            .chain(&self.ensure.wanted_rows)
             .chain(&self.ensure.prefetch_rows)
             .find(|row| row.path == path)
             .and_then(cover_source_url)

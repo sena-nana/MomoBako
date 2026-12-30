@@ -2,20 +2,15 @@
 //! 同步完以后在一个后台任务里重读仓库摘要和目录树。结果作为 `ShellMessage::TreeSync`
 //! 回到 `update` 归约。服务没起来、任务排不进去或任务 panic 时按失败写回（`dispatch/task_guard.rs`），刷新不会停在进行中。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::RepositorySync;
 use crate::backend::services::repository::SyncRequest;
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::tree_sync::{TreeSyncEffect, TreeSyncMessage, TreeSyncRefresh};
 use crate::shell::{ShellMessage, SidebarTree};
 
 /// 执行刷新文件夹树归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.tree_sync.take_effects() {
         match effect {
             TreeSyncEffect::Sync { token, repo_id } => dispatch_sync(app, context, token, repo_id),
@@ -29,12 +24,7 @@ pub(crate) fn effects(
 }
 
 /// 同步仓库。成功时取出扫描的文件数（`SyncResult.scannedFiles`）。
-fn dispatch_sync(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    token: u64,
-    repo_id: String,
-) {
+fn dispatch_sync(app: &MomoBakoApplication, context: &impl TaskHost, token: u64, repo_id: String) {
     spawn_service(
         app.services.as_ref(),
         context,
@@ -56,7 +46,7 @@ fn dispatch_sync(
 /// 两份都按同一个原因失败。
 fn dispatch_refresh(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     token: u64,
     repo_id: String,
     tree: bool,

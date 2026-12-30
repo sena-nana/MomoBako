@@ -137,8 +137,9 @@ pub(super) fn groups(
     if let Some(mut known) = known.clone().filter(Grouped::is_recent) {
         let (pending, total) = analysis::count(connection, repo).map_err(db_error)?;
         if pending > 0 {
-            let still = |group: &&Members| !is_settled(group, &combined, &dismissed);
-            known.groups = Arc::new(known.groups.iter().filter(still).cloned().collect());
+            let still = known.groups.iter().cloned();
+            let still = still.filter_map(|group| to_ask(group, &combined, &dismissed));
+            known.groups = Arc::new(still.collect());
             (known.pending, known.total) = (pending, total);
             return Ok(known);
         }
@@ -243,25 +244,39 @@ fn group_up(
         .unzip();
     let members =
         |group: &[usize]| -> Members { group.iter().map(|at| names[*at].clone()).collect() };
-    let settled = |group: &[usize]| is_settled(&members(group), combined, dismissed);
+    let settled = |group: &[usize]| to_ask(members(group), combined, dismissed).is_none();
     let found = group_similar(&prints, closeness, settled, || false).unwrap_or_default();
-    found.iter().map(|group| members(group)).collect()
+    found
+        .iter()
+        .filter_map(|group| to_ask(members(group), combined, dismissed))
+        .collect()
 }
 
-/// 用户已经合成了一组，或者每一对都定过，不用再问。
-fn is_settled(
-    group: &[(String, String)],
+/// 还要问用户的一组：第一张，和跟它还没定过的。都合在一起、或者定过「不是一回事」了就没有。
+///
+/// 画出来的几张会一起处理，所以定过的不列：和第一张定过的不要，剩下的几张自己之间定过的也不同时列，
+/// 等先列的处理完再轮到。
+fn to_ask(
+    group: Members,
     combined: &BTreeMap<String, String>,
     dismissed: &Dismissed,
-) -> bool {
-    let together = combined.get(&group[0].0);
-    let together = together.filter(|id| {
-        let mut others = group.iter();
-        others.all(|(member, _)| combined.get(member) == Some(*id))
-    });
-    let named: Vec<_> = group
-        .iter()
-        .map(|(id, content)| (id.as_str(), content.as_str()))
-        .collect();
-    together.is_some() || dismissed.settles(&named)
+) -> Option<Members> {
+    let settled = |(one, one_content): &(String, String), (two, two_content): &(String, String)| {
+        let together = combined.get(one);
+        (together.is_some() && combined.get(two) == together)
+            || dismissed.settles_pair((one, one_content), (two, two_content))
+    };
+    // 十万张里定过的没几张，别的不用两两比。
+    let (mut asked, mut touched) = (Members::new(), Members::new());
+    for member in group {
+        let touchy = combined.contains_key(&member.0) || dismissed.touches(&member.0);
+        if touchy {
+            if touched.iter().any(|known| settled(known, &member)) {
+                continue;
+            }
+            touched.push(member.clone());
+        }
+        asked.push(member);
+    }
+    (asked.len() > 1).then_some(asked)
 }

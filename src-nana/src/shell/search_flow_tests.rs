@@ -49,6 +49,14 @@ impl TaskHost for WaitingHost {
     fn deliver(&self, message: ShellMessage) {
         self.messages.borrow_mut().push_back(message);
     }
+
+    fn from_threads(&self) -> Box<dyn Fn(ShellMessage) + Send + Sync> {
+        unreachable!("服务没起来时不会另开线程")
+    }
+
+    fn scale_factor(&self) -> f32 {
+        1.0
+    }
 }
 
 struct Flow {

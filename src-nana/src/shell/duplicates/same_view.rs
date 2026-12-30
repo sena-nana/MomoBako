@@ -18,8 +18,9 @@ use nana_ui_core::{PositionSpec, SpacingStep, TextWeight};
 use super::super::field_bind::StyleField;
 use super::super::files_view::style;
 use super::super::files_view::thumbnail_box;
+use super::drawn::SHOWN;
 use super::state::kept;
-use super::view::{DuplicateSignals, SHOWN};
+use super::view::DuplicateSignals;
 use super::words::{CopyWords, GroupWords, group_words};
 use super::{BarePicture, DuplicateMessage, duplicate_message};
 use crate::backend::services::repository::{DuplicatePicture, SameGroup};
@@ -61,8 +62,8 @@ struct Row {
 }
 
 impl Row {
-    fn project(group: &SameGroup, kept: &str, managed: bool, error: &str) -> Self {
-        let (words, copies) = group_words(group, kept, managed);
+    fn project(group: &SameGroup, kept: &str, managed: bool, reading: bool, error: &str) -> Self {
+        let (words, copies) = group_words(group, kept, managed, reading);
         let copies = group.copies.iter().zip(copies).take(SHOWN);
         let copies = copies.map(|(copy, words)| Copy {
             words,
@@ -88,10 +89,12 @@ fn row_of(signals: DuplicateSignals, key: &str) -> Option<Row> {
         let files = same.as_ref()?;
         let group = files.0.group(key)?;
         let managed = files.0.files.managed_by.is_some();
+        let reading = files.0.files.reading;
         signals.chosen.with(|chosen| {
             signals.failures.with(|failures| {
                 let error = failures.0.get(key).map_or("", String::as_str);
-                Some(Row::project(group, kept(&chosen.0, group), managed, error))
+                let kept = kept(&chosen.0, group);
+                Some(Row::project(group, kept, managed, reading, error))
             })
         })
     })

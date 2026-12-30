@@ -81,7 +81,7 @@ pub(super) fn name_from_url(url: &str) -> Option<String> {
 }
 
 /// 解开 `%E5` 这样的写法。按字节看，百分号后面跟着别的文字也不会从字的中间切开。
-fn percent_decode(value: &str) -> String {
+pub(in super::super) fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let digit = |at: usize| {
         let digit = char::from(*bytes.get(at)?).to_digit(16)?;

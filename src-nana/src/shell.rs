@@ -110,7 +110,7 @@ pub(crate) mod waveform;
 pub(crate) mod work_page;
 mod workspace;
 pub(crate) mod workspace_refresh;
-pub(crate) use commands::{Command, KeyCombo, global_keys_wanted, note_global_keys, run_command};
+pub(crate) use commands::{Command, KeyCombo, global_keys_wanted, note_global_keys};
 pub use conditions::editor::EditorMessage;
 pub(crate) use files::ProtocolFolderTree;
 pub(crate) use files::local_time::clock;
@@ -643,8 +643,12 @@ impl ShellViewModel {
         let startup_before = self.workspace.startup.status;
         let settings_before = self.workspace.startup.settings;
         let active_before = self.workspace.active_repo_id.clone();
+        let panel_before = self.workspace.panel;
         self.workspace.holding = workspace::replaced::holds(self);
         reduce::dispatch(self, message);
+        if panel_before == WorkspacePanel::Duplicates && self.workspace.panel != panel_before {
+            self.files.forget_wanted_thumbnails();
+        }
         workspace::replaced::settle(self);
         if settings_before != workspace::SettingsWait::Bundle
             && self.workspace.startup.settings == workspace::SettingsWait::Bundle

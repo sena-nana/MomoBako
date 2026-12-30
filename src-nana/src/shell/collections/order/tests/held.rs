@@ -4,8 +4,11 @@ use super::*;
 use crate::backend::services::repository::{
     Condition, FileBrowserEntry, FileBrowserSnapshot, RepositoryStructureCacheState,
 };
+use crate::dispatch::task_guard::tests::InlineHost;
 use crate::shell::conditions::fields::TEXT;
 use crate::shell::sidebar::{ShortcutId, SidebarMessage, reveal};
+use crate::shell::view_harness::ShellHarness;
+use crate::shell::workspace_switch_tests::{BETA, finish_switch};
 
 /// 一次改次序的几种结局。
 fn endings() -> [Result<(), String>; 3] {
@@ -297,4 +300,78 @@ fn another_place_does_not_let_go_of_the_first() {
             assert!(model.files.reload_silent(&ctx), "{how}：不再挡");
         }
     }
+}
+
+/// 从切换列表真的换库：「重复的」读着的上一个库停下来，同一步里新的库不被没记好的次序挡着；记好以后换回来，
+/// 读的还是记好的。
+#[test]
+fn switching_forgets_duplicates_and_holds_no_order() {
+    let switch = |model: &mut ShellViewModel, repo_id: &str| {
+        let select = SidebarMessage::SelectRepositoryFromSwitcher(repo_id.into());
+        model.reduce(ShellMessage::Sidebar(select));
+    };
+    for ending in endings() {
+        let (mut model, task_id) = dragged();
+        let home = model.workspace.active_repo_id.clone().expect("有资源库");
+        let mut other = model.workspace.active_repository().expect("有").clone();
+        other.repo_id = BETA.into();
+        model.workspace.repositories.push(other);
+        model.reduce(ShellMessage::SetWorkspacePanel(WorkspacePanel::Duplicates));
+        model.duplicates.take_effects();
+
+        switch(&mut model, BETA);
+        assert_eq!(model.workspace.active_repo_id.as_deref(), Some(BETA));
+        let effects = format!("{:?}", model.duplicates.take_effects());
+        let forgets = effects.contains("Forget") && effects.contains(&home);
+        assert!(forgets, "停下上一个库的：{effects}");
+        finish_switch(&mut model, BETA);
+        assert_eq!(seen(&model), ["cover.png"]);
+        let ctx = FileContext::from_model(&model);
+        assert!(model.files.reload_silent(&ctx), "新的库照常重读");
+        reads(&mut model, "", &["y", "x"], "新的库重读");
+
+        recorded(&mut model, task_id, ending);
+        assert_eq!(seen(&model), ["y", "x"], "不动现在这个库的");
+        switch(&mut model, &home);
+        finish_switch(&mut model, &home);
+        let ctx = FileContext::from_model(&model);
+        assert!(model.files.reload_silent(&ctx), "换回来照常重读");
+        reads(&mut model, "", &["c", "a", "b"], "换回来");
+    }
+}
+
+/// 次序没记好就关：画面上问一句，等着回答时那次次序照样在画下一帧时交出去；交完再关就不问了。
+#[test]
+fn an_order_is_handed_over_while_closing_asks() {
+    let mut model = folder();
+    drop_on(&mut model, "c", "a");
+    let mut app = crate::MomoBakoApplication {
+        shell: model,
+        ..Default::default()
+    };
+    assert!(!crate::window_host::may_quit(&mut app), "先问");
+    let harness = ShellHarness::mount_at(app.shell, 1440.0, 900.0);
+    let asking = harness.keyed("close-confirm-accept");
+    assert!(asking.is_some(), "问在画面上");
+
+    let host = InlineHost::new();
+    let mut after = ShellViewModel::default();
+    harness.prepare(|app| {
+        crate::dispatch::queued(app, &host);
+        after = std::mem::take(&mut app.shell);
+    });
+    let mut delivered = std::mem::take(&mut *host.threaded.lock().expect("没有毒"));
+    delivered.retain(|message| {
+        use ShellMessage::Collections;
+        matches!(message, Collections(CollectionMessage::Ordered { .. }))
+    });
+    assert_eq!(delivered.len(), 1, "交出去一次");
+    assert!(after.input.pending_close, "还问着");
+    after.reduce(delivered.remove(0));
+    after.input.answer_close(false);
+    let mut app = crate::MomoBakoApplication {
+        shell: after,
+        ..Default::default()
+    };
+    assert!(crate::window_host::may_quit(&mut app), "没有等着的了");
 }

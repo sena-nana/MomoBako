@@ -1,30 +1,30 @@
-//! 选了几项时的批量编辑：评分、标签片、像文字一样的「给 3 项加标签」，读取文件里的信息和结果说明。
+//! 选了几项时的批量编辑：评分、标签片和片尾的「加标签」，读取文件里的信息和结果说明。
 //!
 //! 标签片和合集片紧跟在「选了几项」下面（[`batch_words`]），评分和读取信息在动作后面（[`batch_panel`]）。
-//! 常驻，按字段绑定；标签片和候选是带键的 `each`。标签片写着有几个选中的文件带着它，点一下给其余的也加上，
-//! 片尾的关闭钮从全部选中的文件去掉。没有可编辑的文件时整块不占位。
+//! 常驻，按字段绑定；标签片和候选是带键的 `each`。标签片写着「平涂 2/3」，点一下给其余的也加上，关闭钮从全部
+//! 选中的文件去掉。没有可编辑的文件时整块不占位。
 
 use nana_ui::runtime::view::{
-    AnyView, IntoView, Signal, computed, css, each, fields, signal, widget,
+    AnyView, IntoView, Signal, computed, css, each, fields, signal, untrack, widget,
 };
 use nana_ui::runtime::{
-    Activate, AlignSpec, Chip, ChipDismissed, JustifySpec, LengthSpec, Popover, PopoverAlignment,
-    PopoverToggled, SemanticColorRole, Stack, TextChanged, TextInput, TextSubmitted,
+    Activate, AlignSpec, Chip, JustifySpec, LengthSpec, ListItem, NodeStyle, RadiusTier,
+    SemanticColorRole, Stack,
 };
-use nana_ui_core::{SpacingStep, TextWeight};
+use nana_ui_core::{ControlSize, SpacingStep, TextWeight};
 
 use super::super::files::batch::{common_rating, parser_reads, tag_counts};
 use super::super::files::{BatchChange, BatchMessage, FileContext, FilesMessage};
-use super::super::inspect_metadata_view::{StarLook, available_tags, stars};
-use super::super::sidebar_view::parts::PopoverOpen;
-use super::super::tags::old_name::{self, OldNameMessage, old_name_message};
+use super::super::focus_ring::ItemFocusRing;
+use super::super::inspect_metadata_view::{StarLook, TagEntry, available_tags, stars, tag_entry};
+use super::super::tags::old_name;
 use super::super::tags::old_name_view::{self, OldNameView};
 use super::super::{ShellMessage, ShellViewModel};
 use super::bind::DraftField;
 use super::file_message;
 use super::in_collections::{self, HeldSignals};
+use super::share_chip;
 use super::style::{self, ButtonLook};
-use super::words::spaced_trigger_style;
 use crate::theme_map::tiers;
 
 /// 最多列几个标签和候选。再多要靠输入框。
@@ -45,6 +45,11 @@ struct BatchView {
     tags: Vec<TagCount>,
     /// 标签是照其中几个数的：还没读到内容的不算。
     known: usize,
+    /// 「加标签」点开着。
+    typing: bool,
+    /// 浮层里加打的这个标签的按钮，和有没有打字。
+    add_label: String,
+    can_add: bool,
     options: Vec<String>,
     /// 打的是并过的旧名字，在问怎么办。
     old_name: Option<OldNameView>,
@@ -69,21 +74,22 @@ impl BatchView {
         // 全选几万件时只读了前几百件，标签照读到的数。
         let known = rows.iter().filter(|row| !row.blank()).count();
         let mut tags = tag_counts(&rows);
-        let keyword = old_name::selection_draft(model).trim().to_lowercase();
-        // 候选要扫整个资源库的标签，开始输入才算。
-        let options = if keyword.is_empty() {
-            Vec::new()
-        } else {
+        let typing = old_name::typing_for_selection(model);
+        let draft = old_name::selection_draft(model).trim().to_string();
+        let keyword = draft.to_lowercase();
+        // 候选要扫整个资源库的标签，点开了才算。全都带着的不用再加。
+        let options = if typing {
+            let whole = |tag: &String| {
+                let mut used = tags.iter();
+                used.any(|(used, count)| used == tag && *count == known)
+            };
             available_tags(model)
                 .into_iter()
-                .filter(|tag| {
-                    tag.to_lowercase().contains(&keyword)
-                        && !tags
-                            .iter()
-                            .any(|(used, count)| used == tag && *count == known)
-                })
+                .filter(|tag| tag.to_lowercase().contains(&keyword) && !whole(tag))
                 .take(MAX_OPTIONS)
                 .collect()
+        } else {
+            Vec::new()
         };
         tags.truncate(MAX_TAGS);
         let (note, can_undo) = files.batch_note();
@@ -93,6 +99,12 @@ impl BatchView {
             skipped: files.selected.len().saturating_sub(rows.len()),
             rating: common_rating(&rows),
             tags,
+            typing,
+            can_add: !draft.is_empty(),
+            add_label: match draft.is_empty() {
+                true => format!("给 {} 项加标签", rows.len()),
+                false => format!("给 {} 项加上“{draft}”", rows.len()),
+            },
             options,
             old_name: OldNameView::selection(model),
             busy: files.batch_busy(),
@@ -131,33 +143,6 @@ impl BatchSignals {
     }
 }
 
-/// 输入框和它下面的浮层：打的是并过的旧名字时才开，问怎么办。
-fn old_name_menu(view: Signal<BatchView>, input: AnyView) -> AnyView {
-    let mut look = spaced_trigger_style(&[]);
-    std::sync::Arc::make_mut(&mut look.layout).width = Some(LengthSpec::Fill);
-    let popover = Popover::new()
-        .trigger("加标签")
-        .bare_trigger(true)
-        .toggle_on_activate(false)
-        .alignment(PopoverAlignment::Start)
-        .padding(tiers::space_px(SpacingStep::Md))
-        .width(300.0)
-        .trigger_style(look);
-    widget(popover)
-        .prop::<bool, PopoverOpen>(move || view.with(|view| view.old_name.is_some()))
-        .trigger(input)
-        .children((old_name_view::options(move || {
-            view.with(|view| view.old_name.clone())
-        }),))
-        .key("file-batch-old-name")
-        .on_cx(|_, toggled: &PopoverToggled, cx| {
-            if !toggled.open {
-                cx.dispatch_program_all(old_name_message(OldNameMessage::Close));
-            }
-        })
-        .into_any()
-}
-
 fn batch(message: BatchMessage) -> ShellMessage {
     file_message(FilesMessage::Batch(message))
 }
@@ -188,52 +173,62 @@ fn block() -> Stack {
         .min_width(LengthSpec::Px(0.0))
 }
 
-/// 标签片、加标签的输入框和候选。
+/// 一排里的一片：标签，或者末尾的「加标签」。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum TagPart {
+    Tag(TagCount, usize),
+    Add,
+}
+
+/// 标签片一枚接一枚，片尾是「加标签」，点了就在原地打字。
 fn tag_row(signals: BatchSignals) -> AnyView {
+    let view = signals.view;
+    let parts = computed(move || {
+        view.with(|view| {
+            let tags = view.tags.iter().cloned();
+            let tags = tags.map(|tag| TagPart::Tag(tag, view.known));
+            tags.chain([TagPart::Add]).collect::<Vec<_>>()
+        })
+    });
+    each(parts, TagPart::clone, move |part| match part {
+        TagPart::Tag((tag, count), total) => tag_chip(tag, count, total, view),
+        TagPart::Add => add_tag(signals),
+    })
+    .horizontal(tiers::space_px(SpacingStep::Sm))
+    .css(css! { flex-wrap: wrap; align-items: center; gap: theme(space-sm); })
+    .key("file-batch-tags")
+    .into_any()
+}
+
+/// 片尾的「加标签」。浮层里是加打的这个、已有的标签；打的是并过的旧名字时只剩怎么办的两个选择。
+fn add_tag(signals: BatchSignals) -> AnyView {
     let BatchSignals { view, draft } = signals;
     let locked = move || view.with(|view| view.busy);
-    let input = {
-        let text = move || view.with(|view| format!("给 {} 项加标签", view.editable));
-        let mut input = TextInput::new(draft.current())
-            .placeholder(nana_ui::runtime::view::untrack(text))
-            .disabled(view.with_untracked(|view| view.busy));
-        style::bare_input(&mut input);
-        widget(input)
-            .model(draft.signal())
-            .prop::<bool, fields::text_input::disabled>(locked)
-            .prop::<std::sync::Arc<str>, fields::text_input::placeholder>(move || text().into())
-            .key("file-batch-tag-draft")
-            .on_cx(|_, event: &TextChanged, cx| {
-                cx.dispatch_program_all(batch(BatchMessage::SetTagDraft(event.value.to_string())))
-            })
-            .on_cx(|_, event: &TextSubmitted, cx| {
-                cx.dispatch_program_all(batch(BatchMessage::SubmitTagDraft(event.value.clone())))
-            })
-    };
-    let input = old_name_menu(view, input.into_any());
-    let wrap = || css! { flex-wrap: wrap; gap: theme(space-md); };
-    let tags = each(
-        computed(move || {
-            view.with(|view| {
-                view.tags
-                    .iter()
-                    .map(|tag| (tag.clone(), view.known))
-                    .collect::<Vec<_>>()
-            })
-        }),
-        |item: &(TagCount, usize)| item.clone(),
-        move |((tag, count), total)| tag_chip(tag, count, total, view),
-    )
-    .horizontal(tiers::space_px(SpacingStep::Md))
-    .css(wrap())
-    .visible(move || view.with(|view| !view.tags.is_empty()))
-    .key("file-batch-tags");
+    let asking = move || view.with(|view| view.old_name.is_some());
+    let label = move || view.with(|view| view.add_label.clone());
+    let create = widget(style::styled_button(
+        untrack(label),
+        None,
+        ButtonLook {
+            height: style::Height::Control(ControlSize::Medium),
+            ..ButtonLook::TOOLBAR
+        },
+    ))
+    .prop::<String, fields::button::label>(label)
+    .prop::<bool, fields::button::disabled>(move || view.with(|view| !view.can_add) || locked())
+    .visible(move || !asking())
+    .key("file-batch-add-create")
+    .on_cx(move |_, _: &Activate, cx| {
+        cx.dispatch_program_all(batch(BatchMessage::SubmitTagDraft(
+            draft.current().trim().to_string(),
+        )));
+    });
     let options = each(
         computed(move || view.with(|view| view.options.clone())),
         String::clone,
         move |tag| {
             let add = tag.clone();
-            widget(Chip::new(format!("+ {tag}")))
+            widget(Chip::new(tag.clone()))
                 .prop::<bool, fields::chip::disabled>(locked)
                 .key(format!("file-batch-option-{}", style::key_part(&tag)))
                 .on_cx(move |_, _: &Activate, cx| {
@@ -245,17 +240,28 @@ fn tag_row(signals: BatchSignals) -> AnyView {
         },
     )
     .horizontal(tiers::space_px(SpacingStep::Md))
-    .css(wrap())
-    .visible(move || view.with(|view| !view.options.is_empty()))
+    .css(css! { flex-wrap: wrap; gap: theme(space-md); })
+    .visible(move || !asking() && view.with(|view| !view.options.is_empty()))
     .key("file-batch-options");
-    widget(
-        style::column(SpacingStep::Sm)
-            .width(LengthSpec::Fill)
-            .min_width(LengthSpec::Px(0.0)),
+    let body = widget(style::column(SpacingStep::Lg).width(LengthSpec::Fill))
+        .children((
+            old_name_view::options(move || view.with(|view| view.old_name.clone())),
+            create,
+            options,
+        ))
+        .key("file-batch-add-panel");
+    tag_entry(
+        TagEntry {
+            prefix: "file-batch-add",
+            draft,
+            toggled: |open| batch(BatchMessage::TypeTag(open)),
+            typed: |text| batch(BatchMessage::SetTagDraft(text)),
+            submitted: |text| batch(BatchMessage::SubmitTagDraft(text)),
+        },
+        move || view.with(|view| view.typing),
+        locked,
+        body,
     )
-    .children((tags, input, options))
-    .key("file-batch-tags-row")
-    .into_any()
 }
 
 /// 刚改完什么，能撤的后面有撤销。
@@ -361,28 +367,46 @@ pub(super) fn batch_panel(signals: BatchSignals) -> AnyView {
     .into_any()
 }
 
-/// 一枚标签片。不是每个选中的文件都有时写出几分之几。
+/// 一枚标签片，后面写着选中的里几分之几带着它。点名字给其余的也加上，点叉从全部选中的去掉。
 fn tag_chip(tag: String, count: usize, total: usize, view: Signal<BatchView>) -> AnyView {
-    let text = if count == total {
-        tag.clone()
-    } else {
-        format!("{tag} {count}/{total}")
-    };
+    let locked = move || view.with(|view| view.busy);
+    let key = style::key_part(&tag);
+    let share = format!("{count}/{total}");
+    let mut bare = NodeStyle::default();
+    bare.layout = style::row(SpacingStep::Sm).node_style().layout;
+    bare.set_radius(Some(RadiusTier::Sm));
+    bare.painter = Some(
+        ItemFocusRing {
+            radius: RadiusTier::Sm,
+        }
+        .into(),
+    );
+    let name = widget(ListItem::new(format!("{tag} {share}")).style(bare))
+        .content(
+            widget(style::row(SpacingStep::Sm).align(AlignSpec::Center)).children((
+                widget(share_chip::words(tag.clone(), SemanticColorRole::Text)),
+                widget(share_chip::words(share, SemanticColorRole::Muted)),
+            )),
+        )
+        .prop::<bool, fields::list_item::disabled>(locked)
+        .key(format!("file-batch-tag-{key}"));
     let (add, remove) = (tag.clone(), tag.clone());
-    widget(
-        Chip::new(text)
-            .dismissible(true)
-            .close_label(format!("从全部选中的文件移除标签“{tag}”")),
-    )
-    .prop::<bool, fields::chip::disabled>(move || view.with(|view| view.busy))
-    .key(format!("file-batch-tag-{}", style::key_part(&tag)))
-    .on_cx(move |_, _: &Activate, cx| {
-        cx.dispatch_program_all(batch(BatchMessage::Apply(BatchChange::AddTag(add.clone()))))
-    })
-    .on_cx(move |_, _: &ChipDismissed, cx| {
-        cx.dispatch_program_all(batch(BatchMessage::Apply(BatchChange::RemoveTag(
-            remove.clone(),
-        ))))
-    })
-    .into_any()
+    let cross = share_chip::cross(format!("从全部选中的文件移除标签“{tag}”"));
+    widget(share_chip::frame(true))
+        .children((
+            name.on_cx(move |_, _: &Activate, cx| {
+                cx.dispatch_program_all(batch(BatchMessage::Apply(BatchChange::AddTag(
+                    add.clone(),
+                ))))
+            }),
+            widget(cross)
+                .prop::<bool, fields::icon_button::disabled>(locked)
+                .key(format!("file-batch-untag-{key}"))
+                .on_cx(move |_, _: &Activate, cx| {
+                    cx.dispatch_program_all(batch(BatchMessage::Apply(BatchChange::RemoveTag(
+                        remove.clone(),
+                    ))))
+                }),
+        ))
+        .into_any()
 }

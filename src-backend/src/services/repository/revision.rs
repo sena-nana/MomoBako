@@ -277,7 +277,10 @@ fn batch_sentence(
     if let Some(group) = &request.group {
         parts.push(match (&group.id, &group.title) {
             (None, Some(title)) => ("把", format!("合成一组「{title}」")),
-            (Some(_), Some(title)) => ("把", format!("所在的组改名叫「{title}」")),
+            (Some(_), Some(title)) if request.asset_ids.is_empty() => {
+                ("把", format!("所在的组改名叫「{title}」"))
+            }
+            (Some(_), Some(title)) => ("把", format!("并进「{title}」")),
             (Some(_), None) => ("把", "所在的组拆开了".to_string()),
             (None, None) => ("把", "拿出了组".to_string()),
         });

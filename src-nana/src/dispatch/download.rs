@@ -10,7 +10,6 @@ pub(crate) mod staging;
 
 use std::path::Path;
 
-use nana_ui::RuntimeProgramContext;
 use serde_json::{Value, json};
 
 use crate::MomoBakoApplication;
@@ -20,7 +19,7 @@ use crate::backend::services::repository::{
     DuplicateChoice, FileCreateRequest, GatherMethod, GatherRequest, GatherResponse,
     PluginCallRequest, SyncRequest, SystemLogLocationInput, SystemLogWriteRequest,
 };
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::ShellMessage;
 use crate::shell::admin::AdminMessage;
 use crate::shell::admin::source_download::{DownloadOutcome, DownloadRun};
@@ -51,7 +50,7 @@ pub(crate) trait DownloadServices {
 /// 资源库时当场按失败交回；服务没启动、任务排不进去或任务 panic 时也按失败交回（`dispatch/task_guard.rs`）。
 pub(crate) fn download_to_repository(
     app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     run: DownloadRun,
     payload: Value,
     parent_path: Option<String>,

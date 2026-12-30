@@ -62,6 +62,8 @@ pub(crate) struct OldNameState {
     asked: Option<Asked>,
     asks: u64,
     typed: BTreeMap<Place, String>,
+    /// 正在标签片后面给哪几项打标签名。换了选择就收起来，单件详情的在 `inspect/tags.rs`。
+    typing: Option<SelectionKey>,
 }
 
 impl OldNameState {
@@ -71,6 +73,7 @@ impl OldNameState {
             asked: None,
             asks: self.asks.wrapping_add(1),
             typed: self.typed,
+            typing: None,
         }
     }
 
@@ -114,6 +117,17 @@ pub(crate) fn selection_draft(model: &ShellViewModel) -> String {
     typed.map(|(_, text)| text.clone()).unwrap_or_default()
 }
 
+/// 多选时「加标签」是不是点开着。
+pub(crate) fn typing_for_selection(model: &ShellViewModel) -> bool {
+    let typing = model.tags.old_name.typing.as_ref();
+    typing.is_some_and(|selection| selection.is_current(model))
+}
+
+/// 点开或收起多选的「加标签」，打的字留着。
+pub(crate) fn type_for_selection(model: &mut ShellViewModel, open: bool) {
+    model.tags.old_name.typing = SelectionKey::current(model).filter(|_| open);
+}
+
 fn write(model: &mut ShellViewModel, place: Option<Place>, text: String) {
     let Some(place) = place else {
         eprintln!("Nana 没有在看的东西，不记打的标签名");
@@ -141,7 +155,11 @@ pub(crate) fn set_selection_draft(model: &mut ShellViewModel, text: String) {
 /// 给选中的几项打好了。
 pub(crate) fn ask_for_selection(model: &mut ShellViewModel, typed: String) {
     match SelectionKey::current(model) {
-        Some(selection) => ask(model, Place::Selection(selection), typed),
+        Some(selection) => {
+            // 答复画在输入框的浮层里，问的时候它得开着。
+            type_for_selection(model, true);
+            ask(model, Place::Selection(selection), typed);
+        }
         None => eprintln!("Nana 没有选中的，不加标签：{typed}"),
     }
 }
@@ -317,7 +335,7 @@ pub(super) fn settle(model: &mut ShellViewModel) {
         Place::Asset(asset) => {
             model.inspect.current_asset().as_ref() == Some(asset) && model.inspect.tag_menu_open()
         }
-        Place::Selection(selection) => selection.is_current(model),
+        Place::Selection(selection) => selection.is_current(model) && typing_for_selection(model),
         Place::Rename(tag) => {
             let editing = TagEditing {
                 field: TagField::Name,

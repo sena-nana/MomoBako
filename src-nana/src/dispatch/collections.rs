@@ -2,24 +2,18 @@
 
 use std::time::{Duration, Instant};
 
-use nana_ui::RuntimeProgramContext;
-
-use super::task_guard::{NO_SERVICES, spawn_service};
+use super::task_guard::{NO_SERVICES, TaskHost, spawn_service};
 use crate::MomoBakoApplication;
 use crate::backend::app::RepositoryCollections;
 use crate::backend::services::mutsuki_runner::OrderChanged;
 use crate::backend::services::repository::OrderChange;
-use crate::shell::ShellMessage;
 use crate::shell::collections::members::MembersMessage;
 use crate::shell::collections::{
     CollectionEffect, CollectionMessage, Done, Shelf, collection_message,
 };
 
 /// 取走排下的读写，逐个派发。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.collections.take_effects() {
         match effect {
             CollectionEffect::Order { task_id, change } => order(app, context, task_id, change),
@@ -29,17 +23,12 @@ pub(crate) fn effects(
 }
 
 /// 次序由后台任务记，在任务弹层里能取消；提交了就走，不占着界面线程等。
-fn order(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    task_id: String,
-    change: OrderChange,
-) {
-    let host = context.clone();
+fn order(app: &MomoBakoApplication, context: &impl TaskHost, task_id: String, change: OrderChange) {
+    let send_back = context.from_threads();
     let id = task_id.clone();
     let done = move |result| {
         let task_id = id.clone();
-        host.dispatch(collection_message(CollectionMessage::Ordered {
+        send_back(collection_message(CollectionMessage::Ordered {
             task_id,
             result,
         }));
@@ -74,11 +63,7 @@ pub(crate) fn save_words(app: &mut MomoBakoApplication) -> bool {
     saved
 }
 
-fn dispatch(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    effect: CollectionEffect,
-) {
+fn dispatch(app: &MomoBakoApplication, context: &impl TaskHost, effect: CollectionEffect) {
     let asked = effect.clone();
     let failed = move |error| collection_message(answer(asked.clone(), Err(error)));
     spawn_service(

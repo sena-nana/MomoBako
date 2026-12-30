@@ -121,6 +121,13 @@ impl<'t> Touched<'t> {
         Ok(())
     }
 
+    /// 和 [`Self::touch`] 一样，改以前的样子由调用方说：现在库里的是别的事写到一半的。
+    pub(in super::super) fn touch_as(&mut self, kind: &'static RecordKind, id: &str, before: Row) {
+        if self.known.insert((kind.name, id.to_string())) {
+            self.rows.push((kind, id.to_string(), Some(before)));
+        }
+    }
+
     /// 在哪个资源库里。
     pub(in super::super) fn site(&self) -> &'t Site<'t> {
         self.site
@@ -206,7 +213,11 @@ pub(super) fn order_steps(
     let wanted = match resumed {
         true => rest_of(current.as_ref(), from, to),
         // 后来又改过的照平常走，由它说没做成。
-        false => stepped(current.as_ref(), from, to, order.sparse).unwrap_or(None),
+        false => {
+            let ends = without_replaced(connection, item, current.as_ref(), from, to)?;
+            let (from, to) = ends.as_ref().map_or((from, to), |(from, to)| (from, to));
+            stepped(current.as_ref(), from, to, order.sparse).unwrap_or(None)
+        }
     };
     let Some(wanted) = wanted else {
         return Ok(None);
@@ -234,42 +245,44 @@ fn rest_of(current: Option<&Row>, from: &Option<Row>, to: &Option<Row>) -> Optio
     Some(row)
 }
 
-/// 整批次序刚照 `direction` 写完：途中被拿出去又放回来的有了新次序，从这一项里去掉，以后撤销、重做不碰它们，
-/// 也不会因为它们对不上而整批做不成。拿出去没放回来的留着。
-pub(super) fn disown_replaced(
-    site: &Site<'_>,
+/// 这次排次序的途中拿出去、又放回来的几件有自己的次序，从两头里去掉，别的才照样走；没有的交回空的。
+/// 别的对不上的留着，还是后来有人改过。
+fn without_replaced(
     connection: &Connection,
-    item: &mut Item,
-    direction: Direction,
-) -> Result<(), String> {
-    let order = &collections::PLACEMENT_ORDER;
-    let current = (order.read)(site, connection, split_target(&item.target).1)?;
-    let (
-        Some(current),
-        Some(Place::Record {
-            value: Some(before),
-        }),
-        Some(Place::Record { value: Some(after) }),
-    ) = (current, &mut item.before, &mut item.after)
-    else {
-        return Ok(());
+    item: &Item,
+    current: Option<&Row>,
+    from: &Option<Row>,
+    to: &Option<Row>,
+) -> Result<Option<(Option<Row>, Option<Row>)>, String> {
+    let (true, Some(current), Some(from), Some(to)) = (
+        is_placement_order(item),
+        current,
+        from.as_ref(),
+        to.as_ref(),
+    ) else {
+        return Ok(None);
     };
-    let reached = match direction {
-        Direction::Forward => &*after,
-        Direction::Back => &*before,
-    };
-    let ids = before.keys().chain(after.keys());
-    let replaced =
-        ids.filter(|id| current.contains_key(*id) && current.get(*id) != reached.get(*id));
-    let replaced = replaced.cloned().collect::<Vec<_>>();
+    let container = split_target(&item.target).1;
+    let mut replaced = HashSet::new();
+    for id in from.keys().chain(to.keys()) {
+        let now = current.get(id);
+        if now.is_some()
+            && now != from.get(id)
+            && now != to.get(id)
+            && collections::taken_out_during(connection, &item.operation_id, container, id)?
+        {
+            replaced.insert(id.clone());
+        }
+    }
     if replaced.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    for id in &replaced {
-        before.remove(id);
-        after.remove(id);
-    }
-    save_record(connection, item).map_err(db_error)
+    let kept = |row: &Row| {
+        let mut row = row.clone();
+        row.retain(|id, _| !replaced.contains(id));
+        Some(row)
+    };
+    Ok(Some((kept(from), kept(to))))
 }
 
 /// 把一行恢复成做之前（退回）或做之后（重做）的样子，同一个事务里记下这一项的新状态。
@@ -291,7 +304,17 @@ fn restore_in(
     };
     let (kind, id) = split_target(&item.target);
     let kind = kind_named(kind)?;
+    let ends = match is_placement(item) {
+        true => {
+            let settled = |row| collections::settled_placement(tx, row);
+            Some((settled(from)?, settled(to)?))
+        }
+        false => None,
+    };
+    let (from, to) = ends.as_ref().map_or((from, to), |(from, to)| (from, to));
     let current = (kind.read)(site, tx, id)?;
+    let ends = without_replaced(tx, item, current.as_ref(), from, to)?;
+    let (from, to) = ends.as_ref().map_or((from, to), |(from, to)| (from, to));
     let what = (item.operation_id.as_str(), kind.name, id);
     let stepped_tag = tags::step_record(site, tx, what, current.as_ref(), (from, to))?;
     let wanted = match stepped_tag.row {

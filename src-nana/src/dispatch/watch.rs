@@ -1,27 +1,17 @@
 //! 读写「盯着库外的文件夹」和「收进来就加标签」的规则。
 
-use nana_ui::RuntimeProgramContext;
-
-use super::task_guard::spawn_service;
+use super::task_guard::{TaskHost, spawn_service};
 use crate::MomoBakoApplication;
-use crate::shell::ShellMessage;
 use crate::shell::watch::{WatchEffect, WatchMessage, watch_message};
 
 /// 取走排下的读写，逐个派发。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.watch.take_effects() {
         dispatch(app, context, effect);
     }
 }
 
-fn dispatch(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    effect: WatchEffect,
-) {
+fn dispatch(app: &MomoBakoApplication, context: &impl TaskHost, effect: WatchEffect) {
     let asked = effect.clone();
     let failed = move |error| {
         watch_message(match &asked {

@@ -38,7 +38,7 @@ fn listed(shelf: &Shelf) -> (Vec<Vec<(String, Option<String>)>>, i64) {
             .copies
             .iter()
             .map(|copy| {
-                let set = copy.part_of.as_ref().map(|set| set.name.clone());
+                let set = copy.picture.part_of.as_ref().map(|set| set.name.clone());
                 (copy.picture.path.clone(), set)
             })
             .collect();

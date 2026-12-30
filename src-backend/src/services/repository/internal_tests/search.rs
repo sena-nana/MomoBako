@@ -444,6 +444,43 @@ fn search_and_smart_folders_apply_exclude_filters_after_include_filters() {
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 
+/// `nearbyFiles` 写错的整份清单不收，说得出错在哪；不写、写对的照收，不认得的字段也照收。
+#[test]
+fn nearby_files_must_be_declared_right() {
+    use serde_json::json;
+    let parse = |nearby: serde_json::Value| {
+        let extra = json!({ "contributes": { "nearbyFiles": nearby } });
+        let manifest = test_plugin_manifest_json("user.model", "Model", extra);
+        parse_plugin_manifest(&manifest.to_string()).map(|_| ())
+    };
+    let read = |rule: serde_json::Value| json!({ "references": [rule] });
+    for right in [
+        json!({ "extensions": ["fbx"], "later": 1 }),
+        read(json!({ "extensions": ["gltf"], "jsonPointers": ["/images/*/uri"] })),
+        read(json!({ "extensions": [".OBJ"], "lineWords": ["mtllib"] })),
+    ] {
+        assert_eq!(parse(right), Ok(()));
+    }
+    for (wrong, reason) in [
+        (json!(["fbx"]), "nearbyFiles"),
+        (json!({ "extension": ["fbx"] }), "nearbyFiles"),
+        (json!({ "extensions": "fbx" }), "nearbyFiles"),
+        (json!({ "extensions": ["fbx", 3] }), "nearbyFiles"),
+        (json!({ "extensions": ["fbx", " . "] }), "nearbyFiles"),
+        (json!({ "references": {} }), "nearbyFiles"),
+        (read(json!({ "extensions": ["gltf"] })), "jsonPointers"),
+        (read(json!({ "lineWords": ["mtllib"] })), "nearbyFiles"),
+        (
+            read(json!({ "extensions": ["gltf"], "jsonPointers": ["images"] })),
+            "jsonPointers",
+        ),
+    ] {
+        let error = parse(wrong.clone()).expect_err("写错");
+        assert!(error.contains("nearbyFiles"), "{error}");
+        assert!(error.contains(reason), "{wrong}：{error}");
+    }
+}
+
 /// 写错类型的整份清单不收；不写就是只看自己。里面不认得的字段照样收，以后加新的旧宿主也读得进来。
 #[test]
 fn same_folder_must_be_a_boolean() {

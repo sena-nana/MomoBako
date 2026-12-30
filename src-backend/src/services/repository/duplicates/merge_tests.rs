@@ -8,6 +8,7 @@ use super::super::test_support::*;
 use super::handover::merged_metadata;
 use super::library_tests::Shelf;
 use super::*;
+use crate::services::repository::background;
 use serde_json::{json, Value};
 
 pub(super) fn undo(shelf: &Shelf, action: OperationAction) -> OperationOutcome {
@@ -34,6 +35,7 @@ pub(super) fn merge(shelf: &Shelf, groups: Vec<DuplicateMergeGroup>) -> Duplicat
     let request = DuplicateMergeRequest {
         repo_id: shelf.repo_id.clone(),
         groups,
+        even_if_needed: false,
     };
     shelf
         .state
@@ -424,6 +426,7 @@ fn a_file_changed_after_the_check_is_left_alone() {
         let request = DuplicateMergeRequest {
             repo_id: shelf.repo_id.clone(),
             groups: vec![group(&shelf, "一/a.txt", &["二/a.txt"])],
+            even_if_needed: false,
         };
         let late = Before(&|| {
             let path = shelf.repo_root.join("二/a.txt");
@@ -482,6 +485,99 @@ fn a_group_that_cannot_be_trashed_is_put_back() {
     assert_eq!(redone.failures, []);
     assert!(shelf.repo_root.join("二/a.txt").exists());
     assert!(!shelf.repo_root.join("二/b.txt").exists());
+}
+
+/// 接封面时先复制了一张，这一组后来没并成，那一张不留在缓存里。
+#[test]
+fn a_group_put_back_leaves_no_cover_behind() {
+    let shelf = furnished("merge-cover-left");
+    fs::write(shelf.repo_root.join("丁.txt"), "一样").expect("写文件");
+    shelf.sync();
+    let kept_covers = || {
+        let repo = shelf.state.load_repository_record(&shelf.repo_id);
+        let root = shelf
+            .state
+            .repository_thumbnail_root(&repo.expect("资源库"));
+        let mut found = Vec::new();
+        let mut folders = vec![root.expect("缩略图目录")];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                match entry.path().is_dir() {
+                    true => folders.push(entry.path()),
+                    false => found.push(entry.path()),
+                }
+            }
+        }
+        found.sort();
+        found
+    };
+    let before = kept_covers();
+    let taken = shelf.repo_root.join("丁.txt");
+    interrupt_operation(move || fs::remove_file(taken).expect("拿走"));
+    let response = merge(&shelf, vec![group(&shelf, KEEP, &[DROP, "丁.txt"])]);
+    assert_eq!((response.merged, response.failures.len()), (0, 1));
+    assert_eq!(kept_covers(), before);
+}
+
+/// 数着拿了几次写锁。
+#[derive(Default)]
+struct Counted(Cell<usize>);
+
+impl WriteHold for Counted {
+    fn hold(&self, work: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+        self.0.set(self.0.get() + 1);
+        Alone.hold(work)
+    }
+
+    fn outside(&self, work: &mut dyn FnMut()) -> Result<(), String> {
+        Alone.outside(work)
+    }
+}
+
+/// 一批里几组都退了回来，也只在最后重扫一次，不是每组一次。
+#[test]
+fn several_groups_put_back_are_scanned_once() {
+    /// 每组移走第一个以后，把第二个拿走。
+    fn take_next(mut left: Vec<PathBuf>) {
+        let Some(next) = left.pop() else { return };
+        interrupt_operation(move || {
+            fs::remove_file(next).expect("拿走");
+            take_next(left);
+        });
+    }
+    let holds = |count: usize| {
+        let shelf = Shelf::new("merge-one-scan", &[]);
+        let path = |at: usize, folder: &str| format!("{folder}/{at}.txt");
+        for at in 0..3 {
+            for folder in ["一", "二", "三"] {
+                let file = shelf.repo_root.join(path(at, folder));
+                fs::create_dir_all(file.parent().expect("上一层")).expect("建文件夹");
+                fs::write(file, format!("第 {at} 组")).expect("写文件");
+            }
+        }
+        shelf.sync();
+        let groups = (0..count)
+            .map(|at| group(&shelf, &path(at, "一"), &[&path(at, "二"), &path(at, "三")]))
+            .collect();
+        let gone = (0..count).rev();
+        take_next(
+            gone.map(|at| shelf.repo_root.join(path(at, "三")))
+                .collect(),
+        );
+        let request = DuplicateMergeRequest {
+            repo_id: shelf.repo_id.clone(),
+            groups,
+            even_if_needed: false,
+        };
+        let turn = Counted::default();
+        let merged = shelf
+            .state
+            .merge_duplicates(request, &turn, &NeverCancelled, &|_| {});
+        assert_eq!(merged.expect("合并").failures.len(), count);
+        turn.0.get()
+    };
+    // 剩下没动的组多，扫一次要写的步数会多一点。
+    assert!(holds(3) <= holds(1));
 }
 
 /// 并完以后用户又改过的，撤的时候留着并说明。
@@ -564,6 +660,7 @@ fn a_merge_can_be_stopped_between_groups() {
             group(&shelf, "一/a", &["二/a"]),
             group(&shelf, "一/b", &["二/b"]),
         ],
+        even_if_needed: false,
     };
     let stop = Stop(AtomicBool::new(false));
     let seen = Cell::new(0);
@@ -598,6 +695,7 @@ fn a_request_that_makes_no_sense_is_refused() {
         let request = DuplicateMergeRequest {
             repo_id: shelf.repo_id.clone(),
             groups,
+            even_if_needed: false,
         };
         let refused = shelf
             .state
@@ -614,6 +712,7 @@ fn a_library_owned_by_its_source_is_not_merged() {
     let request = DuplicateMergeRequest {
         repo_id: shelf.repo_id.clone(),
         groups: vec![group(&shelf, "一/a", &["二/a"])],
+        even_if_needed: false,
     };
     let listed = shelf.state.list_same(&shelf.repo_id).expect("一样的");
     assert_eq!(listed.groups.len(), 1);
@@ -730,4 +829,63 @@ fn whatever_the_user_filled_in_is_carried_over() {
     }
     assert_eq!(undo(&shelf, OperationAction::Undo).failures, []);
     assert_same(&shelf, &before);
+}
+
+/// 几组一起并时，会让别的东西缺文件的、引用还没读完的整批不做；明说知道的、只并一组的照做。
+#[test]
+fn a_batch_does_not_break_what_uses_the_copies() {
+    let shelf = Shelf::new(
+        "duplicate-batch-used",
+        &[
+            (
+                "甲/index.html",
+                "<img src='img/a.png'><img src='img/c.png'><img src='img/d.png'>",
+            ),
+            ("甲/img/a.png", "一"),
+            ("乙/a.png", "一"),
+            ("甲/别的.png", "二"),
+            ("乙/别的.png", "二"),
+            ("甲/img/c.png", "三"),
+            ("丙/c.png", "三"),
+            ("甲/img/d.png", "四"),
+            ("丙/d.png", "四"),
+            ("丙/e.png", "五"),
+            ("丁/e.png", "五"),
+        ],
+    );
+    let groups = |keep: &str, drop: &str| {
+        vec![
+            group(&shelf, keep, &[drop]),
+            group(&shelf, "甲/别的.png", &["乙/别的.png"]),
+        ]
+    };
+    let ask = |groups, even_if_needed| {
+        let request = DuplicateMergeRequest {
+            repo_id: shelf.repo_id.clone(),
+            groups,
+            even_if_needed,
+        };
+        let merging = shelf
+            .state
+            .merge_duplicates(request, &Alone, &NeverCancelled, &|_| {});
+        merging.map(|response| response.merged)
+    };
+    let before = everything(&shelf);
+    let torn = ask(groups("乙/a.png", "甲/img/a.png"), false).expect_err("会缺图");
+    assert!(torn.contains("index.html"), "{torn}");
+    let paused = background::pause(&shelf.repo_root).expect("独占");
+    references::forget(&shelf.repo_id);
+    let unread = ask(groups("甲/img/a.png", "乙/a.png"), false).expect_err("还没读完");
+    assert!(unread.contains("还没看完"), "{unread}");
+    assert_eq!(everything(&shelf), before, "一组都没动");
+    drop(paused);
+    assert_eq!(ask(groups("甲/img/a.png", "乙/a.png"), false), Ok(2));
+    // 明说知道的照做，只并一组的也照做。
+    let one = vec![group(&shelf, "丙/c.png", &["甲/img/c.png"])];
+    assert_eq!(ask(one, false), Ok(1));
+    let known = vec![
+        group(&shelf, "丙/d.png", &["甲/img/d.png"]),
+        group(&shelf, "丙/e.png", &["丁/e.png"]),
+    ];
+    assert_eq!(ask(known, true), Ok(2));
 }

@@ -63,6 +63,7 @@ fn three_thousand_groups_let_others_in() {
     let request = DuplicateMergeRequest {
         repo_id: shelf.repo_id.clone(),
         groups: groups.collect(),
+        even_if_needed: false,
     };
     let watch = Watch::default();
     let began = Instant::now();
@@ -103,6 +104,7 @@ fn three_thousand_groups_let_others_in() {
 #[ignore = "量速度用，造十万件素材"]
 fn listing_does_not_wait_for_the_similar_ones() {
     const COUNT: usize = 100_000;
+    const PAGES: usize = 10_000;
     let shelf = Shelf::new("duplicate-list-scale", &[]);
     let mut connection = shelf.open();
     let repo = shelf.state.load_repository_record(&shelf.repo_id);
@@ -134,6 +136,40 @@ fn listing_does_not_wait_for_the_similar_ones() {
         let content: String = tx.query_row(&sql, [&id], |row| row.get(0)).expect("内容");
         store(&tx, &repo, (&id, &content), &hex::encode(print.to_bytes())).expect("看过");
     }
+    // 一万个网页和笔记，每个写着五张图，散在各个文件夹里。
+    for at in 0..PAGES {
+        let (id, folder) = (format!("page-{at:06}"), at % 200);
+        let path = format!(
+            "图{folder}/页{at}.{}",
+            if at % 2 == 0 { "html" } else { "md" }
+        );
+        let links = (0..5).map(|link| {
+            let picture = folder * 500 + (at * 7 + link) % 500;
+            format!("<img src=\"{picture}.png\" class=\"wide\">\n[远](../图9/{link}.png)\n")
+        });
+        let file = shelf.repo_root.join(&path);
+        fs::create_dir_all(file.parent().expect("上一层")).expect("建文件夹");
+        fs::write(&file, links.collect::<String>()).expect("写网页");
+        let hash = format!("sha256:page{at:060x}");
+        let row = AssetRow {
+            asset_id: &id,
+            repo_id: &repo.library,
+            path: &path,
+            filename: path.rsplit('/').next().unwrap_or(&path),
+            extension: path.rsplit('.').next().unwrap_or(&path),
+            size_bytes: 1_000,
+            modified_at: "2026-12-01T00:00:00Z",
+            hash: Some(&hash),
+            status: "synced",
+            thumbnail_path: None,
+            is_virtual: false,
+            provider_id: None,
+            provider_item_id: None,
+            source_payload: None,
+            local_absolute_path: None,
+        };
+        asset_store::insert_asset(&tx, &row, "2026-12-01T00:00:00Z").expect("素材");
+    }
     tx.commit().expect("提交");
     loop {
         let began = Instant::now();
@@ -149,7 +185,33 @@ fn listing_does_not_wait_for_the_similar_ones() {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    let began = Instant::now();
-    shelf.state.list_same(&shelf.repo_id).expect("一样的");
-    println!("再列一次 {:?}", began.elapsed());
+    for turn in ["再列一次", "又列一次"] {
+        let began = Instant::now();
+        let same = shelf.state.list_same(&shelf.repo_id).expect("一样的");
+        println!("{turn} {:?}，还在读引用：{}", began.elapsed(), same.reading);
+    }
+    println!(
+        "记着的引用占 {} 字节",
+        references::kept_bytes(&shelf.repo_id)
+    );
+    for turn in 0..4 {
+        let began = Instant::now();
+        let request = SimilarRequest {
+            repo_id: shelf.repo_id.clone(),
+            closeness: Closeness::Very,
+        };
+        let near = shelf.state.list_similar(request).expect("看着像的");
+        println!(
+            "看着像的第 {turn} 次 {:?}，{} 组，还在读引用：{}",
+            began.elapsed(),
+            near.groups.len(),
+            near.reading
+        );
+        let pictures = near.groups.iter().flat_map(|group| &group.members);
+        let paths: Vec<_> = pictures.map(|picture| picture.path.as_str()).collect();
+        let kinds = AssetKinds::load(&shelf.state);
+        let began = Instant::now();
+        part_of::Sets::load(&shelf.state, &repo, &connection, &kinds, &paths).expect("在哪一套里");
+        println!("其中看在哪一套里、被谁用着 {:?}", began.elapsed());
+    }
 }

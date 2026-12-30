@@ -10,9 +10,10 @@ use crate::services::repository::test_support::set_operation_crash;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 每次让出写锁时来一次，告诉它是第几次。
-struct Visitor<'a>(Cell<usize>, Box<dyn Fn(usize) + 'a>);
+pub(super) struct Visitor<'a>(pub(super) Cell<usize>, Box<dyn Fn(usize) + 'a>);
 
 impl WriteHold for Visitor<'_> {
     fn hold(&self, work: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
@@ -27,16 +28,16 @@ impl WriteHold for Visitor<'_> {
     }
 }
 
-fn visitor<'a>(visit: impl Fn(usize) + 'a) -> Visitor<'a> {
+pub(super) fn visitor<'a>(visit: impl Fn(usize) + 'a) -> Visitor<'a> {
     Visitor(Cell::new(0), Box::new(visit))
 }
 
 /// 没有人进来，只数让了几次。
-fn nobody() -> Visitor<'static> {
+pub(super) fn nobody() -> Visitor<'static> {
     visitor(|_| {})
 }
 
-fn sliced(name: &str) -> Bench {
+pub(super) fn sliced(name: &str) -> Bench {
     always_slice();
     rest_at_every_step();
     Bench::new(name)
@@ -57,7 +58,7 @@ fn in_folder(bench: &Bench) -> Vec<String> {
     paths(bench, EntryQuery::of(within))
 }
 
-fn in_collection(bench: &Bench, id: &str) -> Vec<String> {
+pub(super) fn in_collection(bench: &Bench, id: &str) -> Vec<String> {
     let query = EntryQuery {
         collection_id: Some(id.to_string()),
         ..EntryQuery::default()
@@ -66,7 +67,7 @@ fn in_collection(bench: &Bench, id: &str) -> Vec<String> {
 }
 
 /// 头一次把 `moved` 拖到 `before` 前面，别的照名称补。
-fn drag(
+pub(super) fn drag(
     bench: &Bench,
     place: &OrderContainer,
     (moved, before): (&str, &str),
@@ -93,7 +94,7 @@ fn change(bench: &Bench, change: OrderChange, turn: &dyn WriteHold) -> Result<()
     task.run(change)
 }
 
-fn go(bench: &Bench, action: OperationAction, turn: &dyn WriteHold) -> OperationOutcome {
+pub(super) fn go(bench: &Bench, action: OperationAction, turn: &dyn WriteHold) -> OperationOutcome {
     let request = OperationRequest {
         repo_id: bench.repo_id.clone(),
         action,
@@ -115,12 +116,12 @@ fn create(bench: &Bench, name: &str) {
 }
 
 /// 合集里从前到后，次序和名字正好倒着，照名字补的时候好几件要换位置。
-const INSIDE: [&str; 4] = ["图/内/c.png", "图/b.png", "图/a.png", "别处/d.png"];
+pub(super) const INSIDE: [&str; 4] = ["图/内/c.png", "图/b.png", "图/a.png", "别处/d.png"];
 /// 照名字补好、再把 a 拖到 d 前面以后。
-const DRAGGED: [&str; 4] = ["图/a.png", "别处/d.png", "图/b.png", "图/内/c.png"];
+pub(super) const DRAGGED: [&str; 4] = ["图/a.png", "别处/d.png", "图/b.png", "图/内/c.png"];
 
 /// 正照名字看着的一个合集，里面有 [`INSIDE`]。
-fn full(bench: &Bench) -> (String, OrderContainer) {
+pub(super) fn full(bench: &Bench) -> (String, OrderContainer) {
     let id = save(bench, "甲", None).collection_id;
     members(bench, &id, &INSIDE, &[]);
     let place = OrderContainer::Collection(id.clone());
@@ -153,7 +154,7 @@ fn put(bench: &Bench, id: &str, name: &str) {
 }
 
 /// `at` 从头试到尾，每次让出写锁的时候都有人进来过。
-fn at_every_rest(least: usize, run: impl Fn(usize) -> usize) {
+pub(super) fn at_every_rest(least: usize, run: impl Fn(usize) -> usize) {
     let mut at = 0;
     while run(at) > at + 1 {
         at += 1;
@@ -209,6 +210,83 @@ fn members_added_while_undoing_go_last() {
                 "{action:?} 第 {at} 次"
             );
             late.0.get()
+        });
+    }
+}
+
+/// 写的途中拿出来一件，后来只撤「拿出来」、两件都撤、排次序没排成，放回来的都站在该站的地方，也都能重做。
+#[test]
+fn a_member_taken_out_midway_returns_to_its_place() {
+    let without = |order: &[&str]| -> Vec<String> {
+        let left = order.iter().filter(|path| **path != "图/a.png");
+        left.map(|path| path.to_string()).collect()
+    };
+    for ending in ["只撤拿出来", "都撤", "没排成"] {
+        at_every_rest(2, |at| {
+            let case = format!("{ending} 第 {at} 次");
+            let bench = sliced("order-left-midway");
+            let (id, place) = full(&bench);
+            let stop = AtomicBool::new(false);
+            let taken = RefCell::new(String::new());
+            let out = visitor(|visit| {
+                if visit == at {
+                    members(&bench, &id, &[], &["图/a.png"]);
+                    *taken.borrow_mut() = bench.list()[0].operation_id.clone();
+                    stop.store(ending == "没排成", Ordering::Relaxed);
+                }
+            });
+            struct Stopped<'s>(&'s AtomicBool);
+            impl CancellationCheck for Stopped<'_> {
+                fn is_cancelled(&self) -> bool {
+                    self.0.load(Ordering::Relaxed)
+                }
+            }
+            let moving = ArrangeRequest {
+                repo_id: bench.repo_id.clone(),
+                container: place.clone(),
+                move_ids: vec![bench.id("图/a.png").to_string()],
+                before: Some(bench.id("别处/d.png").to_string()),
+                sort: vec![SearchSort::ascending("path")],
+                seed: None,
+            };
+            let task = OrderTask {
+                state: &bench.state,
+                cancellation: &Stopped(&stop),
+                report: &|_| {},
+                held: &|work| work(&out),
+            };
+            let done = task.run(OrderChange::Arrange(moving));
+            if taken.borrow().is_empty() {
+                // 往前走时没有让这么多次，都试过了。
+                return at;
+            }
+            assert_eq!(
+                done.is_err(),
+                stop.load(Ordering::Relaxed),
+                "{case}：{done:?}"
+            );
+            let before = match stop.load(Ordering::Relaxed) {
+                true => &INSIDE,
+                false => &DRAGGED,
+            };
+            assert_eq!(in_collection(&bench, &id), without(before), "{case}");
+            if ending == "都撤" {
+                go(&bench, OperationAction::Undo, &nobody());
+                go(&bench, OperationAction::Undo, &nobody());
+                assert_eq!(in_collection(&bench, &id), INSIDE, "{case}");
+                go(&bench, OperationAction::Redo, &nobody());
+                assert_eq!(in_collection(&bench, &id), without(&INSIDE), "{case}");
+                go(&bench, OperationAction::Redo, &nobody());
+                assert_eq!(in_collection(&bench, &id), without(&DRAGGED), "{case}");
+            } else {
+                let back = super::operation::undo_operation;
+                let outcome = back(&bench.state, &bench.repo_id, &taken.borrow());
+                assert_eq!(outcome.failures, [], "{case}");
+                assert_eq!(in_collection(&bench, &id), *before, "{case}");
+                go(&bench, OperationAction::Redo, &nobody());
+                assert_eq!(in_collection(&bench, &id), without(before), "{case}");
+            }
+            out.0.get()
         });
     }
 }
@@ -348,9 +426,9 @@ fn a_member_put_back_midway_stays_last() {
     taken_out_midway(true);
 }
 
-/// 途中只拿出来的，撤销以后回到原来的地方，不是写到一半的次序。
+/// 途中只拿出来的，往回撤、往前重做每一步都对得上。
 #[test]
-fn a_member_taken_out_midway_returns_to_its_place() {
+fn a_member_taken_out_midway_steps_back_and_forth() {
     taken_out_midway(false);
 }
 

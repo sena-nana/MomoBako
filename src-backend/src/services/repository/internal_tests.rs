@@ -52,6 +52,7 @@ mod revision;
 mod same_library_id;
 mod search;
 mod search_scale;
+mod shared_marks;
 mod storage_safety;
 mod sync;
 mod sync_on_disk;

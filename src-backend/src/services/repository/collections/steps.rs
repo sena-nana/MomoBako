@@ -6,6 +6,7 @@
 use super::arrange::{slice_size, sliced_over};
 use super::*;
 use crate::services::repository::operation::Row;
+use serde_json::{json, Value};
 
 /// 改成这样的一件：编号、原来的次序、以后的次序。
 #[derive(Debug, Clone)]
@@ -90,6 +91,126 @@ pub(super) fn last_rank(
     Ok(now.max(rank_in_motion(library, connection, container)?))
 }
 
+/// 拿走的一件写着它那时正在哪件排次序里、排完该是什么次序：`[操作编号, 次序]`，见 [`touch_leaving`]。
+const ORDERING: &str = "ordering";
+
+/// 要从合集里拿走几件。平常就记它们现在的样子；整批次序正写到一半时，现在的次序是半路上的，两头都可能对不上，
+/// 所以记写以前的次序，并记着是哪件排次序、排完是什么。撤回来时照那件最后做成了没有挑一头（[`settled_placement`]）。
+/// 两头都不是的是途中刚放回来的，次序是它自己的，照平常记。
+pub(in super::super) fn touch_leaving(
+    tx: &Transaction<'_>,
+    touched: &mut Touched<'_>,
+    container: &Container<'_>,
+    asset_ids: &[impl AsRef<str>],
+) -> Result<(), String> {
+    let site = touched.site();
+    // 登记着的两头可能有十万件，只读一次。
+    let order = order_in_motion(site.library(), tx, container)?;
+    for asset_id in asset_ids.iter().map(AsRef::as_ref) {
+        let id = container.placement(asset_id);
+        if let Some((operation_id, before, after)) = &order {
+            let moving = |row: &Row| {
+                let known = before.contains_key(asset_id) || after.contains_key(asset_id);
+                let rank = rank_of(row, "rank");
+                known
+                    && [before, after]
+                        .iter()
+                        .any(|side| rank == rank_of(side, asset_id))
+            };
+            if let Some(mut row) = (PLACEMENT.read)(site, tx, &id)?.filter(moving) {
+                let settled = json!([operation_id, rank_of(after, asset_id)]);
+                row.insert("rank".to_string(), json!(rank_of(before, asset_id)));
+                row.insert(ORDERING.to_string(), settled);
+                touched.touch_as(&PLACEMENT, &id, row);
+                continue;
+            }
+        }
+        touched.touch(tx, &PLACEMENT, &id)?;
+    }
+    Ok(())
+}
+
+/// 正在哪件整批次序里，和它登记着的两头。
+fn order_in_motion(
+    library: &LibraryKey,
+    connection: &Connection,
+    container: &Container<'_>,
+) -> Result<Option<(String, Row, Row)>, String> {
+    let target = format!("{}/{}", PLACEMENT_ORDER.name, container.path());
+    connection
+        .prepare_cached(
+            "SELECT operation_id, item.before_json, item.after_json
+             FROM operations JOIN operation_items item USING (operation_id)
+             WHERE operations.repo_id = ?1 AND operations.state IN ('running', 'undoing')
+               AND item.target = ?2",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_row(params![library, target], |row| {
+                    let side = |at| registered(row.get(at)?);
+                    Ok((row.get(0)?, side(1)?, side(2)?))
+                })
+                .optional()
+        })
+        .map_err(db_error)
+}
+
+/// 登记着的一头：素材编号 → 次序。
+fn registered(place: Option<String>) -> Result<Row, rusqlite::Error> {
+    let place = place.map(|text| serde_json::from_str::<Value>(&text));
+    let place = place.transpose().map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+    let value = place.and_then(|place| place.pointer("/record/value").cloned());
+    Ok(value
+        .and_then(|value| value.as_object().cloned())
+        .map(|row| row.into_iter().collect())
+        .unwrap_or_default())
+}
+
+/// 记着的一件现在该是什么样：拿走时正排着次序的，那件排次序现在算数就照排完的，撤了、取消了就照原来的。
+pub(in super::super) fn settled_placement(
+    connection: &Connection,
+    row: &Option<Row>,
+) -> Result<Option<Row>, String> {
+    let mut row = row.clone();
+    let Some(known) = row.as_mut() else {
+        return Ok(None);
+    };
+    let Some(ordering) = known.remove(ORDERING) else {
+        return Ok(row);
+    };
+    let stands = exists(
+        connection,
+        "SELECT 1 FROM operations WHERE operation_id = ?1 AND state = 'done'",
+        &[&ordering[0].as_str()],
+    )?;
+    if stands {
+        known.insert("rank".to_string(), ordering[1].clone());
+    }
+    Ok(row)
+}
+
+/// `asset_id` 在 `operation_id` 那次整批排次序的途中从这里拿出去过。它后来又放回来的，次序是新得的，那次排次序
+/// 撤销、重做时不碰。
+pub(in super::super) fn taken_out_during(
+    connection: &Connection,
+    operation_id: &str,
+    container: &str,
+    asset_id: &str,
+) -> Result<bool, String> {
+    let target = format!("{}/{container}/{asset_id}", PLACEMENT.name);
+    exists(
+        connection,
+        &format!(
+            "SELECT 1 FROM operation_items
+             WHERE what = 'record' AND target = ?1
+               AND json_extract(before_json, '$.record.value.{ORDERING}[0]') = ?2"
+        ),
+        &[&target, &operation_id],
+    )
+}
+
 /// 整批次序正写到一半、正要写时，登记着的两头里最后的那个；没有在写时是空的。
 pub(in super::super) fn rank_in_motion(
     library: &LibraryKey,
@@ -110,42 +231,4 @@ pub(in super::super) fn rank_in_motion(
             statement.query_row(params![library, target], |row| row.get(0))
         })
         .map_err(db_error)
-}
-
-/// 要从这里拿出 `asset_ids`：整批次序正写到一半时，已经换成新次序的先换回写以前的。
-///
-/// 拿出去那件事记着它当时的次序，撤销时照着放回来。写着的这一件比它后做完、先被撤掉，正在撤的以后也是写以前的样子，
-/// 所以放回来时别的都是写以前的次序，它也得是。没有在写的、途中得了新次序的不动。
-pub(in super::super) fn take_back_ranks(
-    library: &LibraryKey,
-    tx: &Transaction<'_>,
-    container: &Container<'_>,
-    asset_ids: &[String],
-) -> Result<(), String> {
-    let target = format!("{}/{}", PLACEMENT_ORDER.name, container.path());
-    let wanted = serde_json::json!(asset_ids).to_string();
-    let written = tx
-        .prepare_cached(
-            "SELECT one.key, MAX(CASE side.key WHEN 0 THEN one.value END),
-               MAX(CASE side.key WHEN 1 THEN one.value END)
-             FROM operations JOIN operation_items item USING (operation_id),
-               json_each(json_array(item.before_json, item.after_json)) side,
-               json_each(side.value, '$.record.value') one
-             WHERE operations.repo_id = ?1 AND operations.state IN ('running', 'undoing')
-               AND item.target = ?2 AND one.key IN (SELECT value FROM json_each(?3))
-             GROUP BY one.key",
-        )
-        .and_then(|mut statement| {
-            let rows = statement.query_map(params![library, target, wanted], |row| {
-                let rank = |index| row.get::<_, Option<String>>(index);
-                Ok((row.get::<_, String>(0)?, rank(1)?, rank(2)?))
-            });
-            rows?.collect::<Result<Vec<_>, _>>()
-        })
-        .map_err(db_error)?;
-    for (asset_id, before, after) in written {
-        let (from, to) = (after.as_deref(), before.as_deref());
-        replace_rank(library, tx, container, &asset_id, from, to)?;
-    }
-    Ok(())
 }

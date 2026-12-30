@@ -4,8 +4,6 @@
 //! 仓库配置、建仓、同步和写文件都走 `NativeServices`；任务都经 `task_guard` 派发，服务没启动、任务排不进去或
 //! 任务 panic 时把错误写回状态机，不留在进行中。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::app::PluginService;
 use crate::backend::services::mutsuki_runner::{
@@ -19,7 +17,7 @@ use crate::backend::services::repository::{
     RepositoryBackendConfigUpdateRequest, RepositoryMutationRequest, SyncRequest, SystemLogQuery,
     SystemLogWriteRequest,
 };
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::services::NativeServices;
 use crate::shell::admin::api::{self, ApiMessage, HttpRequest};
 use crate::shell::admin::source_download::DownloadOutcome;
@@ -28,10 +26,7 @@ use crate::shell::plugin_ui::PluginUis;
 use crate::shell::{CompletionMessage, ShellMessage};
 
 /// 执行管理归约留下的请求。同一次更新里新产生的请求会继续发出去。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for _ in 0..8 {
         let effects = app.shell.admin.take_effects();
         if effects.is_empty() {
@@ -58,11 +53,7 @@ fn admin(message: AdminMessage) -> ShellMessage {
     ShellMessage::Admin(message)
 }
 
-fn dispatch_one(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    effect: AdminEffect,
-) {
+fn dispatch_one(app: &mut MomoBakoApplication, context: &impl TaskHost, effect: AdminEffect) {
     match effect {
         AdminEffect::PersistCorners => app.shell.admin.save_corners_file(),
         AdminEffect::SaveSettings => save_settings(app, context),
@@ -323,7 +314,7 @@ fn source_step(step: SourceStep, result: Result<serde_json::Value, String>) -> S
 /// 来源登录流程里的一步：`prepare` 从服务取出句柄、交回在任务里跑的 `work`，结果回 `SourceStepFinished`。
 fn source_task<P, W>(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     what: &str,
     step: SourceStep,
     prepare: P,
@@ -340,7 +331,7 @@ fn source_task<P, W>(
 }
 
 /// 主题等设置改动后立即写设置文件，结果回 `SettingsSaved`。
-fn save_settings(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellMessage>) {
+fn save_settings(app: &MomoBakoApplication, context: &impl TaskHost) {
     let settings = app.shell.settings.clone();
     spawn_service(
         app.services.as_ref(),
@@ -362,7 +353,7 @@ fn save_settings(app: &MomoBakoApplication, context: &RuntimeProgramContext<Shel
 
 fn call_plugin(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     plugin_id: String,
     method: String,
     payload: serde_json::Value,
@@ -405,7 +396,7 @@ fn call_plugin(
 /// 哪一步失败都把原因交回，不留在进行中。
 fn create_source_playlist(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     playlist_id: String,
     name: String,
@@ -452,7 +443,7 @@ fn create_source_playlist(
 /// 写系统日志：在任务里逐条写，写不进去的记下原因一起交回。
 fn write_logs(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     requests: Vec<SystemLogWriteRequest>,
 ) {
     let failed = |error| admin(AdminMessage::LogsWritten(Err(error)));
@@ -515,11 +506,7 @@ fn plugin_result(
 }
 
 /// API Playground 的外部 HTTP 请求在任务线程里同步发出，要签名的临发之前才签：签名一分钟就过期。
-fn http_request(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    mut request: HttpRequest,
-) {
+fn http_request(app: &MomoBakoApplication, context: &impl TaskHost, mut request: HttpRequest) {
     let finished = |result| admin(AdminMessage::Api(ApiMessage::HttpFinished(result)));
     spawn_service(
         app.services.as_ref(),
@@ -552,7 +539,7 @@ fn http_request(
 
 /// 设置页一次读三份数据：插件、API 设计和外部连接。首屏启动第 4 步等着它，失败（含任务 panic）时
 /// 按三份都失败交回（[`failed_bundle_message`]），启动照常结束。有打开的资源库时另读它的缓存占用。
-fn load_bundle(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellMessage>) {
+fn load_bundle(app: &MomoBakoApplication, context: &impl TaskHost) {
     spawn_service(
         app.services.as_ref(),
         context,
@@ -576,11 +563,7 @@ fn load_bundle(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellM
 }
 
 /// 读指定资源库的缓存占用，结果回 `CacheLoaded`。
-fn load_cache(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    repo_id: String,
-) {
+fn load_cache(app: &MomoBakoApplication, context: &impl TaskHost, repo_id: String) {
     spawn_service(
         app.services.as_ref(),
         context,
@@ -606,7 +589,7 @@ pub(crate) fn failed_bundle_message(error: String) -> ShellMessage {
 const LOG_PAGE_LIMIT: usize = 200;
 
 /// 读最近一页系统日志。结果回 `LogsLoaded`。
-fn load_logs(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellMessage>) {
+fn load_logs(app: &MomoBakoApplication, context: &impl TaskHost) {
     let query = SystemLogQuery {
         limit: Some(LOG_PAGE_LIMIT),
         ..Default::default()
@@ -624,7 +607,7 @@ fn load_logs(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellMes
 }
 
 /// 清空系统日志的持久化文件。结果回 `LogsCleared`，成功后不再重读，列表由归约直接清空。
-fn clear_logs(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellMessage>) {
+fn clear_logs(app: &MomoBakoApplication, context: &impl TaskHost) {
     spawn_service(
         app.services.as_ref(),
         context,
@@ -638,7 +621,7 @@ fn clear_logs(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellMe
 }
 
 /// 读设置目录里的应用设置。结果回 `SettingsLoaded`。
-fn load_app_settings(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellMessage>) {
+fn load_app_settings(app: &MomoBakoApplication, context: &impl TaskHost) {
     spawn_service(
         app.services.as_ref(),
         context,
@@ -653,7 +636,7 @@ fn load_app_settings(app: &MomoBakoApplication, context: &RuntimeProgramContext<
 
 /// 读插件登记的播放器类型。结果回 `PlaylistPlayersLoaded`，播放集侧栏、播放器和新建对话框共用；首屏启动第 4 步
 /// 也等着它，失败（含任务 panic）时按失败交回，启动照常结束。
-fn load_players(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellMessage>) {
+fn load_players(app: &MomoBakoApplication, context: &impl TaskHost) {
     spawn_service(
         app.services.as_ref(),
         context,
@@ -667,7 +650,7 @@ fn load_players(app: &MomoBakoApplication, context: &RuntimeProgramContext<Shell
 }
 
 /// 读启用插件自带的界面，并在后台线程解析模板。
-fn load_plugin_uis(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellMessage>) {
+fn load_plugin_uis(app: &MomoBakoApplication, context: &impl TaskHost) {
     let request = app.shell.admin.plugin_uis_request;
     let previous = app.shell.admin.plugin_uis.clone();
     spawn_service(
@@ -704,7 +687,7 @@ pub(crate) fn players_failed(error: String) -> ShellMessage {
 /// 换插件列表的操作：安装、删除、启停。结果回 `PluginsReplaced`。
 fn plugins_task(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     label: &'static str,
     run: impl FnOnce(PluginService) -> Result<Vec<PluginManifest>, String> + Send + 'static,
 ) {
@@ -723,7 +706,7 @@ fn plugins_task(
 /// 读写插件配置。结果回 `PluginConfigLoaded`。
 fn config_task(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     label: &'static str,
     run: impl FnOnce(PluginService) -> Result<PluginConfigSnapshot, String> + Send + 'static,
 ) {
@@ -741,7 +724,7 @@ fn config_task(
 
 fn open_directory(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     plugin_id: String,
     name: String,
 ) {
@@ -769,11 +752,7 @@ fn open_directory(
     );
 }
 
-fn load_actions(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    repo_id: String,
-) {
+fn load_actions(app: &MomoBakoApplication, context: &impl TaskHost, repo_id: String) {
     let failed_repo = repo_id.clone();
     let failed = move |error| {
         admin(AdminMessage::ActionsLoaded {
@@ -798,7 +777,7 @@ fn load_actions(
 
 fn run_action(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     action_id: String,
     paths: Vec<String>,
@@ -832,7 +811,7 @@ fn run_action(
 /// 启用或停用一个仓库动作。
 fn set_action_enabled(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     action_id: String,
     enabled: bool,

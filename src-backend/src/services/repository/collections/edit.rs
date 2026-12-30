@@ -316,9 +316,8 @@ fn remove_members(
     asset_ids: &[String],
 ) -> Result<usize, String> {
     let mut removed = 0;
-    take_back_ranks(library, tx, container, asset_ids)?;
+    touch_leaving(tx, touched, container, asset_ids)?;
     for asset_id in asset_ids {
-        touched.touch(tx, &PLACEMENT, &container.placement(asset_id))?;
         removed += tx
             .prepare_cached(
                 "DELETE FROM placements WHERE repo_id = ?1 AND container_kind = 'collection'

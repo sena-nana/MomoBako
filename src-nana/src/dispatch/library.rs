@@ -4,20 +4,16 @@
 //! 由这里补一次访问记录，结果回到 `library.rs` 当场改「最近使用」。失败只记日志，不挡住打开和预览。
 //! 任务都经 `task_guard` 派发。
 
-use nana_ui::RuntimeProgramContext;
 use serde_json::json;
 
 use crate::MomoBakoApplication;
 use crate::backend::services::repository::EntryAccessRecordRequest;
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::ShellMessage;
 use crate::shell::library::LibraryEffect;
 
 /// 执行资源库素材归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.library.take_effects() {
         match effect {
             LibraryEffect::RecordAccess { repo_id, path } => {
@@ -29,7 +25,7 @@ pub(crate) fn effects(
 
 fn dispatch_record_access(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
 ) {

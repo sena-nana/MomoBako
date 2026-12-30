@@ -55,6 +55,8 @@ pub struct BatchOutcome {
 
 #[derive(Clone, Debug)]
 pub enum BatchMessage {
+    /// 点开或收起标签片后面的「加标签」。
+    TypeTag(bool),
     SetTagDraft(String),
     /// 打好的标签名：先看是不是旧名字，再加给选中的。
     SubmitTagDraft(String),
@@ -633,6 +635,7 @@ pub(in crate::shell) fn write_batch(
 pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
     let ctx = FileContext::from_model(model);
     match message {
+        BatchMessage::TypeTag(open) => old_name::type_for_selection(model, open),
         BatchMessage::SetTagDraft(value) => old_name::set_selection_draft(model, value),
         BatchMessage::SubmitTagDraft(value) => {
             old_name::ask_for_selection(model, value);

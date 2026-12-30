@@ -90,7 +90,12 @@ fn pair_key(a: &str, b: &str) -> String {
 }
 
 /// 一种重复里定过的全部。
-pub(super) struct Dismissed(HashMap<String, HashMap<String, String>>);
+pub(super) struct Dismissed {
+    /// 一对里编号在前的，到在后的和当时的内容。
+    pairs: HashMap<String, HashMap<String, String>>,
+    /// 定过的里面有它的。
+    members: HashSet<String>,
+}
 
 impl Dismissed {
     pub(super) fn load(
@@ -114,19 +119,22 @@ impl Dismissed {
             Ok(())
         };
         read().map_err(db_error)?;
-        Ok(Self(pairs))
+        let members = pairs.iter();
+        let members = members.flat_map(|(a, others)| others.keys().chain([a]));
+        let members = members.cloned().collect();
+        Ok(Self { pairs, members })
     }
 
     /// 这几件（编号和内容）是不是每一对都定过，而且内容都没变。
     pub(super) fn settles(&self, members: &[(&str, &str)]) -> bool {
-        if self.0.is_empty() {
+        if self.pairs.is_empty() {
             return false;
         }
         let mut members = members.to_vec();
         members.sort_unstable();
         members.iter().enumerate().all(|(at, (a, content))| {
             let later = &members[at + 1..];
-            let known = self.0.get(*a);
+            let known = self.pairs.get(*a);
             later.is_empty()
                 || known.is_some_and(|known| {
                     later.iter().all(|(b, other)| {
@@ -138,11 +146,21 @@ impl Dismissed {
         })
     }
 
+    /// 这一对（编号和内容）是不是定过，而且内容都没变。
+    pub(super) fn settles_pair(&self, one: (&str, &str), two: (&str, &str)) -> bool {
+        self.settles(&[one, two])
+    }
+
+    /// 有没有哪一对定过的里面有它。
+    pub(super) fn touches(&self, asset_id: &str) -> bool {
+        self.members.contains(asset_id)
+    }
+
     /// 定过的变了这个就变。
     pub(super) fn mark(&self, hasher: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         let mut pairs: Vec<_> = self
-            .0
+            .pairs
             .iter()
             .flat_map(|(a, others)| others.iter().map(move |(b, content)| (a, b, content)))
             .collect();
@@ -152,12 +170,11 @@ impl Dismissed {
 }
 
 impl RepositoryState {
-    /// 这几件都留着，以后不再列在一起。交回登记的编号，早就定过的没有。
+    /// 用户看到的这几件都留着，以后不再列在一起。交回登记的编号，早就定过的没有。
     pub fn keep_all_duplicates(&self, request: KeepAllRequest) -> Result<Option<String>, String> {
         self.ensure_initialized()?;
-        let mut asset_ids = request.asset_ids;
-        asset_ids.sort_unstable();
-        asset_ids.dedup();
+        // 按编号排好了，一对里谁在前面是定的。
+        let asset_ids: Vec<_> = request.seen.keys().cloned().collect();
         if asset_ids.len() < 2 {
             return Err("至少要两件才能说都留着".to_string());
         }
@@ -173,10 +190,8 @@ impl RepositoryState {
         })?;
         operation.change_records(|tx, touched| {
             let library = touched.site().library();
-            let contents = asset_ids
-                .iter()
-                .map(|asset_id| content_of(tx, library, asset_id))
-                .collect::<Result<Vec<_>, _>>()?;
+            as_seen(tx, library, &request.seen)?;
+            let contents: Vec<_> = request.seen.values().collect();
             for (at, (asset_id, content)) in asset_ids.iter().zip(&contents).enumerate() {
                 let id = format!("{}/{asset_id}", request.kind.as_str());
                 let others = asset_ids.iter().zip(&contents).skip(at + 1);
@@ -196,6 +211,27 @@ impl RepositoryState {
         })?;
         operation.finish(None)
     }
+}
+
+/// 用户看到的这几件现在还是列出来时的样子。有一件换过、没了就报错，说得出是哪一件。
+pub(super) fn as_seen(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+    seen: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    for (asset_id, content) in seen {
+        if content_of(connection, repo_id, asset_id)? != *content {
+            let path: String = connection
+                .query_row(
+                    "SELECT path FROM assets WHERE asset_id = ?1",
+                    [asset_id],
+                    |row| row.get(0),
+                )
+                .map_err(db_error)?;
+            return Err(format!("「{path}」列出来以后又改过，这几件都没有动"));
+        }
+    }
+    Ok(())
 }
 
 /// 一件素材现在的内容，见 [`CONTENT_KEY`]。回收站里的、没有了的报错。

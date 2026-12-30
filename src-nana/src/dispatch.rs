@@ -7,10 +7,8 @@
 //! 任务线程：服务没起来、任务排不进去或任务 panic 时，按失败消息送回，界面不会停在进行中。服务调用是同步的，
 //! 只在任务线程里做，不占 UI 线程。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
-use crate::shell::ShellMessage;
+use crate::dispatch::task_guard::TaskHost;
 
 pub(crate) mod admin;
 pub(crate) mod archive_page;
@@ -48,7 +46,7 @@ pub(crate) mod workspace;
 
 /// 按固定顺序取走各表面排下的副作用交给领域服务。工作台在前（换仓库会先停播放），文件和检查器在后。
 /// 归约一条消息以后、准备一帧以后、计时器到点以后都调。
-pub(crate) fn queued(app: &mut MomoBakoApplication, context: &RuntimeProgramContext<ShellMessage>) {
+pub(crate) fn queued(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     workspace::effects(app, context);
     player::effects(app, context);
     admin::effects(app, context);

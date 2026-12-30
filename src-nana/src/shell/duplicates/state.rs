@@ -114,12 +114,6 @@ impl NearList {
     pub(super) fn at(&self, key: &str) -> Option<usize> {
         self.index.get(key).copied()
     }
-
-    fn without(&self, gone: &str) -> Self {
-        let mut pictures = self.pictures.clone();
-        pictures.groups.retain(|group| group.key != gone);
-        Self::new(pictures)
-    }
 }
 
 /// 一份列表和它的读取。同时只读一次，读的时候又要读的等这一次回来再读。
@@ -193,6 +187,34 @@ impl<T: PartialEq> Listing<T> {
     }
 }
 
+/// 正在比的那一组里有谁，列表换过以后靠它认回来。
+#[derive(Clone, Debug, Default)]
+struct Compared {
+    members: Vec<String>,
+    /// 在列表里排第几。
+    place: usize,
+    /// 列表是用户自己换的（换了要多像），认不回来时可以从头一组比起。
+    anew: bool,
+}
+
+/// 记下了的「都留着」「不是一回事」。
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct KeptAll {
+    pub words: String,
+    pub operation_id: String,
+}
+
+/// 没并成、重读以后又不在列表里了的。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Scattered {
+    /// 各自的原因。
+    pub errors: Vec<String>,
+    /// 还在列表里、原因写在组里的有几组。
+    pub left: usize,
+    /// 是合并以后头一次重读，还没跟用户说过。
+    pub untold: bool,
+}
+
 /// 「重复的」的状态。
 #[derive(Clone, Debug)]
 pub struct DuplicatesState {
@@ -206,8 +228,13 @@ pub struct DuplicatesState {
     pub(super) chosen: Arc<HashMap<String, String>>,
     /// 上一次没并成的组和原因。
     pub(super) failures: Arc<HashMap<String, String>>,
-    /// 正在比哪一组。
+    /// 上一次合并没并成的组还没照后端的重读过。
+    unread_failures: bool,
+    /// 正在比哪一组。没有列表、或者那一组已经不在了时是空的。
     pub(super) current: String,
+    compared: Compared,
+    /// 刚记下的「都留着」「不是一回事」，能撤。
+    pub(super) kept: Option<KeptAll>,
     /// 列出来以后才做好的缩略图，按文件路径。
     pub(super) made: Arc<HashMap<String, String>>,
     pub(super) large: LargePictures,
@@ -230,7 +257,10 @@ impl Default for DuplicatesState {
             near: Listing::default(),
             chosen: Arc::default(),
             failures: Arc::default(),
+            unread_failures: false,
             current: String::new(),
+            compared: Compared::default(),
+            kept: None,
             made: Arc::default(),
             large: LargePictures::default(),
             working: false,
@@ -250,17 +280,22 @@ impl DuplicatesState {
     pub(in crate::shell) fn clear(&mut self) {
         self.same.drop_list();
         self.near.drop_list();
+        let last = std::mem::take(&mut self.repo_id);
+        let last = Some(last).filter(|repo_id| !repo_id.is_empty());
+        let forget = last.map(|repo_id| DuplicateEffect::Forget { repo_id });
         *self = Self {
             page: self.page,
             closeness: self.closeness,
             same: std::mem::take(&mut self.same),
             near: std::mem::take(&mut self.near),
+            effects: forget.into_iter().collect(),
             ..Self::default()
         };
     }
 
     /// 换到另一页，没换时返回假。
     pub(super) fn turn(&mut self, page: Page) -> bool {
+        self.kept = None;
         std::mem::replace(&mut self.page, page) != page
     }
 
@@ -271,6 +306,7 @@ impl DuplicatesState {
         }
         self.closeness = closeness;
         self.near.drop_list();
+        self.compared.anew = true;
         true
     }
 
@@ -305,31 +341,53 @@ impl DuplicatesState {
         }
     }
 
+    /// 一样的读回来了。交回没并成、现在又不在列表里了的那几组。
     pub(super) fn same_loaded(
         &mut self,
         generation: u64,
         took_ms: u64,
         result: Result<SameList, String>,
-    ) {
+    ) -> Scattered {
         let result = result.map(|list| self.with_known_count(list));
-        match self.same.loaded("一样的", generation, result) {
-            None => return,
-            Some(true) => self.load_same(),
-            Some(false) => {}
+        let read = result.is_ok();
+        let again = match self.same.loaded("一样的", generation, result) {
+            None => return Scattered::default(),
+            Some(again) => again,
+        };
+        if again {
+            self.load_same();
         }
         let Some(list) = self.same.list.clone() else {
-            return;
+            return Scattered::default();
         };
         // 不在了的组、不在组里了的那一份，选过的和没并成的都不留。
         self.chosen = kept_entries(&self.chosen, |key, asset_id| {
             let group = list.group(key);
             group.is_some_and(|group| has_copy(group, asset_id))
         });
+        let gone = |key: &String| list.group(key).is_none();
+        let gone = self.failures.iter().filter(|(key, _)| gone(key));
+        let errors = gone.map(|(_, error)| error.clone()).collect();
         self.failures = kept_entries(&self.failures, |key, _| list.group(key).is_some());
-        let counted = list.files.similar_pending == 0 && !self.counting;
+        let scattered = Scattered {
+            errors,
+            left: self.failures.len(),
+            untold: self.unread_failures,
+        };
+        if read && !again {
+            self.unread_failures = false;
+        }
+        let counted = list.files.similar_pending == 0 && !self.counting && !list.files.reading;
         if self.page == Page::Same && !counted {
             self.poll_after(took_ms);
         }
+        scattered
+    }
+
+    /// 记下没并成的几组和原因。
+    pub(super) fn note_failures(&mut self, failed: HashMap<String, String>) {
+        self.unread_failures = true;
+        Arc::make_mut(&mut self.failures).extend(failed);
     }
 
     /// 看着像的有几组要在后台数，还没数好时先写着上一次的。
@@ -348,15 +406,15 @@ impl DuplicatesState {
         took_ms: u64,
         result: Result<NearList, String>,
     ) {
-        let place = self.place();
         match self.near.loaded("看着像的", generation, result) {
             None => return,
             Some(true) => self.load_near(),
             Some(false) => {}
         }
-        self.keep_place(place);
-        let pending = self.near.list.as_ref().map(|list| list.pictures.pending);
-        if self.page == Page::Near && pending.unwrap_or_default() > 0 {
+        self.find_compared();
+        let list = self.near.list.as_ref().map(|list| &list.pictures);
+        let unfinished = list.is_some_and(|list| list.pending > 0 || list.reading);
+        if self.page == Page::Near && unfinished {
             self.poll_after(took_ms);
         }
     }
@@ -400,20 +458,68 @@ impl DuplicatesState {
         Arc::make_mut(&mut self.chosen).insert(group.to_string(), asset_id.to_string());
     }
 
-    /// 正在比的那一组在第几。
-    fn place(&self) -> usize {
-        let list = self.near.list.as_ref();
-        list.and_then(|list| list.at(&self.current)).unwrap_or(0)
+    /// 列表换过了，按成员认回正在比的那一组：排第一的可能换成了更大的，编号跟着变。
+    ///
+    /// 认不回来就空着，不拿别的组顶上：用户正要点下去的可能是那一组。
+    fn find_compared(&mut self) {
+        let Some(list) = self.near.list.clone() else {
+            return;
+        };
+        let shared = |group: &SimilarGroup| {
+            let known =
+                |member: &&DuplicatePicture| self.compared.members.contains(&member.asset_id);
+            group.members.iter().filter(known).count()
+        };
+        let mut found: Option<(usize, &String)> = None;
+        for group in &list.pictures.groups {
+            let shared = shared(group);
+            // 只有一张一样的可能是拆到了别处，不当成同一组。
+            if shared > 1 && found.is_none_or(|(most, _)| shared > most) {
+                found = Some((shared, &group.key));
+            }
+        }
+        match found {
+            Some((_, key)) => {
+                self.current = key.clone();
+                self.note_compared();
+            }
+            None if self.compared.anew || self.compared.members.is_empty() => self.compare_at(0),
+            None => {
+                if !self.current.is_empty() {
+                    eprintln!("Nana 正在比的那一组不在了：{}", self.current);
+                }
+                self.current.clear();
+            }
+        }
     }
 
-    /// 正在比的那一组没了，就比补到它位置上的那一组。
-    fn keep_place(&mut self, place: usize) {
+    /// 比排在第几的，没有那么多时比最后一组。
+    fn compare_at(&mut self, place: usize) {
         let groups = self.near.list.iter().flat_map(|list| &list.pictures.groups);
         let keys = groups.map(|group| &group.key).collect::<Vec<_>>();
-        if !keys.contains(&&self.current) {
-            let next = keys.get(place).or(keys.last());
-            self.current = next.map(|key| key.to_string()).unwrap_or_default();
-        }
+        let next = keys.get(place).or(keys.last());
+        self.current = next.map(|key| key.to_string()).unwrap_or_default();
+        self.note_compared();
+    }
+
+    /// 记下正在比的有谁、排第几。
+    fn note_compared(&mut self) {
+        let Some(list) = &self.near.list else {
+            return;
+        };
+        let group = list.group(&self.current).into_iter();
+        let members = group.flat_map(|group| &group.members);
+        self.compared = Compared {
+            members: members.map(|member| member.asset_id.clone()).collect(),
+            place: list.at(&self.current).unwrap_or(0),
+            anew: false,
+        };
+    }
+
+    /// 刚才在比的那一组已经不在了，等用户挑一组。
+    pub(super) fn lost(&self) -> bool {
+        let groups = self.near.list.iter().flat_map(|list| &list.pictures.groups);
+        self.current.is_empty() && groups.count() > 0
     }
 
     /// 比这一组。
@@ -421,6 +527,7 @@ impl DuplicatesState {
         let list = self.near.list.as_ref();
         if list.is_some_and(|list| list.at(&group).is_some()) {
             self.current = group;
+            self.note_compared();
         } else {
             eprintln!("Nana 要比的那一组已经不在了：{group}");
         }
@@ -436,15 +543,40 @@ impl DuplicatesState {
         if let Some(list) = &self.same.list {
             self.same.list = Some(Arc::new(list.without(gone)));
         }
+        self.failures = kept_entries(&self.failures, |key, _| !gone.contains(key));
     }
 
-    /// 看着像的这一组处理好了，先从列表里拿掉，接着比下一组。
-    pub(super) fn drop_near(&mut self, gone: &str) {
-        let place = self.place();
+    /// 看着像的这几张（`seen`）处理好了，其中 `gone` 进了回收站，不等重读先从列表里拿掉。
+    ///
+    /// 整组都处理了就接着比下一组；一组太大只处理了一部分的，剩下的留在组里接着比。
+    pub(super) fn drop_near(&mut self, seen: &HashSet<&String>, gone: &HashSet<&String>) {
+        let handled = |ids: &[String]| !ids.is_empty() && ids.iter().all(|id| seen.contains(id));
+        let compared = handled(&self.compared.members);
         if let Some(list) = &self.near.list {
-            self.near.list = Some(Arc::new(list.without(gone)));
+            let mut pictures = list.pictures.clone();
+            pictures.groups.retain_mut(|group| {
+                let whole = group
+                    .members
+                    .iter()
+                    .all(|member| seen.contains(&member.asset_id));
+                // 处理过的只剩一张跟没处理的接着比，再点下去带不到别的。
+                let mut kept = false;
+                group.members.retain(|member| {
+                    if gone.contains(&member.asset_id) {
+                        return false;
+                    }
+                    let handled = seen.contains(&member.asset_id);
+                    !handled || !std::mem::replace(&mut kept, true)
+                });
+                !whole && group.members.len() > 1
+            });
+            self.near.list = Some(Arc::new(NearList::new(pictures)));
         }
-        self.keep_place(place);
+        if compared || (!self.current.is_empty() && self.comparing().is_none()) {
+            self.compare_at(self.compared.place);
+        } else {
+            self.note_compared();
+        }
     }
 
     /// 后来做好的缩略图。

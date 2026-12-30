@@ -624,7 +624,7 @@ fn a_drop_is_handed_over_in_the_same_frame() {
         }
         harness.apply(released);
         let host = InlineHost::new();
-        harness.prepare(|app| crate::dispatch::tags::effects(app, &host));
+        harness.prepare(|app| crate::dispatch::queued(app, &host));
         // 服务没起来，照样当场交回：交回来了就是真的派出去过。
         let delivered = host.delivered.borrow();
         let answered = delivered.iter().any(|message| match message {

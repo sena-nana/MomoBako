@@ -29,7 +29,8 @@ pub(super) use self::records::{
 };
 
 pub(super) use self::steps::{
-    order_steps, rank_in_motion, take_back_ranks, write_order_step, Rerank,
+    order_steps, rank_in_motion, settled_placement, taken_out_during, touch_leaving,
+    write_order_step, Rerank,
 };
 
 use self::list::load_collections;

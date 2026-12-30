@@ -4,9 +4,11 @@ use std::collections::HashSet;
 
 use super::super::inspect_library::format_original_size;
 use super::super::plugin_ui::grouped;
+use super::drawn::drawn;
 use super::state::{SameList, Together, disk_files};
 use crate::backend::services::repository::{
-    Closeness, DuplicatePicture, SameCopy, SameGroup, SimilarFacts, SimilarGroup, SimilarPictures,
+    Closeness, DuplicateKind, DuplicatePicture, PartLink, PartOf, SameCopy, SameGroup,
+    SimilarFacts, SimilarGroup, SimilarPictures,
 };
 
 /// 不带扩展名的文件名。
@@ -77,7 +79,7 @@ pub(super) fn apart_groups(together: &Together) -> String {
 }
 
 fn look_only(name: &str) -> String {
-    format!("这个库的文件由 {name} 管，只能看，不能在这里并。")
+    format!("这个库的文件由「{name}」管，只能看，不能在这里并。")
 }
 
 /// 去看着像的那一页的词。
@@ -108,6 +110,14 @@ pub(super) fn near_title(list: Option<&SimilarPictures>) -> String {
     }
 }
 
+/// 引用还没读完，现在全部并好可能拆散别的。
+pub(super) const READING: &str = "还在看有没有别的文件用着它们，看完就能全部并好。";
+
+/// 同上，写在一样的一组里，和 [`torn`] 同一个地方。
+const READING_COPIES: &str = "还没看完有没有别的文件用着多的";
+/// 同上，写在正在比的一组前面。
+const READING_PICTURES: &str = "还没看完有没有别的文件用着它们。";
+
 /// 去一样的那一页的词。
 pub(super) fn same_link(list: Option<&SameList>) -> String {
     match list.map_or(0, |list| list.files.groups.len()) {
@@ -135,55 +145,92 @@ pub(super) fn looked(list: &SimilarPictures) -> String {
     }
 }
 
-/// 正在比的这一组：先说读到的不一样，再说能做什么。后面接「合成一组」「不是一回事」。
+/// 正在比的这一组，分成三段：读到的不一样、一共几张画了几张，留一张会怎样，和接「合成一组」「不是一回事」的话。
+/// 没有要说的那一段是空的。
 pub(super) fn compared(
     group: &SimilarGroup,
     closeness: Closeness,
     managed: Option<&str>,
-) -> Vec<String> {
-    let bigger = match group.members.as_slice() {
-        [first, others @ ..] if others.iter().all(|other| pixels(first) > pixels(other)) => {
-            match others.len() {
-                1 => "左边的大。",
-                _ => "第一张最大。",
-            }
-        }
-        _ if group.facts.same_pixels == Some(true) => "尺寸一样。",
-        _ => "",
+    reading: bool,
+) -> [String; 3] {
+    let areas = group.members.iter().map(pixels).collect::<Option<Vec<_>>>();
+    let first_is_largest = areas.is_some_and(|areas| match areas.as_slice() {
+        [first, others @ ..] => others.iter().all(|other| first > other),
+        [] => false,
+    });
+    let bigger = match first_is_largest {
+        true if group.members.len() == 2 => "左边的大。",
+        true => "第一张最大。",
+        false if group.facts.same_pixels == Some(true) => "尺寸一样。",
+        false => "",
     };
     let alike = match (closeness, bigger.is_empty()) {
         (Closeness::Somewhat, _) => "",
         (Closeness::Very, true) => "看着一样。",
         (Closeness::Very, false) => "看着一样，",
     };
-    let mut words = Vec::new();
-    if !alike.is_empty() || !bigger.is_empty() {
-        words.push(format!("{alike}{bigger}"));
-    }
-    match managed {
-        Some(name) => {
-            words.push(look_only(name));
-            words.push("可以".into());
-        }
-        None => {
-            let others = match group.members.len() {
-                2 => "另一张",
-                _ => "其余几张",
-            };
-            words.push(format!("留一张，{others}的标签和来历并过来；"));
-            words.push("或者".into());
-        }
-    }
-    words
+    let (total, shown) = (group.members.len(), drawn(group).len());
+    let part = match total - shown {
+        0 => String::new(),
+        left => format!(
+            "一共 {} 张，先比画出来的 {} 张，剩下 {} 张留在组里接着比。",
+            count(total),
+            count(shown),
+            count(left)
+        ),
+    };
+    let about = format!("{alike}{bigger}{part}");
+    let Some(name) = managed else {
+        let others = match (shown, part.is_empty()) {
+            (2, _) => "另一张".to_string(),
+            (_, true) => format!("其余 {} 张", count(shown - 1)),
+            (_, false) => format!("画出来的其余 {} 张", count(shown - 1)),
+        };
+        let fate = format!("留一张，{others}进回收站，标签和来历并过来，能撤；");
+        let unread = if reading { READING_PICTURES } else { "" };
+        return [format!("{about}{unread}"), fate, "或者".into()];
+    };
+    [about, look_only(name), "可以".into()]
 }
 
-fn pixels(picture: &DuplicatePicture) -> f64 {
-    picture.width.unwrap_or_default() * picture.height.unwrap_or_default()
+/// 正在比的那一组不在了。
+pub(super) const LOST: &str = "刚才比的那一组已经不在这里了，从右边挑一组接着比。";
+
+/// 有多少像素，没读到宽高时没有。
+fn pixels(picture: &DuplicatePicture) -> Option<f64> {
+    Some(picture.width? * picture.height?)
 }
 
 /// 有几组没并成。
 pub(super) fn left(groups: usize) -> String {
     format!("有 {} 组没有并成，原因写在各组里", count(groups))
+}
+
+/// 没并成的里面有几组重读以后已经不在列表里了，`left` 是还在的几组。
+pub(super) fn scattered(groups: usize, error: &str, left: usize) -> String {
+    let gone = format!("有 {} 组没有并成：{error}", count(groups));
+    match left {
+        0 => gone,
+        left => format!("{gone}。另外 {} 组的原因写在组里", count(left)),
+    }
+}
+
+/// 「都留着」「不是一回事」记好了，后面接「撤销」。
+pub(super) fn kept_all(kind: DuplicateKind, copies: usize) -> String {
+    match kind {
+        DuplicateKind::Same => format!("刚才的 {} 份都留着，不再列出来，", count(copies)),
+        DuplicateKind::Similar => format!("刚才的 {} 张不再列在一起，", count(copies)),
+    }
+}
+
+/// 移走这一张，谁会缺文件。猜的照实说是猜的。
+pub(super) fn missed(part_of: &PartOf) -> String {
+    let name = &part_of.name;
+    match part_of.link {
+        PartLink::Member => format!("是「{name}」里的，移走后「{name}」可能缺文件"),
+        PartLink::Uses => format!("「{name}」用着它，移走后「{name}」会缺文件"),
+        PartLink::Beside => format!("旁边有「{name}」，可能用着它"),
+    }
 }
 
 /// 一份在画面上叫什么：文件夹的名字；重名时写全路径，同一个文件夹里的写文件名。
@@ -237,7 +284,7 @@ pub(super) struct GroupWords {
     pub amount: String,
     /// 并完会怎样；不能并时是空的。
     pub fate: String,
-    /// 移走的那份在成套东西里时，照实说那一套会怎样。
+    /// 移走的那份在成套东西里、被别的文件用着时，照实说那边会怎样。
     pub torn: String,
 }
 
@@ -248,11 +295,12 @@ pub(super) struct CopyWords {
     pub note: String,
 }
 
-/// 一样的一组怎么写。`kept` 是要留的那份的编号，`managed` 是不能并。
+/// 一样的一组怎么写。`kept` 是要留的那份的编号，`managed` 是不能并，`reading` 是引用还没读完。
 pub(super) fn group_words(
     group: &SameGroup,
     kept: &str,
     managed: bool,
+    reading: bool,
 ) -> (GroupWords, Vec<CopyWords>) {
     let copies = &group.copies;
     let places = places(copies);
@@ -288,11 +336,14 @@ pub(super) fn group_words(
             )
         }
     };
-    let sets = others().filter_map(|index| copies[index].part_of.as_ref());
-    let sets = sets.map(|set| set.name.as_str());
+    let sets = others().filter_map(|index| copies[index].picture.part_of.as_ref());
     let torn = match managed {
         true => String::new(),
         false => torn(&sets.collect::<Vec<_>>()),
+    };
+    let torn = match reading && !managed && torn.is_empty() {
+        true => READING_COPIES.to_string(),
+        false => torn,
     };
     let notes = copies.iter().enumerate().map(|(index, copy)| {
         if managed {
@@ -352,15 +403,38 @@ fn fate(trashed: &[&Place], linked: &[&Place]) -> String {
     parts.join("，")
 }
 
-/// 移走的在哪几套东西里。
-fn torn(sets: &[&str]) -> String {
-    let mut seen = HashSet::new();
-    let sets = sets.iter().copied().filter(|name| seen.insert(*name));
-    match sets.collect::<Vec<_>>().as_slice() {
-        [] => String::new(),
-        [name] => format!("多的这份是「{name}」里的，移走后「{name}」可能缺文件"),
-        sets => format!("多的是{}里的，移走后它们可能缺文件", names(sets, "套")),
-    }
+/// 移走的在哪几套东西里、被谁用着。说得准的在前，几种分开说。
+fn torn(sets: &[&PartOf]) -> String {
+    let told = |link: PartLink| {
+        let mut seen = HashSet::new();
+        let sets = sets.iter().filter(|set| set.link == link);
+        let sets = sets.map(|set| set.name.as_str());
+        let sets = sets.filter(|name| seen.insert(*name)).collect::<Vec<_>>();
+        Some(match (link, sets.as_slice()) {
+            (_, []) => return None,
+            (PartLink::Member, [name]) => {
+                format!("多的这份是「{name}」里的，移走后「{name}」可能缺文件")
+            }
+            (PartLink::Member, sets) => {
+                format!("多的是{}里的，移走后它们可能缺文件", names(sets, "套"))
+            }
+            (PartLink::Uses, [name]) => {
+                format!("「{name}」用着多的这份，移走后「{name}」会缺文件")
+            }
+            (PartLink::Uses, sets) => {
+                format!("{}用着多的，移走后它们会缺文件", names(sets, "个"))
+            }
+            (PartLink::Beside, sets) => {
+                format!("多的旁边有{}，可能用着它", names(sets, "个"))
+            }
+        })
+    };
+    let links = [PartLink::Member, PartLink::Uses, PartLink::Beside];
+    links
+        .into_iter()
+        .filter_map(told)
+        .collect::<Vec<_>>()
+        .join("；")
 }
 
 fn stars(copy: &SameCopy) -> Option<String> {
@@ -402,11 +476,7 @@ fn own_note(copy: &SameCopy) -> String {
 
 /// 要留的那份：是不是最早收的，几星。
 fn kept_note(group: &SameGroup, copy: &SameCopy) -> String {
-    let mut others = group.copies.iter();
-    let earliest = copy.added_at.is_some()
-        && others.all(|other| {
-            other.picture.asset_id == copy.picture.asset_id || other.added_at > copy.added_at
-        });
+    let earliest = group.kept_is_earliest && copy.picture.asset_id == group.kept;
     let first = earliest.then(|| "最早收的".to_string());
     let words = first.into_iter().chain(stars(copy)).collect::<Vec<_>>();
     match words.is_empty() {
@@ -501,8 +571,11 @@ pub(super) struct Fact {
 pub(super) fn picture_facts(group: &SimilarGroup, picture: &DuplicatePicture) -> Vec<Fact> {
     let members = || group.members.iter();
     let area = pixels(picture);
-    let largest =
-        members().all(|other| pixels(other) <= area) && members().any(|other| pixels(other) < area);
+    // 有一张没读到宽高就说不出哪张大。
+    let read = members().all(|other| pixels(other).is_some());
+    let largest = read
+        && members().all(|other| pixels(other) <= area)
+        && members().any(|other| pixels(other) < area);
     let level = members().all(|other| pixels(other) == area);
     let heaviest = level
         && members().all(|other| other.size_bytes <= picture.size_bytes)

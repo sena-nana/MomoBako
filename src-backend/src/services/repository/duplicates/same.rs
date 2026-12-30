@@ -22,6 +22,11 @@ fn same_sql() -> String {
 }
 
 impl RepositoryState {
+    /// 不看这个资源库了：读引用的停下，记着的清掉。
+    pub fn forget_references(&self, repo_id: &str) {
+        references::forget(repo_id);
+    }
+
     /// 内容一样的有哪几组，占得多的在前。定过「都留着」的不在里面。
     pub fn list_same(&self, repo_id: &str) -> Result<SameFiles, String> {
         self.ensure_initialized()?;
@@ -58,9 +63,12 @@ impl RepositoryState {
         }
         let kinds = AssetKinds::load(self);
         if !same.groups.is_empty() {
-            let sets = Sets::load(self, &repo, &connection, &kinds).map_err(db_error)?;
+            let copies = same.groups.iter().flat_map(|group| &group.copies);
+            let paths: Vec<_> = copies.map(|copy| copy.picture.path.as_str()).collect();
+            let sets = Sets::load(self, &repo, &connection, &kinds, &paths).map_err(db_error)?;
+            same.reading = !sets.complete;
             for (group, files) in same.groups.iter_mut().zip(freed) {
-                sets.mark(&mut group.copies);
+                sets.mark(group.copies.iter_mut().map(|copy| &mut copy.picture));
                 // 会拆散别的东西的由用户逐组定，不算在全部并好里。
                 if group.torn_from(&group.kept).is_none() {
                     same.freeable += group.size_bytes * files;
@@ -176,7 +184,12 @@ fn arrange_copies(key: String, copies: Vec<Described>, root: &Path) -> Option<(S
         })
         .collect();
     copies.sort_by_cached_key(|(picture, added, ..)| collected_order(added, &picture.path));
-    let kept = &copies.first().filter(|_| copies.len() > 1)?.0;
+    let (kept, added, ..) = copies.first().filter(|_| copies.len() > 1)?;
+    let moment = |added: &str| OffsetDateTime::parse(added, &Rfc3339).ok();
+    let mut others = copies[1..].iter().map(|(_, other, ..)| moment(other));
+    let first = moment(added);
+    let kept_is_earliest =
+        first.is_some() && others.all(|other| other.is_some_and(|other| first < Some(other)));
     let (kept, size_bytes) = (kept.asset_id.clone(), kept.size_bytes);
     let mut numbers = HashMap::new();
     let mut files = 0;
@@ -195,7 +208,6 @@ fn arrange_copies(key: String, copies: Vec<Described>, root: &Path) -> Option<(S
                 added_at: Some(added),
                 rating,
                 collections: Vec::new(),
-                part_of: None,
             }
         })
         .collect();
@@ -203,6 +215,7 @@ fn arrange_copies(key: String, copies: Vec<Described>, root: &Path) -> Option<(S
         key,
         size_bytes,
         kept,
+        kept_is_earliest,
         copies,
     };
     Some((group, files))

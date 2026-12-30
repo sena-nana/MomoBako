@@ -21,9 +21,10 @@ use super::super::field_bind::StyleField;
 use super::super::files_view::PreviewLook;
 use super::super::files_view::style::{self, ButtonLook, Height, Inset};
 use super::super::operations::view::stacked_picture;
+use super::drawn::{Drawn, drawn};
 use super::same_view::want_thumbnails;
-use super::view::{DuplicateSignals, SHOWN};
-use super::words::{Fact, near_fact, picture_facts, stem};
+use super::view::DuplicateSignals;
+use super::words::{Fact, missed, near_fact, picture_facts, stem};
 use super::{DuplicateMessage, duplicate_message};
 use crate::backend::services::repository::{DuplicatePicture, SimilarGroup};
 use crate::theme_map::tiers::{self, Edge};
@@ -107,7 +108,7 @@ pub(super) fn compare(signals: DuplicateSignals) -> AnyView {
 /// 并排的几张。两张时一人一半，窗口窄了一起变窄；更多时排不下就换行。
 fn panes(signals: DuplicateSignals, group: &SimilarGroup) -> AnyView {
     let pair = group.members.len() <= 2;
-    let members = group.members.iter().take(SHOWN).enumerate();
+    let members = drawn(group).iter().enumerate();
     let panes = members.map(|(at, picture)| pane(signals, group, at, picture, pair));
     let panes = panes.collect::<Vec<_>>();
     widget(
@@ -139,7 +140,7 @@ fn pane(
         near.as_ref()
             .is_some_and(|near| near.0.pictures.managed_by.is_some())
     });
-    let asset_id = picture.asset_id.clone();
+    let (shown, asset_id) = (Drawn::of(group), picture.asset_id.clone());
     let look = if at == 0 { KEEP } else { KEEP_OTHER };
     let mut button = style::styled_button("留这张", None, look);
     crate::theme_map::control_weight(
@@ -154,9 +155,10 @@ fn pane(
         .prop::<String, fields::button::accessible_name>(move || spoken.clone())
         .key(format!("duplicate-keep-{key}"))
         .on_cx(move |_, _: &Activate, cx| {
-            cx.dispatch_program_all(duplicate_message(DuplicateMessage::KeepPicture(
-                asset_id.clone(),
-            )));
+            cx.dispatch_program_all(duplicate_message(DuplicateMessage::KeepPicture {
+                drawn: shown.clone(),
+                asset_id: asset_id.clone(),
+            }));
         });
     let mut title =
         style::text(name, 16.0, TextWeight::Bold, SemanticColorRole::Text, 24.0).truncating();
@@ -179,6 +181,18 @@ fn pane(
     .children((widget(title), keep));
     let facts = picture_facts(group, picture);
     let facts = facts.into_iter().map(fact).collect::<Vec<_>>();
+    // 不能并的库里不会移走，不提。
+    let part_of = picture.part_of.as_ref().filter(|_| !managed);
+    let missed = part_of.map(|part_of| {
+        let words = style::text(
+            missed(part_of),
+            13.0,
+            TextWeight::Regular,
+            SemanticColorRole::Warning,
+            19.0,
+        );
+        widget(style::wrapping(words)).key(format!("duplicate-missed-{key}"))
+    });
     widget(
         Stack::column(0.0)
             .min_width(LengthSpec::Px(0.0))
@@ -190,7 +204,7 @@ fn pane(
                 layout.flex_basis = Some(LengthSpec::Px(least));
             }),
     )
-    .children((stage(signals, picture), head, facts))
+    .children((stage(signals, picture), head, facts, missed))
     .key(format!("duplicate-pane-{key}"))
     .into_any()
 }
@@ -368,8 +382,7 @@ fn other(signals: DuplicateSignals, group: String) -> AnyView {
         want_thumbnails(signals, mounted, move || {
             signals.near.with(|near| {
                 let group = near.as_ref().and_then(|near| near.0.group(&group));
-                let members = group.iter().flat_map(|group| &group.members);
-                members.take(SHOWN).cloned().collect()
+                group.map(drawn).unwrap_or_default().to_vec()
             })
         });
     }
