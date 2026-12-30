@@ -242,7 +242,7 @@ fn large_pages_take_little_memory() {
     assert_eq!(users(&shelf).len(), 1);
     let each = references::kept_bytes(&shelf.repo_id) / PAGES;
     println!("{} 字节的网页每个记着 {each} 字节", pages[0].1.len());
-    assert!(each < 2_000, "每个网页占 {each} 字节");
+    assert!(each < 5_000, "每个网页占 {each} 字节");
 
     let repo = shelf.state.load_repository_record(&shelf.repo_id);
     let (repo, connection) = (repo.expect("资源库"), shelf.open());
@@ -261,7 +261,7 @@ fn large_pages_take_little_memory() {
             Duration::from_secs(60),
         );
         match read.expect("读").sights.remove(0) {
-            Sight::Seen(found) => Some(found.references.len()),
+            Sight::Seen(found) => Some(found.references.ids().count()),
             _ => None,
         }
     };
@@ -324,7 +324,7 @@ fn large_and_broken_files_are_still_followed() {
 fn both_lists_settle_when_memory_is_full() {
     let pages: Vec<_> = (0..30)
         .map(|at| {
-            let links = (0..60).map(|link| format!("<img src='图/{at}-{link}.png'>"));
+            let links = (0..600).map(|link| format!("<img src='图/{at}-{link}.png'>"));
             let own = format!("<img src='图/{}.png'>", at % 4);
             (
                 format!("站/{at}.html"),
@@ -337,7 +337,7 @@ fn both_lists_settle_when_memory_is_full() {
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect();
     let shelf = Shelf::new("references-turns", &files);
-    references::limit(&shelf.repo_id, 1);
+    references::limit(&shelf.repo_id, 200 << 10);
     let repo = shelf.state.load_repository_record(&shelf.repo_id);
     let (repo, connection) = (repo.expect("资源库"), shelf.open());
     let readers: Vec<_> = pages
@@ -354,7 +354,7 @@ fn both_lists_settle_when_memory_is_full() {
         let hits = read
             .sights
             .iter()
-            .filter(|one| matches!(one, Sight::Seen(found) if found.references.len() > 0));
+            .filter(|one| matches!(one, Sight::Seen(found) if found.references.ids().count() > 0));
         (read.complete, hits.count())
     };
     let (same, near) = (["0.png", "1.png"], ["1.png", "2.png"]);

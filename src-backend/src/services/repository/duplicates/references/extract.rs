@@ -16,7 +16,7 @@ const MOST_WORDS: usize = 32;
 const OUTSIDE: [&str; 6] = ["data:", "mailto:", "tel:", "blob:", "about:", "#"];
 
 /// 写着的一个引用。
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(in super::super) enum Written {
     /// 网址的写法：有 `%20`，后面可能跟着 `?` 和 `#`。
     Url(String),
@@ -50,7 +50,7 @@ impl Written {
 }
 
 /// 一条引用的一种读法。
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(in super::super) struct Alternative {
     pub(in super::super) written: Written,
     /// 指着的文件叫什么，[`path_key`] 的写法。
@@ -60,11 +60,13 @@ pub(in super::super) struct Alternative {
 /// 一条引用。读法说不准时有几种，有一种对得上就算找到了。
 pub(in super::super) type Reference = Vec<Alternative>;
 
-/// 收着挑出来的，太长的、指着外面的不要，重复的只留一个。
-#[derive(Default)]
-struct Picked(Vec<Reference>);
+/// 收挑出来的，来一条交一条，一个大文件里的几百万条不用攒着。
+pub(super) type Found<'a> = dyn FnMut(Reference) + 'a;
 
-impl Picked {
+/// 太长的、指着外面的不要，剩下的交出去。
+struct Picked<'a>(&'a mut Found<'a>);
+
+impl Picked<'_> {
     fn add(&mut self, readings: impl IntoIterator<Item = Written>) {
         let reference: Reference = readings
             .into_iter()
@@ -79,7 +81,7 @@ impl Picked {
             .filter(|alternative| !alternative.names.is_empty())
             .collect();
         if !reference.is_empty() {
-            self.0.push(reference);
+            (self.0)(reference);
         }
     }
 
@@ -99,12 +101,6 @@ impl Picked {
                 .filter(local)
                 .map(|text| Written::Url(text.to_string())),
         );
-    }
-
-    fn done(mut self) -> Vec<Reference> {
-        self.0.sort_unstable();
-        self.0.dedup();
-        self.0
     }
 }
 
@@ -129,28 +125,75 @@ fn clipped(text: &str) -> &str {
 }
 
 /// 网页：每个标签的每个属性，样式里的 `url(…)`，脚本里的字符串。哪个属性放的是网址不用认，不是的指不到文件。
-pub(super) fn page(text: &str) -> Vec<Reference> {
-    let mut picked = Picked::default();
-    tags(text, &mut picked);
-    picked.done()
+pub(super) fn page<'a>(text: &str, found: &'a mut Found<'a>) {
+    tags(text, true, &mut Picked(found));
 }
 
-/// 样式表：`url(…)` 和 `@import "…"`。
-pub(super) fn style(text: &str) -> Vec<Reference> {
-    let mut picked = Picked::default();
-    styles(text, &mut picked);
-    picked.done()
+/// 样式表：`url(…)`、`@import "…"` 和 `image-set("…" 1x)`。
+pub(super) fn style<'a>(text: &str, found: &'a mut Found<'a>) {
+    sheet(text, &mut Picked(found));
 }
 
-fn tags(text: &str, picked: &mut Picked) {
+/// 不知道从哪里断开的一段、写坏了的文件：自己在标签、样式、脚本还是注释里都不知道，凡是可能写着路径的地方都看。
+pub(super) fn loose<'a>(text: &str, found: &'a mut Found<'a>) {
+    anywhere(text, &mut Picked(found));
+}
+
+/// 两个引号之间的（分不清哪个是开头，三种引号各切一遍）、`url(…)`、等号后面没有引号的。
+/// 脚本也这样看：字符串里可以是一段网页，里面又有引号。
+fn anywhere(text: &str, picked: &mut Picked<'_>) {
+    styles(text, picked);
+    for quote in ['"', '\'', '`'] {
+        text.split(quote).for_each(|part| value(part, picked));
+        // 名字里有转义的引号，不能在那里切开。
+        if text.contains(&format!("\\{quote}")) {
+            let mut rest = text;
+            while let Some(end) = unescaped(rest, quote) {
+                value(&rest[..end], picked);
+                rest = &rest[end + 1..];
+            }
+            value(rest, picked);
+        }
+    }
     let mut rest = text;
+    while let Some(at) = rest.find('=') {
+        rest = &rest[at + 1..];
+        let bare = clipped(rest.trim_start());
+        let end = bare.find(|letter: char| {
+            matches!(letter, '>' | '"' | '\'' | '`') || letter.is_whitespace()
+        });
+        value(&bare[..end.unwrap_or(bare.len())], picked);
+    }
+}
+
+/// 不知道写在哪里的一个值：当成属性看，脚本和 JSON 里的转义解开了再看一遍。
+fn value(text: &str, picked: &mut Picked<'_>) {
+    if !text.contains('.') && !text.contains('\\') {
+        return;
+    }
+    attribute("", text, picked);
+    if text.contains('\\') {
+        attribute("", &unescape(text), picked);
+    }
+}
+
+/// `raw` 是照网页的规矩：注释跳过，样式和脚本里面的不是标签。
+fn tags(text: &str, raw: bool, picked: &mut Picked<'_>) {
+    let mut rest = text;
+    // 有一个注释没收尾，后面的也不会有。
+    let mut unclosed = false;
     while let Some(at) = rest.find('<') {
         rest = &rest[at + 1..];
-        if let Some(comment) = rest.strip_prefix("!--") {
-            rest = after(comment, "-->");
+        if let Some(comment) = rest.strip_prefix("!--").filter(|_| raw && !unclosed) {
+            let empty = ["->", ">"].iter().find_map(|end| comment.strip_prefix(end));
+            let closed = || comment.split_once("-->").map(|(_, after)| after);
+            let after = empty.or_else(closed);
+            unclosed = after.is_none();
+            // 没收尾的多半不是真的注释，后面的照看。
+            rest = after.unwrap_or(comment);
             continue;
         }
-        let named = rest.trim_start_matches('/');
+        let named = rest.trim_start_matches(['/', '?']);
         let name: String = named
             .chars()
             .take_while(char::is_ascii_alphanumeric)
@@ -160,7 +203,7 @@ fn tags(text: &str, picked: &mut Picked) {
         }
         let closing = named.len() < rest.len();
         rest = attributes(&named[name.len()..], picked);
-        if closing {
+        if closing || !raw {
             continue;
         }
         let inside = |rest: &str, name: &str| {
@@ -170,12 +213,12 @@ fn tags(text: &str, picked: &mut Picked) {
         match name.to_ascii_lowercase().as_str() {
             "script" => {
                 let end = inside(rest, "script");
-                strings(&rest[..end], picked);
+                anywhere(&rest[..end], picked);
                 rest = &rest[end..];
             }
             "style" => {
                 let end = inside(rest, "style");
-                styles(&rest[..end], picked);
+                sheet(&rest[..end], picked);
                 rest = &rest[end..];
             }
             _ => {}
@@ -184,7 +227,7 @@ fn tags(text: &str, picked: &mut Picked) {
 }
 
 /// 一个标签的属性，交回标签后面的。
-fn attributes<'a>(text: &'a str, picked: &mut Picked) -> &'a str {
+fn attributes<'a>(text: &'a str, picked: &mut Picked<'_>) -> &'a str {
     let mut rest = text;
     loop {
         let Some(at) = rest.find(['=', '>']) else {
@@ -211,14 +254,15 @@ fn attributes<'a>(text: &'a str, picked: &mut Picked) -> &'a str {
                 let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
                 let end = value.find(|letter: char| letter == '>' || letter.is_whitespace());
                 let end = end.unwrap_or(value.len());
-                attribute(name, &value[..end], picked);
+                // `<img src=a.png/>` 的斜杠是收尾的。
+                attribute(name, value[..end].trim_end_matches('/'), picked);
                 &value[end..]
             }
         };
     }
 }
 
-fn attribute(name: &str, value: &str, picked: &mut Picked) {
+fn attribute(name: &str, value: &str, picked: &mut Picked<'_>) {
     let value = entities(value);
     // 给页面自己用的，和画图软件记着的「自己叫什么」「导出到哪」，都不是用着别的文件。
     const OWN: [&str; 4] = [
@@ -244,6 +288,11 @@ fn attribute(name: &str, value: &str, picked: &mut Picked) {
     if is_outside(&value) {
         return;
     }
+    // `<meta http-equiv=refresh content="0; url=…">`。
+    let refresh = find_ignoring_case(clipped(&value), "url=");
+    if let Some(at) = refresh {
+        picked.url(value[at + 4..].trim_matches([' ', '"', '\'']));
+    }
     // srcset：几个地址隔着逗号，每个后面跟着多宽。文件名里也可以有逗号和空格，整段也算一种读法。
     for part in value.split(',').filter(|_| value.contains([',', ' '])) {
         let first = part.split_whitespace().next();
@@ -252,7 +301,13 @@ fn attribute(name: &str, value: &str, picked: &mut Picked) {
     picked.url(&value);
 }
 
-fn styles(text: &str, picked: &mut Picked) {
+/// 整张样式表：`image-set` 里可以只写引号。
+fn sheet(text: &str, picked: &mut Picked<'_>) {
+    styles(text, picked);
+    strings(text, picked);
+}
+
+fn styles(text: &str, picked: &mut Picked<'_>) {
     let mut rest = text;
     while let Some(at) = find_ignoring_case(rest, "url(") {
         rest = rest[at + 4..].trim_start();
@@ -320,7 +375,7 @@ fn plain_style(text: &str) -> String {
 }
 
 /// 引号里的都算，转义的引号不收尾；一行里没收尾的不算。
-fn strings(text: &str, picked: &mut Picked) {
+fn strings(text: &str, picked: &mut Picked<'_>) {
     let bytes = text.as_bytes();
     let mut at = 0;
     while at < bytes.len() {
@@ -334,37 +389,78 @@ fn strings(text: &str, picked: &mut Picked) {
             at += if bytes[at] == b'\\' { 2 } else { 1 };
         }
         if bytes.get(at) == Some(&quote) {
-            picked.url(text.get(start..at).unwrap_or_default());
+            let text = text.get(start..at).unwrap_or_default();
+            let plain = text.contains('\\') && text.len() <= LONGEST;
+            let plain = plain.then(|| unescape(text)).unwrap_or_default();
+            picked.urls(&[text, &plain]);
             at += 1;
         }
     }
 }
 
-/// 不管什么写法，两个引号之间的都算：断开的一段、写坏了的文件分不清哪个引号是开头。
-pub(super) fn quoted(text: &str) -> Vec<Reference> {
-    let mut picked = Picked::default();
-    for part in text.split(['"', '\'', '`']) {
-        if part.len() > LONGEST || !part.contains('.') {
-            continue;
+/// 脚本和 JSON 里的转义：`\/`、`\u6728`、`\u{6728}`、`\x2e`。认不出的去掉反斜杠。
+fn unescape(text: &str) -> String {
+    let mut units: Vec<u16> = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        units.extend(rest[..at].encode_utf16());
+        rest = &rest[at + 1..];
+        let code = |from: usize, length: usize| {
+            let digits = rest.get(from..from + length)?;
+            let hex = digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+            let code = u32::from_str_radix(digits, 16).ok().filter(|_| hex)?;
+            Some((code, from + length))
+        };
+        let (code, length) = match rest.as_bytes().first() {
+            Some(b'u') if rest[1..].starts_with('{') => {
+                let end = rest.bytes().take(9).position(|byte| byte == b'}');
+                let code = end.and_then(|end| code(2, end - 2));
+                (code.map(|(code, end)| (code, end + 1))).unzip()
+            }
+            Some(b'u') => code(1, 4).unzip(),
+            Some(b'x') => code(1, 2).unzip(),
+            _ => (None, None),
+        };
+        match code {
+            // 一个字拆成两个编号的，拼起来再解。
+            Some(code) if code <= 0xFFFF => units.push(code as u16),
+            Some(code) => {
+                let letter = char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER);
+                units.extend(letter.encode_utf16(&mut [0; 2]).iter());
+            }
+            None => {
+                let letter = rest.chars().next();
+                units.extend(
+                    letter
+                        .iter()
+                        .flat_map(|one| one.encode_utf16(&mut [0; 2]).to_vec()),
+                );
+            }
         }
-        let plain = part.contains('\\').then(|| format!("\"{part}\""));
-        let plain = plain.and_then(|part| serde_json::from_str::<String>(&part).ok());
-        picked.urls(&[part, plain.as_deref().unwrap_or_default()]);
+        let first = rest.chars().next().map_or(0, char::len_utf8);
+        rest = &rest[length.unwrap_or(first)..];
     }
-    picked.done()
+    units.extend(rest.encode_utf16());
+    String::from_utf16_lossy(&units)
 }
 
 /// Markdown：`](…)`、`[名字]: …`、`[[…]]`，和夹在里面的网页标签。
-pub(super) fn markdown(text: &str) -> Vec<Reference> {
-    let mut picked = Picked::default();
-    tags(text, &mut picked);
+///
+/// 代码里提到的 `<!--`、`<style>` 不是真的开头，网页标签不照注释、样式、脚本的规矩跳着看。
+pub(super) fn markdown<'a>(text: &str, found: &'a mut Found<'a>) {
+    let picked = &mut Picked(found);
+    tags(text, false, picked);
+    styles(text, picked);
+    if find_ignoring_case(text, "<script").is_some() {
+        anywhere(text, picked);
+    }
     let mut rest = text;
     while let Some(at) = rest.find("](") {
         rest = &rest[at + 2..];
         // 一个地址里不会再有一个 `](`，没配对的到那里为止。
         let line = clipped(rest).split('\n').next().unwrap_or_default();
         let line = line.split("](").next().unwrap_or_default();
-        destination(&line[..closing(line)], &mut picked);
+        destination(&line[..closing(line)], picked);
     }
     for line in text.lines() {
         let line = line.trim_start().trim_start_matches(['>', ' ']);
@@ -372,7 +468,7 @@ pub(super) fn markdown(text: &str) -> Vec<Reference> {
             .strip_prefix('[')
             .and_then(|line| line.split_once("]:"))
         {
-            destination(target, &mut picked);
+            destination(target, picked);
         }
     }
     rest = text;
@@ -387,7 +483,6 @@ pub(super) fn markdown(text: &str) -> Vec<Reference> {
         }
         rest = &rest[end..];
     }
-    picked.done()
 }
 
 /// 从 `(` 后面到配对的 `)`，里面的括号成对地跳过；没有配对的到最后。
@@ -408,7 +503,7 @@ fn closing(text: &str) -> usize {
 }
 
 /// `路径 "标题"` 或 `<路径>`。没有尖括号又带空格的不合规矩，但常见，整段也算一种读法。
-fn destination(text: &str, picked: &mut Picked) {
+fn destination(text: &str, picked: &mut Picked<'_>) {
     if text.len() > LONGEST {
         return;
     }
@@ -440,19 +535,23 @@ fn destination(text: &str, picked: &mut Picked) {
 }
 
 /// 插件说的写法。
-pub(super) fn declared(text: &str, syntax: &ReferenceSyntax) -> Result<Vec<Reference>, String> {
+pub(super) fn declared<'a>(
+    text: &str,
+    syntax: &ReferenceSyntax,
+    found: &'a mut Found<'a>,
+) -> Result<(), String> {
+    let picked = &mut Picked(found);
     match syntax {
         ReferenceSyntax::JsonPointers(pointers) => {
             let document: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-            let mut picked = Picked::default();
             for pointer in pointers {
                 let steps: Vec<_> = pointer.split('/').skip(1).collect();
                 values(&document, &steps, &mut |value| picked.url(value));
             }
-            Ok(picked.done())
         }
-        ReferenceSyntax::LineWords(words) => Ok(lines(text, words)),
+        ReferenceSyntax::LineWords(words) => lines(text, words, picked),
     }
+    Ok(())
 }
 
 /// 顺着一条路径走到底，`*` 是每一个。
@@ -489,8 +588,7 @@ fn values(value: &Value, steps: &[&str], found: &mut impl FnMut(&str)) {
 ///
 /// 文件名里可以有空格，前面又可以有 `-s 1 1 1` 这样的选项，几个选项各带几个数归格式管：有选项时从每个词起到行尾都算一种读法，
 /// 没有时整段算一种，每个词也各算一种（一行可以写几个文件）。
-fn lines(text: &str, words: &[String]) -> Vec<Reference> {
-    let mut picked = Picked::default();
+fn lines(text: &str, words: &[String], picked: &mut Picked<'_>) {
     let mut joined = String::new();
     for line in text.lines() {
         if let Some(start) = line.strip_suffix('\\') {
@@ -523,11 +621,6 @@ fn lines(text: &str, words: &[String]) -> Vec<Reference> {
         let readings = readings.into_iter().map(|text| text.trim_matches('"'));
         picked.add(readings.map(|text| Written::File(text.to_string())));
     }
-    picked.done()
-}
-
-fn after<'a>(text: &'a str, mark: &str) -> &'a str {
-    text.find(mark).map_or("", |at| &text[at + mark.len()..])
 }
 
 /// `mark` 是小写的 ASCII。

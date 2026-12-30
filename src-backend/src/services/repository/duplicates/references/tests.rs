@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// 挑出来的收成一串。
+fn all(pick: impl FnOnce(&mut extract::Found<'_>)) -> Vec<Reference> {
+    let mut found = Vec::new();
+    pick(&mut |reference| found.push(reference));
+    found
+}
+
+fn declared(text: &str, syntax: &ReferenceSyntax) -> Result<Vec<Reference>, String> {
+    let mut read = Ok(());
+    let found = all(|found| read = extract::declared(text, syntax, found));
+    read.map(|()| found)
+}
+
 /// `paths` 里被写着的指到的。
 fn found(folder: &str, written: Vec<Reference>, paths: &[&str]) -> Vec<String> {
     let names = paths.iter().map(|path| path_key(last(path))).collect();
@@ -67,7 +80,9 @@ fn only_what_is_outside_is_skipped() {
     let page = "<a href='https://a.test/图.png'><a href='HTTP://a.test/图.png'>\
         <img src='DATA:image/png;base64,图.png'><a href='mailto:a@图.png'><a href='#图.png'>";
     let named = |text: &str| {
-        let all = extract::page(text).into_iter().flatten();
+        let all = all(|found| extract::page(text, found))
+            .into_iter()
+            .flatten();
         all.flat_map(|one| one.names)
             .filter(|name| name == "图.png")
             .count()
@@ -110,7 +125,7 @@ fn a_page_names_files_in_many_places() {
         "十四.png",
     ];
     let library: Vec<_> = wanted.iter().copied().chain(["注释.png"]).collect();
-    let found = found("", extract::page(page), &library);
+    let found = found("", all(|found| extract::page(page, found)), &library);
     holds(&found, &wanted);
     assert!(!found.contains(&"注释.png".to_string()));
 }
@@ -132,7 +147,7 @@ fn markdown_links_pictures_and_notes() {
         "甲/十一.png",
     ];
     let library: Vec<_> = wanted.iter().copied().chain(["甲/八.png"]).collect();
-    let found = found("甲", extract::markdown(note), &library);
+    let found = found("甲", all(|found| extract::markdown(note, found)), &library);
     holds(&found, &wanted);
     assert!(
         !found.iter().any(|path| path.contains('八')),
@@ -144,7 +159,7 @@ fn markdown_links_pictures_and_notes() {
 fn declared_formats_are_read_as_the_plugin_says() {
     let words = ReferenceSyntax::LineWords(vec!["map_Kd".into(), "mtllib".into()]);
     let text = "newmtl a\nmap_Ka 别的.png\n MAP_KD -s 1 1 1 -bm 0.5 木 纹.png\nmap_Kd 长\\\n名.png\nmtllib a.mtl b.mtl\n";
-    let read = extract::declared(text, &words).expect("读得出");
+    let read = declared(text, &words).expect("读得出");
     let wanted = ["木 纹.png", "a.mtl", "b.mtl", "长 名.png"];
     let library: Vec<_> = wanted.iter().copied().chain(["别的.png"]).collect();
     let found_words = found("", read, &library);
@@ -153,12 +168,12 @@ fn declared_formats_are_read_as_the_plugin_says() {
 
     let pointers = ReferenceSyntax::JsonPointers(vec!["/images/*/uri".into(), "/main".into()]);
     let text = r#"{ "images": [{ "uri": "a.png" }, {}, { "uri": 3 }], "main": "b.bin", "other": "c.bin" }"#;
-    let read = extract::declared(text, &pointers).expect("读得出");
+    let read = declared(text, &pointers).expect("读得出");
     assert_eq!(
         found("", read, &["a.png", "b.bin", "c.bin"]),
         ["a.png", "b.bin"]
     );
-    assert!(extract::declared("{ 写坏了", &pointers).is_err());
+    assert!(declared("{ 写坏了", &pointers).is_err());
 }
 
 /// 乱写的、断在半截的都收得住。
@@ -191,11 +206,16 @@ fn broken_text_is_survived() {
         "url(\\110000 字)",
         "url(\\d800字)",
     ] {
-        extract::page(text);
-        extract::style(text);
-        extract::markdown(text);
+        for pick in [
+            extract::page,
+            extract::style,
+            extract::markdown,
+            extract::loose,
+        ] {
+            all(|found| pick(text, found));
+        }
         let words = ReferenceSyntax::LineWords(vec!["a".into()]);
-        extract::declared(text, &words).expect("没有就是空的");
+        declared(text, &words).expect("没有就是空的");
     }
 }
 
@@ -231,10 +251,15 @@ fn piles_of_open_marks_take_no_time() {
     ] {
         let text = mark.repeat(400_000 / mark.len());
         let began = std::time::Instant::now();
-        extract::page(&text);
-        extract::style(&text);
-        extract::markdown(&text);
-        extract::declared(&text, &words).expect("没有就是空的");
+        for pick in [
+            extract::page,
+            extract::style,
+            extract::markdown,
+            extract::loose,
+        ] {
+            all(|found| pick(&text, found));
+        }
+        declared(&text, &words).expect("没有就是空的");
         let took = began.elapsed();
         assert!(took < Duration::from_secs(4), "{mark:?} 用了 {took:?}");
     }
