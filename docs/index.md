@@ -16,6 +16,7 @@ MomoBako 是一个桌面资源库工作台，面向本地素材管理、文件�
 - [Nana 迁移边界](./nana-migration.md)：原生端的入口和运行命令、渲染和验收路径、服务和宿主事件边界、按领域列出的已接通能力、还没做和要靠设备验证的部分，以及怎么验证。
 - [Nana 壳层绑定式视图](./nana-shell-view.md)：常驻壳层的分块、路由、浮层和对话框框架、全局状态区，以及把一块区域改成常驻的约定。
 - [Nana 组件对应](./nana-component-map.md)：当前构建编译的 Nana 组件、产品用到的组件、旧框架对应、主题、图标和没有现成组件的部分。
+- [NanaUI 盘点](./nanaui-audit.md)：自己写的通用能力里哪些 NanaUI 已有、哪些该由 NanaUI 补、哪些不该换。
 - [行为和外观约定](./nana-behavior.md)：刷新、下载、任务进度、焦点、颜色和对话框这些看代码不容易看出来的约定。
 - [Nana 离屏验收证据](./nana-offscreen-evidence.md)：离屏验收的命令、场景和证据文件，`scene_shots` 按场景出图，以及实况视觉和点击测试。
 - 已归档，不再更新：[Nana 与 Vue 对照](./archive/nana-vue-parity.md)、[Nana 逻辑矩阵](./archive/nana-logic-matrix.md)。
