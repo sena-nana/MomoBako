@@ -34,6 +34,12 @@ pub(super) const SCENES: &[Scene] = &[
         model
     }),
     ("duplicates-near", || near_page(near_board())),
+    ("duplicates-near-reading", || {
+        near_page(SimilarPictures {
+            reading: true,
+            ..near_board()
+        })
+    }),
     ("duplicates-near-unfinished", unfinished_scene),
     ("duplicates-near-crowd", crowd_scene),
     ("duplicates-near-managed", || {
