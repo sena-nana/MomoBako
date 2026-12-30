@@ -16,7 +16,9 @@
 //!
 //! 手动合成的组跟着并过去，不算。一组里每份都在同一套里的，2 和 5 不算：并完那一套还有一份。
 
-use super::references::{self, path_key, Library, Reader, Reading, Readings, Reference, Written};
+use super::references::{
+    self, path_key, Library, Reader, Reading, Readings, Reference, Sight, Written,
+};
 use super::*;
 use crate::services::repository::entry_list::list_everything;
 use crate::services::repository::sync_neighbours::folder_of;
@@ -53,6 +55,8 @@ pub(super) struct Sets {
     users: Users,
     /// 引用都读过了。没有时后台还在读，过一会儿再问更全。
     pub(super) complete: bool,
+    /// 能读引用却没看全的，不知道它们用没用着这里的。
+    pub(super) unseen: Option<UnseenFiles>,
 }
 
 /// 谁用着要看的那几份。
@@ -86,6 +90,7 @@ impl Sets {
             folders: HashMap::new(),
             users: Users::default(),
             complete: true,
+            unseen: None,
         };
         let rows = list_everything(connection, repo, kinds, &found.whole)?;
         let names: HashSet<_> = copies.iter().map(|path| path_key(name_of(path))).collect();
@@ -126,7 +131,7 @@ impl Sets {
         for only in found.folders.values_mut() {
             *only = only.take().filter(|key| sets.contains_key(key));
         }
-        (found.users, found.complete) =
+        (found.users, found.complete, found.unseen) =
             Users::load(repo, connection, copies, readers, &names, &library)?;
         Ok(found)
     }
@@ -186,30 +191,51 @@ impl Users {
         mut readers: Vec<Reader>,
         names: &HashSet<String>,
         library: &Library,
-    ) -> Result<(Self, bool), rusqlite::Error> {
+    ) -> Result<(Self, bool, Option<UnseenFiles>), rusqlite::Error> {
         let mut found = Self::default();
         // 和重复的在同一个大文件夹里的先读，等不及读完时先知道的是最可能的。
         let top = |path: &str| path.split_once('/').map(|(top, _)| top.to_string());
         let tops: HashSet<_> = copies.iter().map(|path| top(path)).collect();
         let far = |reader: &Reader| !tops.contains(&top(&reader.path));
-        readers.sort_by_cached_key(|reader| (reader.reading != Reading::Guess, far(reader)));
+        // 同一个文件夹里的挨着，一样的引用不用重复看。
+        readers.sort_by_cached_key(|reader| {
+            let folder = folder_of(&reader.path).to_string();
+            (reader.reading != Reading::Guess, far(reader), folder)
+        });
         let copies: HashSet<_> = copies.iter().map(|path| path_key(path)).collect();
         let read = references::read_all(repo, connection, &readers, names, READING_WAIT)?;
-        for (reader, read) in readers.into_iter().zip(read.found) {
+        let mut unseen: Option<UnseenFiles> = None;
+        let mut followed = Followed::default();
+        for (reader, sight) in readers.into_iter().zip(read.sights) {
             let folder = folder_of(&reader.path);
             let user = User {
                 name: name_of(&reader.path).to_string(),
                 asset_id: reader.asset_id,
             };
+            if matches!(sight, Sight::Unseen) {
+                let files = unseen.get_or_insert_with(|| UnseenFiles {
+                    count: 0,
+                    name: user.name.clone(),
+                });
+                files.count += 1;
+            }
+            let Sight::Seen(seen) = sight else {
+                found.guess(folder, &user);
+                continue;
+            };
             // 有认不出的名字时，认得出的照算，认不出的按放在一起的猜。
-            if read.as_ref().is_none_or(|read| read.unsure) {
+            if seen.unsure {
                 found.guess(folder, &user);
             }
-            for reference in read.iter().flat_map(|read| read.references.iter()) {
-                found.follow(folder, reference, library, &copies, &user);
+            followed.enter(folder);
+            for id in seen.references.ids() {
+                let reference = read.references.get(id).filter(|_| followed.needs(id));
+                if let Some(reference) = reference {
+                    found.follow(folder, reference, library, &copies, &user);
+                }
             }
         }
-        Ok((found, read.complete))
+        Ok((found, read.complete, unseen))
     }
 
     /// 不知道它用着哪几个，放在一起的都可能。
@@ -292,6 +318,30 @@ impl Users {
         let near = self.guessed.get(own).into_iter().chain(above).chain(around);
         let user = near.flatten().find(another)?;
         Some(part_of(user, PartLink::Beside))
+    }
+}
+
+/// 一个文件夹里哪几条引用已经看过几次了。同一个文件夹里一样的引用指着一样的几份，看过 [`MOST_USERS`] 个文件的就够了；
+/// 几千页互相链接时，几千万条里只有几千条要真的去对。
+#[derive(Default)]
+struct Followed {
+    folder: String,
+    times: HashMap<u32, usize>,
+}
+
+impl Followed {
+    fn enter(&mut self, folder: &str) {
+        if self.folder != folder {
+            self.folder = folder.to_string();
+            self.times.clear();
+        }
+    }
+
+    /// 这个文件的这一条还要不要看。
+    fn needs(&mut self, id: u32) -> bool {
+        let times = self.times.entry(id).or_default();
+        *times += 1;
+        *times <= MOST_USERS
     }
 }
 

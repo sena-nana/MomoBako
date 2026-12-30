@@ -10,6 +10,7 @@ use super::super::{FilesEffect, acceptance_scene};
 use super::*;
 use crate::backend::services::repository::{
     DuplicateMergeFailure, OperationAction, OperationOutcome, OperationRequest, PartLink, PartOf,
+    UnseenFiles,
 };
 
 /// 列表读取交出去了几次：一样的、看着像的。
@@ -551,6 +552,61 @@ fn an_unfinished_reading_is_told_in_the_group() {
         near.reading = reading;
         let harness = ShellHarness::mount_at(near_page(near), 1440.0, 900.0);
         assert_eq!(told(&harness), usize::from(reading));
+    }
+}
+
+/// 有打不开的文件时照实说是哪个，不能全部并好；不是还在看，不一直问。单并一组照样能用。
+#[test]
+fn a_file_that_cannot_be_seen_is_named() {
+    let unseen = |count| {
+        Some(UnseenFiles {
+            count,
+            name: "说明.html".into(),
+        })
+    };
+    let mut files = board(0);
+    files.unseen = unseen(1);
+    let mut model = same_page(files.clone());
+    assert_eq!(due_in(&model), None, "不用再问");
+    model.files.take_effects();
+    send(&mut model, DuplicateMessage::MergeAll);
+    assert!(merge(&mut model).is_none());
+    send(&mut model, DuplicateMessage::MergeOne("face".into()));
+    assert!(merge(&mut model).is_some());
+    let told = |harness: &ShellHarness, words: &str| {
+        let nodes = harness.nodes().into_iter().map(|node| format!("{node:?}"));
+        nodes.filter(|node| node.contains(words)).count()
+    };
+    let harness = ShellHarness::mount_at(same_page(files), 1440.0, 900.0);
+    assert!(!visible(&harness, "duplicate-merge-all"));
+    assert_eq!(told(&harness, "「说明.html」打不开或者太大"), 1);
+    assert_eq!(told(&harness, "成套东西"), 0, "一处只说一样");
+    let mut near = near_board();
+    near.unseen = unseen(3);
+    let harness = ShellHarness::mount_at(near_page(near), 1440.0, 900.0);
+    assert_eq!(told(&harness, "「说明.html」等 3 个文件打不开或者太大"), 1);
+}
+
+/// 窗口窄、名字长时句子在里面折行，不伸到外面去。
+#[test]
+fn a_long_sentence_stays_inside_the_page() {
+    let scenes = ["same", "near"].map(|page| format!("duplicates-{page}-unseen"));
+    for (scene, (width, height)) in scenes
+        .iter()
+        .flat_map(|scene| [(960.0, 640.0), (1440.0, 900.0)].map(|size| (scene, size)))
+    {
+        let model = acceptance_scene(scene);
+        let harness = ShellHarness::mount_at(model, width, height);
+        let nodes = harness.nodes();
+        let mut said = nodes
+            .iter()
+            .filter(|node| format!("{node:?}").contains("不知道用没用着"));
+        let bounds = said.next().expect("画出来了").bounds;
+        assert!(
+            bounds.x + bounds.width <= width,
+            "{scene} {width}：{bounds:?}"
+        );
+        assert!(bounds.width > 400.0, "不挤成一条：{bounds:?}");
     }
 }
 

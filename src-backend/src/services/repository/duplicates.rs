@@ -18,6 +18,8 @@
 use super::*;
 
 mod analysis;
+#[cfg(test)]
+mod bounds_tests;
 mod combine;
 #[cfg(test)]
 mod coverage_tests;

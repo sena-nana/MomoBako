@@ -117,6 +117,16 @@ impl RepositoryState {
                 "还没看完有没有别的文件用着它们，没有动。过一会儿再试，或者逐组并".to_string(),
             );
         }
+        if let Some(UnseenFiles { count, name }) = &sets.unseen {
+            let name = short_name(name);
+            let files = match count {
+                1 => format!("「{name}」"),
+                count => format!("「{name}」等 {count} 个文件"),
+            };
+            return Err(format!(
+                "{files}打不开或者太大，不知道用没用着要移走的，要逐组定。一组都没有动"
+            ));
+        }
         for group in &request.groups {
             let ids = members(group);
             let copies = ids.iter().filter_map(|id| described.remove(id));
@@ -125,7 +135,7 @@ impl RepositoryState {
             let mut gone = copies.iter().filter(|copy| copy.asset_id != group.keep);
             let needed = gone.find_map(|copy| Some((&copy.path, copy.part_of.as_ref()?)));
             if let Some((path, part_of)) = needed {
-                let name = &part_of.name;
+                let name = short_name(&part_of.name);
                 let why = match part_of.link {
                     PartLink::Member => format!("「{path}」是「{name}」里的"),
                     PartLink::Uses => format!("「{name}」用着「{path}」"),

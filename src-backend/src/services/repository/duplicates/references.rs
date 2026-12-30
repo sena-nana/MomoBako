@@ -1,37 +1,39 @@
 //! 一个文件里写着用到哪些别的文件：读一遍，把写着的相对路径化成资源库里的路径。
 //!
 //! 怎么读归格式管：网页、样式表和 Markdown 宿主自己画，自己读；别的格式由插件清单的 `contributes.nearbyFiles`
-//! 说（[`NearbyFiles`]）。读不出的（二进制、写坏了、太大）交回空，由 `part_of` 看放在一起的有谁；不是 UTF-8 的照样读
-//! （[`decode`]），有认不出的名字时两样都算。
+//! 说（[`NearbyFiles`]）。不是 UTF-8 的照样读（[`decode`]），大的分段读（[`scan`]），写坏了的、有认不出的名字的
+//! 读多少算多少，再按放在一起的猜。打不开、大得离谱、记不下的是没看全（[`Sight::Unseen`]），不能当成没用着谁。
 //!
-//! 文件在后台读（[`Working`]），列表最多等一会儿，没读完的先按读不出算，读完的下次用得上；有操作要独占这个库时马上停，
+//! 文件在后台读（[`Working`]），列表最多等一会儿，没读完的先按猜的算，读完的下次用得上；有操作要独占这个库时马上停，
 //! 换了资源库也停。读过的按素材和它的内容记着，占的内存有上限（[`kept`]）。
 
 mod decode;
 mod extract;
 mod kept;
+mod pool;
+mod scan;
 
 use std::collections::BTreeSet;
-use std::io::Read as _;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Instant;
 
 use unicode_normalization::{is_nfc, UnicodeNormalization};
 
 pub(super) use self::extract::{Alternative, Reference, Written};
 #[cfg(test)]
-pub(super) use self::kept::bytes_of as kept_bytes;
-pub(super) use self::kept::{forget, Found};
-use self::kept::{hash_of, Place, Wanted};
+pub(super) use self::kept::{bytes_of as kept_bytes, limit};
+pub(super) use self::kept::{forget, Sight};
+use self::kept::{hash_of, Keeping, Outcome, Place};
+pub(super) use self::pool::References;
+use self::scan::Unread;
 use super::analysis::CONTENT_KEY;
 use super::*;
 use crate::services::repository::background::{self, Working};
 use crate::services::repository::plugin::{NearbyFiles, ReferenceSyntax};
 use crate::services::repository::whole_folder::ancestors;
 
-/// 一个文件最多读这么大，更大的（几百兆的 OBJ、把贴图塞在里面的 glTF）按读不出算。
-const MOST_BYTES: u64 = 8 << 20;
 /// 这种活的名字，一个库同时只有一个线程在读。
-const JOB: &str = "references";
+pub(super) const JOB: &str = "references";
 /// 等后台读时隔多久看一眼。
 const LOOK: Duration = Duration::from_millis(5);
 
@@ -96,18 +98,12 @@ pub(super) struct Reader {
     pub(super) reading: Reading,
 }
 
-/// 一个文件里读到的全部。
-struct Read {
-    references: Vec<Reference>,
-    /// 有认不出的名字，不知道指着谁。
-    unsure: bool,
-}
-
 /// 一批文件读到的，次序和要的一样。
 pub(super) struct AllRead {
-    /// 读不出的、还没读的是空的。只留了指着要找的那些的。
-    pub(super) found: Vec<Option<Found>>,
-    /// 都读过了。没有时还在后台读，过一会儿再问就更全。
+    pub(super) sights: Vec<Sight>,
+    /// `sights` 里的编号各是哪一条。
+    pub(super) references: References,
+    /// 都轮到过了。没有时还在后台读，过一会儿再问就更全。
     pub(super) complete: bool,
 }
 
@@ -119,100 +115,148 @@ pub(super) fn read_all(
     names: &HashSet<String>,
     wait: Duration,
 ) -> Result<AllRead, rusqlite::Error> {
-    let files = files(repo, connection, readers)?;
-    let marks: Vec<u64> = readers
+    // 读不出的不用记着。
+    let readable: Vec<_> = readers
+        .iter()
+        .filter(|reader| reader.reading != Reading::Guess)
+        .collect();
+    let files = files(repo, connection, &readable)?;
+    let marks: Vec<u64> = readable
         .iter()
         .map(|reader| {
             let content = files.get(&reader.asset_id).map(|(content, _)| content);
             hash_of(&(&reader.asset_id, content, &reader.reading))
         })
         .collect();
-    let wanted = Arc::new(Wanted::of(names));
-    let place = Place::open(&repo.summary.repo_id);
+    let place = Place::open(&repo.summary.repo_id, names, &marks);
     let deadline = Instant::now() + wait;
     let mut complete = false;
     let mut started = false;
-    loop {
-        // 等着的时候换了资源库，不用再读。
-        let Some(left) = place.missing(&marks, &wanted) else {
-            break;
-        };
-        if left.is_empty() {
-            complete = true;
-            break;
-        }
-        if Instant::now() >= deadline && started {
+    // 上一回自己去读时还剩几个。读过一回一个都没少的（线程起不来），这次不再试。
+    let mut before = None;
+    // 等着的时候换了资源库，不用再读。
+    while let Some(missing) = place.missing(&marks) {
+        complete = missing.unread.is_empty();
+        let nothing = complete && missing.again.is_empty();
+        if nothing || (started && (complete || Instant::now() >= deadline)) {
             break;
         }
         let Some(database) = connection.path().filter(|path| !path.is_empty()) else {
             break;
         };
         let database = Path::new(database);
+        if before == Some(missing.unread.len()) {
+            break;
+        }
         if let Some(working) = Working::claim(database, JOB) {
             started = true;
+            before = Some(missing.unread.len());
+            let left = missing.unread.into_iter().chain(missing.again);
             let jobs: Vec<_> = left
-                .into_iter()
                 .map(|at| {
-                    let file = files
-                        .get(&readers[at].asset_id)
-                        .map(|(_, file)| file.clone());
-                    (marks[at], readers[at].clone(), file)
+                    let file = files.get(&readable[at].asset_id);
+                    let file = file.map(|(_, file)| file.clone());
+                    (marks[at], readable[at].clone(), file)
                 })
                 .collect();
-            let (place, wanted) = (place.clone(), wanted.clone());
-            working.spawn(move |working| read_in_background(working, &place, &wanted, jobs));
+            let place = place.clone();
+            working.spawn(move |working| read_in_background(working, &place, jobs));
         } else if background::is_running(database, JOB) {
             started = true;
         } else {
             // 有操作要独占这个库，不占着文件。
             break;
         }
-        while background::is_running(database, JOB) && Instant::now() < deadline {
+        // 只是再试先前打不开的，不等：没看全已经说了，试成了下次就知道。
+        while !complete && background::is_running(database, JOB) && Instant::now() < deadline {
             thread::sleep(LOOK);
         }
     }
+    let (sights, references) = place.sights(&marks);
+    let mut known = sights.into_iter();
+    let sight = |reader: &Reader| match reader.reading {
+        Reading::Guess => Sight::Guess,
+        _ => known.next().unwrap_or(Sight::Waiting),
+    };
     Ok(AllRead {
-        found: place.found(&marks, &wanted),
+        sights: readers.iter().map(sight).collect(),
+        references,
         complete,
     })
 }
 
-/// 一个一个读，读一个记一个，叫停就停。读不出的最后一起记一条日志。
-fn read_in_background(
-    working: &Working,
-    place: &Place,
-    wanted: &Wanted,
-    jobs: Vec<(u64, Reader, Option<PathBuf>)>,
-) {
-    let (mut unreadable, mut example) = (0_usize, None);
+/// 一个一个读，读一个记一个，叫停、换了资源库、满了就停。没看全的、记不下的，最后各记一条日志。
+fn read_in_background(working: &Working, place: &Place, jobs: Vec<(u64, Reader, Option<PathBuf>)>) {
+    let (mut unread, mut squeezed, mut read) = (HashMap::new(), 0_usize, 0_usize);
+    let count = jobs.len();
+    let mut full = false;
+    // 大文件每读一段也看一眼。
+    let stopped = || working.stopped() || !place.is_open();
     for (mark, reader, file) in jobs {
-        if working.stopped() {
-            break;
-        }
-        let read = match &file {
-            Some(file) => read(file, &reader),
-            None => Err(Unread::Closed("不在库里了".to_string())),
+        let outcome = match file {
+            Some(file) => {
+                let reading = || scan::read(&file, &reader.reading, &place.looked, &stopped);
+                // 读一个文件时崩溃的，下次还是会崩，不能让它挡着后面的。
+                catch_unwind(AssertUnwindSafe(reading)).map_err(|_| ())
+            }
+            None => Ok(Err(Unread::Gone("不在库里了".to_string()))),
         };
-        if let Err(Unread::Broken(error) | Unread::Closed(error)) = &read {
-            unreadable += 1;
-            example.get_or_insert_with(|| (reader.path, error.clone()));
-        }
-        let read = match read {
-            Ok(read) => Ok(Some(read)),
-            Err(Unread::Closed(error)) => Err(error),
-            Err(Unread::Broken(_) | Unread::Never) => Ok(None),
+        let (why, error, outcome) = match outcome {
+            Ok(Ok(read)) => (None, String::new(), Outcome::Read(read)),
+            Ok(Err(Unread::Stopped)) => break,
+            Ok(Err(Unread::Gone(error))) => (Some("gone"), error, Outcome::Gone { again: true }),
+            Ok(Err(Unread::Closed(error))) => {
+                (Some("closed"), error, Outcome::Unseen { again: true })
+            }
+            Ok(Err(Unread::TooLarge)) => {
+                let error = "文件太大，或者写着的引用太多".to_string();
+                (Some("tooLarge"), error, Outcome::Unseen { again: false })
+            }
+            Err(()) => {
+                let error = "读的时候崩溃".to_string();
+                (Some("panicked"), error, Outcome::Unseen { again: false })
+            }
         };
-        if !place.keep(mark, &read, wanted) {
-            break;
+        if let Some(why) = why {
+            let (count, _) = unread.entry(why).or_insert((0_usize, (reader.path, error)));
+            *count += 1;
         }
+        match place.keep(mark, outcome) {
+            Keeping::Whole => {}
+            Keeping::Squeezed => squeezed += 1,
+            Keeping::Full => {
+                full = true;
+                break;
+            }
+            Keeping::Gone => break,
+        }
+        read += 1;
     }
-    if let Some((path, error)) = example {
+    for (why, (count, (path, error))) in unread {
+        crate::app_log!(
+            "warn",
+            "repository.duplicates",
+            "referencesUnseen",
+            "有些文件没看全用到了哪些别的文件。",
+            serde_json::json!({ "why": why, "count": count, "path": path, "error": error })
+        );
+    }
+    if squeezed > 0 {
         crate::app_log!(
             "info",
             "repository.duplicates",
-            "referencesUnreadable",
-            "有些文件读不出用到了哪些别的文件，按放在一起的算。",
-            serde_json::json!({ "count": unreadable, "path": path, "error": error })
+            "referenceNamesDropped",
+            "记不下所有文件写到的名字，只留了指着重复件的引用，要找的换了会重读。",
+            serde_json::json!({ "count": squeezed })
+        );
+    }
+    if full {
+        crate::app_log!(
+            "warn",
+            "repository.duplicates",
+            "referencesFull",
+            "记着的引用到上限了，剩下的文件算没看全，重复的要逐组定。",
+            serde_json::json!({ "count": count - read })
         );
     }
 }
@@ -221,7 +265,7 @@ fn read_in_background(
 fn files(
     repo: &RepositoryRecord,
     connection: &Connection,
-    readers: &[Reader],
+    readers: &[&Reader],
 ) -> Result<HashMap<String, (String, PathBuf)>, rusqlite::Error> {
     let root = Path::new(&repo.summary.path);
     let ids: Vec<_> = readers.iter().map(|reader| &reader.asset_id).collect();
@@ -239,67 +283,6 @@ fn files(
             Ok((row.get(0)?, (row.get(1)?, file)))
         })?
         .collect()
-}
-
-/// 为什么读不出。
-enum Unread {
-    /// 这种格式就没法读。
-    Never,
-    /// 写坏了、太大、是二进制，内容不变就还是读不出。
-    Broken(String),
-    /// 一时打不开。
-    Closed(String),
-}
-
-/// 读一个文件里的引用。
-fn read(file: &Path, reader: &Reader) -> Result<Read, Unread> {
-    if reader.reading == Reading::Guess {
-        return Err(Unread::Never);
-    }
-    let bytes = bytes_of(file).map_err(Unread::Closed)?;
-    if bytes.len() as u64 > MOST_BYTES {
-        return Err(Unread::Broken("文件太大".to_string()));
-    }
-    let texts = decode::readings(&bytes).map_err(Unread::Broken)?;
-    let mut references = Vec::new();
-    let mut failed = None;
-    for text in &texts {
-        match &reader.reading {
-            Reading::Page => references.extend(extract::page(text)),
-            Reading::Style => references.extend(extract::style(text)),
-            Reading::Markdown => references.extend(extract::markdown(text)),
-            Reading::Declared(syntax) => match extract::declared(text, syntax) {
-                Ok(found) => references.extend(found),
-                Err(error) => failed = Some(error),
-            },
-            Reading::Guess => {}
-        }
-    }
-    if let Some(error) = failed {
-        return Err(Unread::Broken(error));
-    }
-    if texts.len() > 1 {
-        references.sort_unstable();
-        references.dedup();
-    }
-    let garbled = |text: &str| text.contains(char::REPLACEMENT_CHARACTER);
-    let mut all = references.iter().flatten();
-    let unsure =
-        all.any(|one| garbled(one.written.text()) || one.names.iter().any(|name| garbled(name)));
-    Ok(Read { references, unsure })
-}
-
-/// 读到上限多一个字节为止，看得出超没超。
-fn bytes_of(file: &Path) -> Result<Vec<u8>, String> {
-    let info = fs::metadata(file).map_err(io_error)?;
-    if !info.is_file() {
-        return Err("不是普通文件".to_string());
-    }
-    let mut bytes = Vec::new();
-    let opened = fs::File::open(file).map_err(io_error)?;
-    let read = opened.take(MOST_BYTES + 1).read_to_end(&mut bytes);
-    read.map_err(io_error)?;
-    Ok(bytes)
 }
 
 /// 比路径用的写法：不分大小写，同一个字的两种编码当成一样。区分大小写的系统上最多多问用户一句。

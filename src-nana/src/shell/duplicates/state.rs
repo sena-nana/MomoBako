@@ -57,7 +57,9 @@ impl SameList {
     pub(super) fn together(&self, chosen: &HashMap<String, String>) -> Together {
         let mut sum = Together::default();
         for group in &self.files.groups {
-            if group.torn_from(kept(chosen, group)).is_some() {
+            // 有没看全的文件时哪一组都说不准。
+            let unseen = self.files.unseen.is_some();
+            if unseen || group.torn_from(kept(chosen, group)).is_some() {
                 sum.apart += 1;
             } else {
                 sum.groups += 1;

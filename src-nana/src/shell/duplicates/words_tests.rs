@@ -121,7 +121,7 @@ fn how_sure_a_set_is_follows_how_it_was_known() {
 /// 一次画不完的写清一共几张、先比几张、剩几张，进回收站的只有画出来的。
 #[test]
 fn a_large_group_says_how_many_are_left() {
-    let words = compared(&crowd(40).groups[0], Closeness::Very, None, false);
+    let words = compared(&crowd(40).groups[0], Closeness::Very, None, "");
     assert!(
         words[0].ends_with("一共 40 张，先比画出来的 24 张，剩下 16 张留在组里接着比。"),
         "{}",
@@ -194,7 +194,7 @@ fn only_facts_that_were_read_are_told() {
         ]
     );
     let poster = &list.groups[0];
-    let words = compared(poster, Closeness::Very, None, false);
+    let words = compared(poster, Closeness::Very, None, "");
     assert_eq!(
         words,
         [
@@ -220,7 +220,7 @@ fn only_facts_that_were_read_are_told() {
     };
     assert_eq!(near_fact(&unknown), "");
     assert_eq!(
-        compared(&unknown, Closeness::Somewhat, None, false)[0].find("大"),
+        compared(&unknown, Closeness::Somewhat, None, "")[0].find("大"),
         None
     );
 }
@@ -231,7 +231,7 @@ fn an_unread_size_is_not_zero() {
     let mut poster = near_board().groups[0].clone();
     (poster.members[1].width, poster.members[1].height) = (None, None);
     poster.facts.same_pixels = None;
-    let words = compared(&poster, Closeness::Very, None, false);
+    let words = compared(&poster, Closeness::Very, None, "");
     assert_eq!(words[0], "看着一样。");
     let facts = picture_facts(&poster, &poster.members[0]);
     assert!(!facts[0].strong);
@@ -247,4 +247,44 @@ fn the_earliest_copy_is_told_by_the_backend() {
     group.kept_is_earliest = false;
     group.copies[1].added_at = Some("2026-01-01T07:00:00+08:00".into());
     assert_eq!(words_of(&group).1[0].note, "没有标签");
+}
+
+/// 名字很长时缩短中间，最后「要逐组定」不会被挤出去。
+#[test]
+fn a_long_name_keeps_both_ends() {
+    let long = format!("{}第三版 定稿.html", "夏日企划的网页说明".repeat(9));
+    assert!(long.chars().count() >= 90);
+    let files = |name: &str, count| UnseenFiles {
+        count,
+        name: name.into(),
+    };
+    assert_eq!(
+        unseen(&files(&long, 1)),
+        "「夏日企划的网页说明夏日企划…三版 定稿.html」打不开或者太大，不知道用没用着它们，要逐组定。"
+    );
+    assert!(
+        unseen(&files(&long, 12))
+            .starts_with("「夏日企划的网页说明夏日企划…三版 定稿.html」等 12 个文件")
+    );
+    assert!(unseen(&files("说明.html", 1)).starts_with("「说明.html」打不开"));
+    let doubtful = SimilarPictures {
+        unseen: Some(files(&long, 1)),
+        ..SimilarPictures::default()
+    };
+    assert_eq!(doubt(&doubtful).chars().count(), 24 + 2 + 18);
+}
+
+#[test]
+fn short_names_stay_short() {
+    for name in [
+        "字".repeat(24),
+        "字".repeat(300),
+        format!("{}.{}", "a".repeat(40), "b".repeat(40)),
+        format!("{}.photoshop", "字".repeat(80)),
+        format!(".{}", "字".repeat(80)),
+    ] {
+        let short = short_name(&name);
+        assert_eq!(short.chars().count(), 24, "{short}");
+    }
+    assert!(short_name(&format!("{}.photoshop", "字".repeat(80))).ends_with("字字字.photoshop"));
 }

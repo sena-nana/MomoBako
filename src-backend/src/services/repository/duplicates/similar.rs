@@ -49,12 +49,13 @@ impl RepositoryState {
                 members: members.into_iter().map(|member| member.picture).collect(),
             });
         }
-        let mut reading = false;
+        let (mut reading, mut unseen) = (false, None);
         if !groups.is_empty() {
             let members = groups.iter().flat_map(|group| &group.members);
             let paths: Vec<_> = members.map(|picture| picture.path.as_str()).collect();
             let sets = Sets::load(self, &repo, &connection, &kinds, &paths).map_err(db_error)?;
             reading = !sets.complete;
+            unseen = sets.unseen.clone();
             for group in &mut groups {
                 sets.mark(group.members.iter_mut());
             }
@@ -64,6 +65,7 @@ impl RepositoryState {
             pending,
             total,
             reading,
+            unseen,
             managed_by: managed_by(&repo),
         })
     }

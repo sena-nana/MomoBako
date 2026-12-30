@@ -96,6 +96,35 @@ impl SameGroup {
     }
 }
 
+/// 一句话里最多写一个文件名的这么多个字，再长会把后面要紧的话挤出去。
+const SHORT_NAME: usize = 24;
+
+/// 太长的文件名缩短：中间省略，开头、结尾几个字和扩展名留着。
+pub fn short_name(name: &str) -> String {
+    let count = name.chars().count();
+    if count <= SHORT_NAME {
+        return name.to_string();
+    }
+    let extension = name
+        .rsplit_once('.')
+        .map_or(0, |(_, end)| end.chars().count() + 1);
+    // 点后面很长的不是扩展名。
+    let extension = if extension > 10 { 0 } else { extension };
+    let end = (extension + 3).max(10);
+    let front = name.chars().take(SHORT_NAME - 1 - end);
+    let end = name.chars().skip(count - end);
+    front.chain(['…']).chain(end).collect()
+}
+
+/// 能读引用的格式里没看全的：打不开、大得看不完，或者太多了记不下。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnseenFiles {
+    pub count: usize,
+    /// 其中一个的文件名。
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SameFiles {
@@ -109,6 +138,9 @@ pub struct SameFiles {
     pub similar_pending: usize,
     /// 引用还没读完，有的 `part_of` 还说不出来，过一会儿再问。
     pub reading: bool,
+    /// 能读引用却没看全的文件。有的话不知道它们用没用着列出来的，不能全部并好。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<UnseenFiles>,
     /// 文件归来源自己管时，来源的名字：能看、能说都留着，不能并。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed_by: Option<String>,
@@ -175,6 +207,9 @@ pub struct SimilarPictures {
     pub total: usize,
     /// 引用还没读完，有的 `part_of` 还说不出来，过一会儿再问。
     pub reading: bool,
+    /// 能读引用却没看全的文件。有的话不知道它们用没用着列出来的，不能全部并好。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<UnseenFiles>,
     /// 文件归来源自己管时，来源的名字：能看、能说都留着，不能并。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed_by: Option<String>,

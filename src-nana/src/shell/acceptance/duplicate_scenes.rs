@@ -4,7 +4,7 @@
 
 use crate::backend::services::repository::{
     CollectionName, DuplicatePicture, PartLink, PartOf, SameCopy, SameFiles, SameGroup,
-    SimilarFacts, SimilarGroup, SimilarPictures,
+    SimilarFacts, SimilarGroup, SimilarPictures, UnseenFiles,
 };
 
 use super::super::duplicates::{Drawn, DuplicateEffect, DuplicateMessage, duplicate_message};
@@ -26,6 +26,12 @@ pub(super) const SCENES: &[Scene] = &[
         })
     }),
     ("duplicates-same-managed", || same_page(managed())),
+    ("duplicates-same-unseen", || {
+        same_page(SameFiles {
+            unseen: long_named(),
+            ..board(35)
+        })
+    }),
     ("duplicates-same-empty", || same_page(SameFiles::default())),
     ("duplicates-loading", open),
     ("duplicates-failed", || {
@@ -45,6 +51,12 @@ pub(super) const SCENES: &[Scene] = &[
     ("duplicates-near-managed", || {
         near_page(SimilarPictures {
             managed_by: Some("Eagle 资源库".into()),
+            ..near_board()
+        })
+    }),
+    ("duplicates-near-unseen", || {
+        near_page(SimilarPictures {
+            unseen: long_named(),
             ..near_board()
         })
     }),
@@ -345,6 +357,7 @@ pub(in crate::shell) fn board(more: usize) -> SameFiles {
         similar_count: Some(64),
         similar_pending: 0,
         reading: false,
+        unseen: None,
         managed_by: None,
     }
 }
@@ -354,6 +367,14 @@ fn managed() -> SameFiles {
         managed_by: Some("Eagle 资源库".into()),
         ..board(0)
     }
+}
+
+/// 没看全的那一个名字有九十个字。
+fn long_named() -> Option<UnseenFiles> {
+    Some(UnseenFiles {
+        count: 12,
+        name: format!("{}第三版 定稿.html", "夏日企划的网页说明".repeat(9)),
+    })
 }
 
 /// 画板上看着像的六组。
@@ -431,6 +452,7 @@ pub(in crate::shell) fn near_board() -> SimilarPictures {
         pending: 0,
         total: 1284,
         reading: false,
+        unseen: None,
         managed_by: None,
     }
 }
