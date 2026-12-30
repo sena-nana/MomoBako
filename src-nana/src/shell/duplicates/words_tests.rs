@@ -245,3 +245,43 @@ fn the_earliest_copy_is_told_by_the_backend() {
     group.copies[1].added_at = Some("2026-01-01T07:00:00+08:00".into());
     assert_eq!(words_of(&group).1[0].note, "没有标签");
 }
+
+/// 名字很长时缩短中间，最后「要逐组定」不会被挤出去。
+#[test]
+fn a_long_name_keeps_both_ends() {
+    let long = format!("{}第三版 定稿.html", "夏日企划的网页说明".repeat(9));
+    assert!(long.chars().count() >= 90);
+    let files = |name: &str, count| UnseenFiles {
+        count,
+        name: name.into(),
+    };
+    assert_eq!(
+        unseen(&files(&long, 1)),
+        "「夏日企划的网页说明夏日企划…三版 定稿.html」打不开或者太大，不知道用没用着它们，要逐组定。"
+    );
+    assert!(
+        unseen(&files(&long, 12))
+            .starts_with("「夏日企划的网页说明夏日企划…三版 定稿.html」等 12 个文件")
+    );
+    assert!(unseen(&files("说明.html", 1)).starts_with("「说明.html」打不开"));
+    let doubtful = SimilarPictures {
+        unseen: Some(files(&long, 1)),
+        ..SimilarPictures::default()
+    };
+    assert_eq!(doubt(&doubtful).chars().count(), 24 + 2 + 18);
+}
+
+#[test]
+fn short_names_stay_short() {
+    for name in [
+        "字".repeat(24),
+        "字".repeat(300),
+        format!("{}.{}", "a".repeat(40), "b".repeat(40)),
+        format!("{}.photoshop", "字".repeat(80)),
+        format!(".{}", "字".repeat(80)),
+    ] {
+        let short = short_name(&name);
+        assert_eq!(short.chars().count(), 24, "{short}");
+    }
+    assert!(short_name(&format!("{}.photoshop", "字".repeat(80))).ends_with("字字字.photoshop"));
+}

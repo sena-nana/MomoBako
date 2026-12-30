@@ -587,6 +587,29 @@ fn a_file_that_cannot_be_seen_is_named() {
     assert_eq!(told(&harness, "「说明.html」等 3 个文件打不开或者太大"), 1);
 }
 
+/// 窗口窄、名字长时句子在里面折行，不伸到外面去。
+#[test]
+fn a_long_sentence_stays_inside_the_page() {
+    let scenes = ["same", "near"].map(|page| format!("duplicates-{page}-unseen"));
+    for (scene, (width, height)) in scenes
+        .iter()
+        .flat_map(|scene| [(960.0, 640.0), (1440.0, 900.0)].map(|size| (scene, size)))
+    {
+        let model = acceptance_scene(scene);
+        let harness = ShellHarness::mount_at(model, width, height);
+        let nodes = harness.nodes();
+        let mut said = nodes
+            .iter()
+            .filter(|node| format!("{node:?}").contains("不知道用没用着"));
+        let bounds = said.next().expect("画出来了").bounds;
+        assert!(
+            bounds.x + bounds.width <= width,
+            "{scene} {width}：{bounds:?}"
+        );
+        assert!(bounds.width > 400.0, "不挤成一条：{bounds:?}");
+    }
+}
+
 /// 换资源库时停掉上一个库的读引用，清掉记着的。
 #[test]
 fn another_library_stops_reading_the_last_one() {

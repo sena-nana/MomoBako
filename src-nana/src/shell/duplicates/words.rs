@@ -8,7 +8,7 @@ use super::drawn::drawn;
 use super::state::{SameList, Together, disk_files};
 use crate::backend::services::repository::{
     Closeness, DuplicateKind, DuplicatePicture, PartLink, PartOf, SameCopy, SameGroup,
-    SimilarFacts, SimilarGroup, SimilarPictures, UnseenFiles,
+    SimilarFacts, SimilarGroup, SimilarPictures, UnseenFiles, short_name,
 };
 
 /// 不带扩展名的文件名。
@@ -115,9 +115,10 @@ pub(super) const READING: &str = "还在看有没有别的文件用着它们，�
 
 /// 能读引用却没看全的那几个，不知道它们用着谁。写在「全部并好」的位置。
 pub(super) fn unseen(files: &UnseenFiles) -> String {
+    let name = short_name(&files.name);
     let which = match files.count {
-        1 => format!("「{}」", files.name),
-        many => format!("「{}」等 {} 个文件", files.name, count(many)),
+        1 => format!("「{name}」"),
+        many => format!("「{name}」等 {} 个文件", count(many)),
     };
     format!("{which}打不开或者太大，不知道用没用着它们，要逐组定。")
 }

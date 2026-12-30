@@ -96,7 +96,27 @@ impl SameGroup {
     }
 }
 
-/// 能读引用的格式里打不开、大得看不完的。
+/// 一句话里最多写一个文件名的这么多个字，再长会把后面要紧的话挤出去。
+const SHORT_NAME: usize = 24;
+
+/// 太长的文件名缩短：中间省略，开头、结尾几个字和扩展名留着。
+pub fn short_name(name: &str) -> String {
+    let count = name.chars().count();
+    if count <= SHORT_NAME {
+        return name.to_string();
+    }
+    let extension = name
+        .rsplit_once('.')
+        .map_or(0, |(_, end)| end.chars().count() + 1);
+    // 点后面很长的不是扩展名。
+    let extension = if extension > 10 { 0 } else { extension };
+    let end = (extension + 3).max(10);
+    let front = name.chars().take(SHORT_NAME - 1 - end);
+    let end = name.chars().skip(count - end);
+    front.chain(['…']).chain(end).collect()
+}
+
+/// 能读引用的格式里没看全的：打不开、大得看不完，或者太多了记不下。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnseenFiles {

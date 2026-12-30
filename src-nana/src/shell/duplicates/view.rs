@@ -215,6 +215,18 @@ pub(super) fn told(
         .into_any()
 }
 
+/// 同 [`told`]，一整句话：比这一页还宽时在里面折行，不伸到外面去。
+fn spoken(key: &'static str, words: impl Fn() -> String + Send + Copy + 'static) -> AnyView {
+    let mut text = style::sentence("").nowrap(false);
+    let layout = std::sync::Arc::make_mut(&mut text.style.layout);
+    layout.max_width = Some(LengthSpec::Percent(100.0));
+    layout.min_width = Some(LengthSpec::Px(0.0));
+    widget(text)
+        .prop::<String, HiddenWhenEmpty<fields::text::value>>(words)
+        .key(key)
+        .into_any()
+}
+
 /// 同 [`told`]，挨着能点的词的那几边留一点空。
 fn beside(
     key: &'static str,
@@ -339,7 +351,7 @@ fn same_words(signals: DuplicateSignals) -> AnyView {
             .with(|same| words::near_link(same.as_ref().map(|list| &*list.0)))
     };
     (
-        told("duplicate-about", about),
+        spoken("duplicate-about", about),
         style::tight(
             word(
                 "duplicate-merge-all",
@@ -352,7 +364,7 @@ fn same_words(signals: DuplicateSignals) -> AnyView {
                 false => String::new(),
             }),
         ),
-        told("duplicate-apart-groups", apart),
+        spoken("duplicate-apart-groups", apart),
         beside("duplicate-near-lead", &[Edge::Right], move || {
             match here() {
                 true => "另有".into(),
@@ -452,15 +464,15 @@ fn near_words(signals: DuplicateSignals) -> AnyView {
             ),
             told("duplicate-same-end", said("。")),
         ),
-        told("duplicate-looked", looked),
-        told("duplicate-lost", move || {
+        spoken("duplicate-looked", looked),
+        spoken("duplicate-lost", move || {
             match here() && signals.status.with(|status| status.lost) {
                 true => words::LOST.into(),
                 false => String::new(),
             }
         }),
-        told("duplicate-compared-0", compared(0)),
-        told("duplicate-compared-1", compared(1)),
+        spoken("duplicate-compared-0", compared(0)),
+        spoken("duplicate-compared-1", compared(1)),
         beside("duplicate-compared-2", &[Edge::Right], compared(2)),
         style::tight(
             drawn_word(
