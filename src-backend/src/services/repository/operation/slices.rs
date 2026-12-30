@@ -7,7 +7,7 @@
 //! 撤销和重做一整批次序也分批写（[`Runner::order_in_steps`]），登记还是原来那一项，断了照样接着走完。
 //!
 //! 途中有的被拿出去又放回来，那几件的次序是新得的：每批只写还是原来次序的，以后撤销、重做也跳过它们
-//! （`records::without_replaced`）。
+//! （`records::OrderSteps::replaced`）。
 //!
 //! 只有登记的那一项全写完了，`close` 里的改动（照不照手动的看）才在最后一个事务里跟上，所以没写完时谁也看不到。
 
@@ -158,8 +158,8 @@ impl Operation<'_> {
 }
 
 impl Runner<'_, '_> {
-    /// 撤销、重做一整批次序：要写的多时先记「在做」，再一批批写，隔一会儿让出写锁。做完了交回真；不用分批的
-    /// 交回假，照平常走。写到一半出错时停在「在做」，下次动这个资源库时接着走完，不能当成没做成接着做后面的。
+    /// 撤销、重做一整批次序：要写的多时先记「在做」，再一批批写，隔一会儿让出写锁；不用分批的一次写完。走过了
+    /// 交回真；不是整批次序的、这时不用走的交回假。写到一半出错时停在「在做」，下次动这个资源库时接着走完，不能当成没做成接着做后面的。
     pub(super) fn order_in_steps(
         &mut self,
         index: usize,
@@ -176,8 +176,18 @@ impl Runner<'_, '_> {
         if !waiting || !is_placement_order(item) {
             return Ok(false);
         }
-        let Some(steps) = records::order_steps(self.site, self.connection, item, direction)? else {
-            return Ok(false);
+        let order = records::order_steps(self.site, self.connection, item, direction)?;
+        let Some(steps) = order.steps else {
+            for (index, result) in self.restore_rows(&[index], direction, &order.replaced)? {
+                if let Err(error) = result {
+                    let state = match direction {
+                        Direction::Forward => self.not_done(index),
+                        Direction::Back => ItemState::Done,
+                    };
+                    self.fail(index, state, error)?;
+                }
+            }
+            return Ok(true);
         };
         self.connection
             .execute_batch(WIDE_CACHE)

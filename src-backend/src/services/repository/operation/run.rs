@@ -106,7 +106,9 @@ impl<'a, 'b> Runner<'a, 'b> {
             let together = self.rows_together(index, Direction::Forward);
             if together > 1 {
                 let rows = (index..index + together).collect::<Vec<_>>();
-                for (index, result) in self.restore_rows(&rows, Direction::Forward)? {
+                for (index, result) in
+                    self.restore_rows(&rows, Direction::Forward, &HashSet::new())?
+                {
                     if let Err(error) = result {
                         self.fail(index, self.not_done(index), error)?;
                     }
@@ -166,7 +168,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             let together = self.rows_together(end - 1, Direction::Back);
             if together > 1 {
                 let rows = (end - together..end).rev().collect::<Vec<_>>();
-                for (index, result) in self.restore_rows(&rows, Direction::Back)? {
+                for (index, result) in self.restore_rows(&rows, Direction::Back, &HashSet::new())? {
                     if let Err(error) = result {
                         self.fail(index, ItemState::Done, error)?;
                     }
@@ -540,7 +542,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// 没做成的一步算什么。登记了「在做」、来源写没写成说不准的，留着下次再收，不能当成没动过。
-    fn not_done(&self, index: usize) -> ItemState {
+    pub(super) fn not_done(&self, index: usize) -> ItemState {
         let item = &self.items[index];
         let unsure = item.state == ItemState::Moving
             && !self.site.is_local()
@@ -597,15 +599,16 @@ impl<'a, 'b> Runner<'a, 'b> {
         }
     }
 
-    /// 库里的几行照 `indexes` 的先后一起走，交回每一项成没成；没走成的由调用方记。
-    fn restore_rows(
+    /// 库里的几行照 `indexes` 的先后一起走，交回每一项成没成；没走成的由调用方记。`replaced` 见 [`records::restore`]。
+    pub(super) fn restore_rows(
         &mut self,
         indexes: &[usize],
         direction: Direction,
+        replaced: &HashSet<String>,
     ) -> Result<Vec<(usize, Result<(), String>)>, String> {
         let items = indexes.iter().map(|index| self.landed(*index, direction));
         let items = items.collect::<Vec<_>>();
-        let results = records::restore(self.site, self.connection, &items, direction)?;
+        let results = records::restore(self.site, self.connection, &items, direction, replaced)?;
         let mut outcomes = Vec::new();
         for ((index, item), result) in indexes.iter().zip(items).zip(results) {
             if result.is_ok() {
@@ -633,7 +636,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             #[cfg(test)]
             test_support::operation_crash_point("recorded");
         }
-        let results = self.restore_rows(&[index], direction)?;
+        let results = self.restore_rows(&[index], direction, &HashSet::new())?;
         results.into_iter().try_for_each(|(_, result)| result)
     }
 

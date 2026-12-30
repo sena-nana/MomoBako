@@ -563,3 +563,51 @@ fn a_collection_is_not_deleted_while_it_is_ordered() {
         assert_eq!(in_collection(&bench, &id), order, "{way:?}");
     }
 }
+
+/// 排过一次、换看法又排过一次，再在操作列表里点名撤第一次：几乎每件都对不上。操作记录再多也只查一遍，
+/// 当场说后来又改过，不会占着写锁一件一件地找。
+#[test]
+fn undoing_an_order_that_changed_since_is_refused_quickly() {
+    let bench = Bench::new("order-changed-since");
+    let (id, place) = full(&bench);
+    let connection = grouping::open(&bench.state, &bench.repo_id);
+    // 搜索索引在后台收这几千件，会来抢写锁，量的不是它。
+    let database = std::path::PathBuf::from(connection.path().expect("path"));
+    let _still = background::pause(&database).expect("pause");
+    // 四千件在合集里，又往一件旧操作里塞两万项记录。
+    connection
+        .execute_batch(&format!(
+            "WITH RECURSIVE number(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM number WHERE n < 4000)
+             INSERT INTO placements (repo_id, container_kind, container_id, asset_id, added_at)
+             SELECT repo_id, container_kind, container_id, 'many-' || n, added_at
+             FROM number, (SELECT * FROM placements WHERE container_id = '{id}' LIMIT 1);
+             INSERT INTO assets (asset_id, repo_id, path, filename, extension, size_bytes, created_at,
+               modified_at, status, version, updated_at)
+             SELECT asset_id, repo_id, '多/' || asset_id, asset_id, 'png', 1, added_at, added_at,
+               'synced', 1, added_at
+             FROM placements WHERE asset_id LIKE 'many-%';
+             WITH RECURSIVE number(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM number WHERE n < 20000)
+             INSERT INTO operation_items (operation_id, position, what, target, state)
+             SELECT operation_id, 1000 + n, 'record', 'placement/collection/{id}/other-' || n, 'done'
+             FROM number, (SELECT operation_id FROM operations ORDER BY sequence LIMIT 1);"
+        ))
+        .expect("四千件");
+    drag(&bench, &place, ("图/a.png", "别处/d.png"), &nobody()).expect("头一次");
+    let first = bench.list()[0].operation_id.clone();
+    let rank = "UPDATE placements SET rank = rank || 'V' WHERE rank IS NOT NULL";
+    connection.execute(rank, []).expect("都换了次序");
+    let order = in_collection(&bench, &id);
+    let started = std::time::Instant::now();
+    let undone = apply(
+        &bench.state,
+        &bench.repo_id,
+        OperationAction::Undo,
+        Some(&first),
+    );
+    let took = started.elapsed();
+    let failures = undone.expect("撤").failures;
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].error.contains("后来又改过"), "{failures:?}");
+    assert_eq!(in_collection(&bench, &id), order, "一件也没动");
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
